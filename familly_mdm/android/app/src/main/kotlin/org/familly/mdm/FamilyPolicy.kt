@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import android.app.admin.DevicePolicyManager
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -13,6 +14,7 @@ import android.content.pm.VersionedPackage
 import android.net.Uri
 import android.os.Build
 import android.os.UserManager
+import android.os.SystemClock
 import android.util.Log
 
 /** This policy never targets the user's personal profile from a work profile. */
@@ -26,6 +28,12 @@ class FamilyPolicy(private val context: Context) {
     private val users = context.getSystemService(UserManager::class.java)
     private val pm = context.packageManager
     private val settings = context.getSharedPreferences("policy", Context.MODE_PRIVATE)
+    private val playInstall = context.getSharedPreferences("play_install", Context.MODE_PRIVATE)
+
+    private companion object {
+        const val PLAY_INSTALL_WINDOW_MS = 5 * 60_000L
+        const val EXPIRE_PLAY_INSTALL = "org.familly.mdm.EXPIRE_PLAY_INSTALL"
+    }
 
     val owner get() = dpm.isDeviceOwnerApp(context.packageName)
     val debug get() = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -52,25 +60,98 @@ class FamilyPolicy(private val context: Context) {
     fun restore() {
         // Checking the app version is independent of device ownership and installation rights.
         ManagedUpdateJob.configure(context)
-        if (owner) applyRestrictions()
+        if (owner) {
+            // A reboot or app replacement ends any interactive Play install window.
+            clearPlayInstallWindow()
+            applyRestrictions()
+        }
     }
 
-    private fun applyRestrictions() = synchronized(FamilyPolicy::class.java) {
+    private fun applyRestrictions(playInstallAllowed: Boolean = false) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
         val active = enabled
         val current = dpm.getUserRestrictions(admin)
         for (rule in rules) {
-            if (active == current.getBoolean(rule)) continue
-            if (active) dpm.addUserRestriction(admin, rule)
+            val restricted = active && !(playInstallAllowed && rule == UserManager.DISALLOW_INSTALL_APPS)
+            if (restricted == current.getBoolean(rule)) continue
+            if (restricted) dpm.addUserRestriction(admin, rule)
             else dpm.clearUserRestriction(admin, rule)
         }
-        check(!active || guarded) { "Android n’a pas activé le blocage des installations." }
+        check(!active || playInstallAllowed &&
+            !users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
+            users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) || guarded) {
+            "Android n’a pas activé le blocage des installations."
+        }
     }
 
     fun setProtection(active: Boolean) {
         requireOwner()
+        clearPlayInstallWindow()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
+    }
+
+    /** A local click on the exact Play listing approved by a parent grants a short install window. */
+    fun allowApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
+        requireOwner()
+        check(PlayStore.validPackage(packageName)) { "Fiche Google Play invalide." }
+        check(ApkQueue(context).list().any {
+            it["source"] == "play" && it["packageName"] == packageName && it["status"] == "approved"
+        }) { "Cette application n’a pas été autorisée par un parent." }
+        check(guarded) { "La protection des installations n’est pas active." }
+
+        val expiresAt = System.currentTimeMillis() + PLAY_INSTALL_WINDOW_MS
+        check(playInstall.edit().putString("packageName", packageName)
+            .putLong("expiresAt", expiresAt).commit())
+        schedulePlayInstallExpiry(expiresAt)
+        try {
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
+            check(!users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
+                users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)) {
+                "Android n’a pas ouvert l’installation Google Play."
+            }
+        } catch (e: Exception) {
+            clearPlayInstallWindow()
+            applyRestrictions()
+            throw e
+        }
+    }
+
+    fun completeApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
+        if (playInstall.getString("packageName", null) != packageName) return@synchronized
+        ApkQueue(context).markPlayInstalled(packageName)
+        clearPlayInstallWindow()
+        if (owner) applyRestrictions()
+    }
+
+    fun expirePlayInstallWindow() = synchronized(FamilyPolicy::class.java) {
+        val packageName = playInstall.getString("packageName", null) ?: return@synchronized
+        val expiresAt = playInstall.getLong("expiresAt", 0L)
+        if (expiresAt > System.currentTimeMillis()) {
+            schedulePlayInstallExpiry(expiresAt)
+            return@synchronized
+        }
+        playInstall.edit().clear().commit()
+        if (owner) applyRestrictions()
+    }
+
+    private fun clearPlayInstallWindow() {
+        playInstall.edit().clear().commit()
+        val intent = Intent(context, PlayInstallGateReceiver::class.java).setAction(EXPIRE_PLAY_INSTALL)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
+        context.getSystemService(AlarmManager::class.java).cancel(pending)
+        pending.cancel()
+    }
+
+    private fun schedulePlayInstallExpiry(expiresAt: Long) {
+        val intent = Intent(context, PlayInstallGateReceiver::class.java).setAction(EXPIRE_PLAY_INSTALL)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
+        context.getSystemService(AlarmManager::class.java)
+            .set(AlarmManager.RTC_WAKEUP, expiresAt, pending)
     }
 
     // Android also rejects the owner's createSession() under DISALLOW_INSTALL_APPS.
