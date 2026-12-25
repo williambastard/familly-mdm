@@ -56,23 +56,7 @@ class _PlayListingPageState extends State<PlayListingPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-          ),
-          Text(
-            widget.packageName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12),
-          ),
-        ],
-      ),
+      title: const Text('Fiche Google Play'),
       bottom: progress < 100
           ? PreferredSize(
               preferredSize: const Size.fromHeight(3),
@@ -84,6 +68,38 @@ class _PlayListingPageState extends State<PlayListingPage> {
             )
           : null,
     ),
-    body: WebViewWidget(controller: controller),
+    body: Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+          color: Colors.white,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Nom sur Google Play',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+              Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                'Package · ${widget.packageName}',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: WebViewWidget(controller: controller)),
+      ],
+    ),
   );
 }

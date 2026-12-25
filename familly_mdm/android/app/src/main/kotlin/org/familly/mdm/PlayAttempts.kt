@@ -40,7 +40,7 @@ class PlayAttemptService : AccessibilityService() {
             if (!consented(context) || !ScreenTime.managed(context) ||
                 ScreenTime.allowedDuringTimeout(context) != null) return@execute
             val policy = FamilyPolicy(context)
-            policy.expirePlayInstallWindow()
+            runCatching { policy.expirePlayInstallWindow() }
             if (name.isNotEmpty() && ApkQueue(context).list().any {
                     it["source"] == "play" && it["packageName"] == name && it["status"] == "approved"
                 }) {

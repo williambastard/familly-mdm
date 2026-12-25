@@ -512,7 +512,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await prompt(
       Prompt(
         'Relais familial',
-        'Le relais Familly est déjà configuré. Modifiez l’adresse uniquement si vous utilisez votre propre relais.',
+        'L’adresse du relais Familly est préconfigurée. L’association remplit automatiquement l’authentification : aucun jeton à saisir. Modifiez l’adresse uniquement si vous utilisez votre propre relais.',
         const ['Adresse HTTPS'],
         initial: state?['relay'] == true
             ? (state!['server'] as String)
