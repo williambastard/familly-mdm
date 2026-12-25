@@ -233,6 +233,7 @@ void main() {
       'parent': false,
       'cleanup': true,
     });
+    await _tap(tester, 'Annuler');
     expect(find.text('Applications'), findsWidgets);
     await _tap(tester, 'Réglages');
     expect(find.text('Passer en mode Parent'), findsNothing);

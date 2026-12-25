@@ -2,6 +2,7 @@ import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 const _channel = MethodChannel('org.familly.mdm/control');
 const _package = 'org.example.dessin';
@@ -19,6 +20,80 @@ const _play = {
 };
 
 const _childChannel = 'abcdef0123456789abcdef0123456789';
+
+class _FakeWebViewPlatform extends WebViewPlatform {
+  @override
+  PlatformNavigationDelegate createPlatformNavigationDelegate(
+    PlatformNavigationDelegateCreationParams params,
+  ) => _FakeNavigationDelegate(params);
+
+  @override
+  PlatformWebViewController createPlatformWebViewController(
+    PlatformWebViewControllerCreationParams params,
+  ) => _FakeWebViewController(params);
+
+  @override
+  PlatformWebViewWidget createPlatformWebViewWidget(
+    PlatformWebViewWidgetCreationParams params,
+  ) => _FakeWebViewWidget(params);
+}
+
+class _FakeNavigationDelegate extends PlatformNavigationDelegate {
+  _FakeNavigationDelegate(PlatformNavigationDelegateCreationParams params)
+    : super.implementation(params);
+
+  ProgressCallback? progress;
+  PageEventCallback? pageFinished;
+
+  @override
+  Future<void> setOnNavigationRequest(
+    NavigationRequestCallback callback,
+  ) async {}
+
+  @override
+  Future<void> setOnPageFinished(PageEventCallback callback) async {
+    pageFinished = callback;
+  }
+
+  @override
+  Future<void> setOnProgress(ProgressCallback callback) async {
+    progress = callback;
+  }
+}
+
+class _FakeWebViewController extends PlatformWebViewController {
+  _FakeWebViewController(PlatformWebViewControllerCreationParams params)
+    : super.implementation(params);
+
+  _FakeNavigationDelegate? delegate;
+
+  @override
+  Future<void> setJavaScriptMode(JavaScriptMode javaScriptMode) async {}
+
+  @override
+  Future<void> setPlatformNavigationDelegate(
+    PlatformNavigationDelegate handler,
+  ) async {
+    delegate = handler as _FakeNavigationDelegate;
+  }
+
+  @override
+  Future<void> loadRequest(LoadRequestParams params) async {
+    delegate?.progress?.call(100);
+    delegate?.pageFinished?.call(params.uri.toString());
+  }
+
+  @override
+  Future<String?> getTitle() async => 'Fiche Google Play de test';
+}
+
+class _FakeWebViewWidget extends PlatformWebViewWidget {
+  _FakeWebViewWidget(PlatformWebViewWidgetCreationParams params)
+    : super.implementation(params);
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+}
 
 Future<List<MethodCall>> _start(
   WidgetTester tester,
@@ -85,6 +160,8 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  setUpAll(() => WebViewPlatform.instance = _FakeWebViewPlatform());
+
   testWidgets('Un partage Android attend confirmation puis envoie la demande', (
     tester,
   ) async {
@@ -146,8 +223,11 @@ void main() {
       expect(calls.map((c) => c.method), ['unlock', 'sync']);
       expect(find.text('Empreintes SHA-256'), findsNothing);
       await _tap(tester, 'Vérifier la fiche dans Google Play');
-      expect(calls.last.method, 'openPlay');
-      expect(calls.last.arguments, {'packageName': _package});
+      expect(find.text('Fiche Google Play'), findsOneWidget);
+      expect(find.text('Package · $_package'), findsOneWidget);
+      expect(calls.map((c) => c.method), ['unlock', 'sync']);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await _tap(tester, 'Autoriser');
       expect(find.text('Autoriser cette application ?'), findsOneWidget);
       await _tap(tester, 'Autoriser');
