@@ -35,7 +35,7 @@ class FamilyRelay internal constructor(
     })
 
     val server: String get() = credentials()?.base ?: DEFAULT_ORIGIN
-    val configured: Boolean get() = credentials() != null
+    val configured: Boolean get() = file.isFile && credentials() != null
 
     fun configure(server: String, token: String) {
         val base = server.trim()

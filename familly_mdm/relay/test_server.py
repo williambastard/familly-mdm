@@ -48,9 +48,12 @@ class RelayTest(unittest.TestCase):
         return json.loads(body)
 
     def test_bad_configuration(self):
-        for token in ("", "a" * 31, "a" * 32 + " ", "é" * 32):
+        for token in ("a" * 31, "a" * 32 + " ", "é" * 32):
             with self.assertRaises(ValueError):
                 Relay(("127.0.0.1", 0), token)
+        server = Relay(("127.0.0.1", 0))
+        self.addCleanup(server.server_close)
+        self.assertIsNone(server.authorization)
 
     def test_auth_required_and_no_access_logs(self):
         logs = io.StringIO()

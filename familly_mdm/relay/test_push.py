@@ -15,9 +15,8 @@ from server import MAX_DEVICES, SUBSCRIPTION_TTL, Mailboxes, Relay
 
 CHANNEL = "a" * 32
 DEVICE = "f" * 32
-FID = "a-_" + "b" * 19
-SUBSCRIPTION = "fcm:" + FID
 APPLE = "ff" * 32
+SUBSCRIPTION = "apns:" + APPLE
 REQUESTS = CHANNEL + "/requests"
 ANSWERS = CHANNEL + "/answers"
 
@@ -26,9 +25,9 @@ class PushServerTest(unittest.TestCase):
     def test_registration_is_private_and_authenticated(self):
         token = "1" * 32
         sent = queue.Queue()
-        firebase = Mock()
-        firebase.send.side_effect = sent.put
-        relay = Relay(("127.0.0.1", 0), token, {"fcm": firebase})
+        apple = Mock()
+        apple.send.side_effect = sent.put
+        relay = Relay(("127.0.0.1", 0), token, {"apns": apple})
         thread = threading.Thread(target=relay.serve_forever)
         thread.start()
         self.addCleanup(relay.server_close)
@@ -51,21 +50,23 @@ class PushServerTest(unittest.TestCase):
         path = "push/" + DEVICE
         call("PUT", path, SUBSCRIPTION, 401, auth="2" * 32)
         call("GET", "push", expected=404)
-        call("GET", path, expected=404)
+        call("GET", path, expected=204)
         call("PUT", "push", SUBSCRIPTION, 404)
-        for malformed in ("apns:../" + APPLE, "fcm:abc", "web:" + FID, "fcm:" + FID + "\n"):
+        for malformed in ("apns:../" + APPLE, "fcm:abc", "web:" + APPLE, SUBSCRIPTION + "\n"):
             call("PUT", path, malformed, 400)
         for prefix in ("apns:", "apns-sandbox:"):
-            call("PUT", path, prefix + APPLE, 503)
+            status = 204 if prefix == "apns:" else 503
+            call("PUT", path, prefix + APPLE, status)
+        call("PUT", path, "redis:poll", 503)
         call("PUT", path, SUBSCRIPTION)
         call("PUT", "requests/" + "3" * 32, "encrypted")
-        self.assertEqual(sent.get(timeout=2), FID)
+        self.assertEqual(sent.get(timeout=2), APPLE)
         self.assertEqual(json.loads(call("GET", "requests", expected=200)), ["encrypted"])
         call("PUT", path, "off")
         call("PUT", path, "off")
         call("PUT", "requests/" + "4" * 32, "new")
         self.assertFalse(relay.boxes.deliver_one(relay.providers))
-        firebase.send.assert_called_once_with(FID)
+        apple.send.assert_called_once_with(APPLE)
 
 
 class PushQueueTest(unittest.TestCase):
@@ -73,8 +74,8 @@ class PushQueueTest(unittest.TestCase):
         self.now = 0
         self.boxes = Mailboxes(lambda: self.now)
         self.addCleanup(self.boxes.db.close)
-        self.firebase, self.apple = Mock(), Mock()
-        self.providers = {"fcm": self.firebase, "apns": self.apple}
+        self.apple = Mock()
+        self.providers = {"apns": self.apple}
         self.assertEqual(self.boxes.register(CHANNEL, DEVICE, SUBSCRIPTION, self.providers), 204)
 
     def test_repeated_sync_and_answers_do_not_notify(self):
@@ -85,27 +86,30 @@ class PushQueueTest(unittest.TestCase):
         self.assertTrue(self.boxes.deliver_one(self.providers))
         self.boxes.put(REQUESTS, "id", "v3")
         self.assertFalse(self.boxes.deliver_one(self.providers))
-        self.firebase.send.assert_called_once_with(FID)
+        self.apple.send.assert_called_once_with(APPLE)
         self.assertEqual(self.boxes.get(REQUESTS), ["v3"])
 
     def test_mixed_devices_refresh_reinstallation_and_unregister(self):
         self.boxes.register(CHANNEL, "other", SUBSCRIPTION, self.providers)
-        self.boxes.register(CHANNEL, "apple", "apns:" + APPLE, self.providers)
+        sandbox = Mock()
+        providers = {**self.providers, "apns-sandbox": sandbox}
+        self.boxes.register(CHANNEL, "apple", "apns-sandbox:" + APPLE, providers)
         self.boxes.put(REQUESTS, "id", "first")
-        self.boxes.register(CHANNEL, "other", "fcm:" + "x" * 22, self.providers)
-        self.assertTrue(self.boxes.deliver_one(self.providers))
-        self.assertTrue(self.boxes.deliver_one(self.providers))
-        self.assertFalse(self.boxes.deliver_one(self.providers))
-        self.firebase.send.assert_called_once_with("x" * 22)
-        self.apple.send.assert_called_once_with(APPLE)
+        other_token = "ab" * 32
+        self.boxes.register(CHANNEL, "other", "apns:" + other_token, providers)
+        self.assertTrue(self.boxes.deliver_one(providers))
+        self.assertTrue(self.boxes.deliver_one(providers))
+        self.assertFalse(self.boxes.deliver_one(providers))
+        self.apple.send.assert_called_once_with(other_token)
+        sandbox.send.assert_called_once_with(APPLE)
         self.boxes.put(REQUESTS, "second", "second")
-        self.boxes.register(CHANNEL, "other", "off", {})
-        self.boxes.register(CHANNEL, "apple", "off", {})
-        self.assertFalse(self.boxes.deliver_one(self.providers))
+        self.boxes.register(CHANNEL, "other", "off", providers)
+        self.boxes.register(CHANNEL, "apple", "off", providers)
+        self.assertFalse(self.boxes.deliver_one(providers))
 
     def test_retry_backoff_and_answer_cancellation(self):
         self.boxes.put(REQUESTS, "id", "message")
-        self.firebase.send.side_effect = [OSError("private"), push.Retry(120), None]
+        self.apple.send.side_effect = [OSError("private"), push.Retry(120), None]
         logs = io.StringIO()
         with redirect_stderr(logs):
             self.assertTrue(self.boxes.deliver_one(self.providers))
@@ -129,7 +133,7 @@ class PushQueueTest(unittest.TestCase):
         self.assertEqual(self.boxes.get(REQUESTS), ["message"])
 
     def test_rejected_device_is_removed(self):
-        self.firebase.send.side_effect = push.InvalidDevice
+        self.apple.send.side_effect = push.InvalidDevice
         self.boxes.put(REQUESTS, "id", "message")
         self.assertTrue(self.boxes.deliver_one(self.providers))
         self.boxes.put(REQUESTS, "other", "message")
@@ -137,9 +141,9 @@ class PushQueueTest(unittest.TestCase):
 
     def test_limit_and_expiry(self):
         for i in range(1, MAX_DEVICES):
-            status = self.boxes.register(CHANNEL, str(i), SUBSCRIPTION + str(i), self.providers)
+            status = self.boxes.register(CHANNEL, str(i), "apns:" + f"{i:064x}", self.providers)
             self.assertEqual(status, 204)
-        self.assertEqual(self.boxes.register(CHANNEL, "extra", SUBSCRIPTION + "extra", self.providers), 429)
+        self.assertEqual(self.boxes.register(CHANNEL, "extra", "apns:" + "ee" * 32, self.providers), 429)
         self.now = SUBSCRIPTION_TTL
         self.boxes.put(REQUESTS, "id", "message")
         self.assertFalse(self.boxes.deliver_one(self.providers))
@@ -159,37 +163,43 @@ class PushQueueTest(unittest.TestCase):
             third.put(REQUESTS, "id", "reencrypted")
             self.assertFalse(third.deliver_one(self.providers))
             third.db.close()
-        self.firebase.send.assert_called_once_with(FID)
+        self.apple.send.assert_called_once_with(APPLE)
+
+    def test_redis_registration_queues_only_generic_alerts(self):
+        notifier = Mock()
+        notifier.lpop.return_value = "request"
+        boxes = Mailboxes(lambda: self.now, notifier=notifier)
+        self.addCleanup(boxes.db.close)
+        device = "1" * 32
+        self.assertEqual(boxes.register(CHANNEL, device, "redis:poll", {}), 204)
+        boxes.put(REQUESTS, "id", "encrypted request")
+        key = f"familly:push:{CHANNEL}:{device}"
+        notifier.rpush.assert_called_once_with(key, "request")
+        notifier.ltrim.assert_called_once_with(key, -32, -1)
+        notifier.expire.assert_called_once_with(key, 7 * 24 * 60 * 60)
+        self.assertEqual(boxes.poll(CHANNEL, device), "request")
+        self.assertEqual(boxes.get(REQUESTS), ["encrypted request"])
 
 
 class PushProviderTest(unittest.TestCase):
-    def test_bad_provider_configuration_preserves_other_platforms(self):
+    def test_bad_production_apns_configuration_preserves_sandbox(self):
         env = {
-            "GOOGLE_APPLICATION_CREDENTIALS": "private",
+            "FAMILLY_APNS_KEY_FILE": "production.p8",
+            "FAMILLY_APNS_KEY_ID": "prod-id",
             "FAMILLY_APNS_SANDBOX_KEY_FILE": "apple.p8",
             "FAMILLY_APNS_SANDBOX_KEY_ID": "id",
             "FAMILLY_APNS_TEAM_ID": "team",
         }
         logs = io.StringIO()
+        sandbox = object()
         with patch.dict(os.environ, env, clear=True), redirect_stderr(logs):
-            with patch.object(push, "Firebase", side_effect=ValueError("private")):
-                with patch.object(push, "Apple") as apple:
-                    self.assertEqual(push.configured_providers(), {"apns-sandbox": apple.return_value})
-                    apple.assert_called_once_with(True, "apple.p8", "id", "team")
+            with patch.object(push, "Apple", side_effect=[ValueError("private"), sandbox]) as apple:
+                self.assertEqual(push.configured_providers(), {"apns-sandbox": sandbox})
+                self.assertEqual(apple.call_args_list, [
+                    unittest.mock.call(False, "production.p8", "prod-id", "team"),
+                    unittest.mock.call(True, "apple.p8", "id", "team"),
+                ])
         self.assertNotIn("private", logs.getvalue())
-
-    def test_firebase_targets_and_generic_payload(self):
-        sender = object.__new__(push.Firebase)
-        sender.url = "https://fcm.googleapis.com/v1/projects/test/messages:send"
-        sender.http = Mock()
-        sender.http.post.return_value.status_code = 200
-        for field, identifier in (("fid", FID), ("token", "abc:" + "a" * 60)):
-            sender.send(identifier)
-            message = sender.http.post.call_args.kwargs["json"]["message"]
-            self.assertEqual(message[field], identifier)
-            self.assertEqual(message["notification"], push.ALERT)
-            self.assertEqual(message["data"], {"kind": "install_request"})
-            self.assertEqual(message["android"]["notification"]["channel_id"], "family_requests")
 
     def test_apns_alert_and_cached_authorization(self):
         sender = object.__new__(push.Apple)
@@ -221,13 +231,13 @@ class PushProviderTest(unittest.TestCase):
         with self.assertRaises(push.InvalidDevice):
             push.check_response(Mock(status_code=410), apns=True)
         response = Mock(status_code=404)
-        response.json.return_value = {"error": {"details": [{"errorCode": "UNREGISTERED"}]}}
+        response.json.return_value = {"reason": "Unregistered"}
         with self.assertRaises(push.InvalidDevice):
-            push.check_response(response)
+            push.check_response(response, apns=True)
         response.status_code = 401
-        response.json.return_value = {"error": {}}
+        response.json.return_value = {"reason": "InvalidProviderToken"}
         with self.assertRaises(push.Rejected):
-            push.check_response(response)
+            push.check_response(response, apns=True)
 
 
 if __name__ == "__main__":

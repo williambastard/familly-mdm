@@ -384,6 +384,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Stopping a live share can close an in-flight transfer.
                 self.close_connection = True
                 return
+        if route[2] == "push" and not route[3]:
+            return self.reply(404)
         poll = bool(route and route[2] == "push" and route[3] and self.command == "GET")
         if not route or (bool(route[3]) != (self.command == "PUT") and not poll):
             return self.reply(404)

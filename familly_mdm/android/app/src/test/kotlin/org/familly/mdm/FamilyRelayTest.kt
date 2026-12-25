@@ -33,7 +33,8 @@ class FamilyRelayTest {
         assertEquals("$base/other", relay().server)
         assertEquals("$base/other", config.readText())
         relay().configure("", "")
-        assertFalse(relay().configured)
+        assertFalse("Deleted relay configuration was reported as active (exists=${config.exists()})", relay().configured)
+        assertEquals(FamilyRelay.DEFAULT_ORIGIN, relay().server)
         assertFalse(config.exists())
     }
 
