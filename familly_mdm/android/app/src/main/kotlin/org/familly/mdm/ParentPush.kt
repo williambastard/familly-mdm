@@ -2,21 +2,21 @@ package org.familly.mdm
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
-import com.google.android.gms.tasks.Tasks
-import com.google.firebase.installations.FirebaseInstallations
-import com.google.firebase.messaging.FirebaseMessaging
+import android.content.Intent
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** The foreground worker and Firebase's refresh job can run at the same time. */
+/** Redis backed relay polling for parent request alerts. */
 internal class ParentPush(private val context: Context) {
     companion object {
         const val CHANNEL = "family_requests"
         private val lock = Any()
         private const val OFF = "Notifications désactivées."
         private const val UNPAIRED = "Associez un téléphone pour recevoir ses demandes."
-        private const val RETRY = "Inscription en attente. Vérifiez le réseau et les services Google Play."
+        private const val RETRY = "Synchronisation en attente. Vérifiez le réseau et le relais."
         private const val REMOVAL = "Désinscription en attente. Synchronisez à nouveau avec le relais."
     }
 
@@ -32,7 +32,6 @@ internal class ParentPush(private val context: Context) {
         notifications.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
     private fun unavailable(): String? = when {
-        !BuildConfig.FIREBASE_CONFIGURED -> "Cet APK ne contient pas la configuration Firebase."
         !relay.configured -> "Configurez le relais pour recevoir les notifications."
         !allowed -> "Autorisez les notifications de Familly MDM dans les réglages Android."
         else -> null
@@ -53,23 +52,16 @@ internal class ParentPush(private val context: Context) {
                 CHANNEL, "Demandes d’installation", NotificationManager.IMPORTANCE_HIGH
             ))
             check(prefs.edit().putBoolean("enabled", true).commit())
+            PushRegistrationJob.schedule(context, true)
             sync()
         }
     }
 
     fun disable() {
         synchronized(lock) {
-            val registered = prefs.getBoolean("registrationStarted", false)
-            check(prefs.edit().putBoolean("enabled", false).remove("fid")
+            check(prefs.edit().putBoolean("enabled", false)
                 .putString("status", OFF).commit())
-            if (BuildConfig.FIREBASE_CONFIGURED && registered) {
-                runCatching {
-                    val messaging = FirebaseMessaging.getInstance()
-                    messaging.isAutoInitEnabled = false
-                    Tasks.await(messaging.unregister(), 7, TimeUnit.SECONDS)
-                    prefs.edit().remove("registrationStarted").apply()
-                }
-            }
+            PushRegistrationJob.schedule(context, false)
             sync()
         }
     }
@@ -95,21 +87,6 @@ internal class ParentPush(private val context: Context) {
         }
     }
 
-    // Consume FCM's current registration, never a value received via an Intent.
-    private fun installation(): String {
-        if (!prefs.getBoolean("registrationStarted", false)) {
-            check(prefs.edit().putBoolean("registrationStarted", true).commit())
-        }
-        val messaging = FirebaseMessaging.getInstance()
-        if (!messaging.isAutoInitEnabled) messaging.isAutoInitEnabled = true
-        val fid = Tasks.await(FirebaseInstallations.getInstance().id, 7, TimeUnit.SECONDS)
-        if (prefs.getString("fid", null) != fid) {
-            Tasks.await(messaging.register(), 7, TimeUnit.SECONDS)
-            prefs.edit().putString("fid", fid).apply()
-        }
-        return fid
-    }
-
     /** A temporary error asks the refresh job to retry without failing message sync. */
     fun sync(): Boolean {
         synchronized(lock) {
@@ -128,11 +105,26 @@ internal class ParentPush(private val context: Context) {
                 return true
             }
             try {
-                val fid = installation()
                 // Persist before sending so a lost reply can't prevent a future unsubscribe.
                 if (channels != subscribed) check(prefs.edit().putStringSet("channels", channels).commit())
-                for (channel in channels) relay.push(channel, device, fid)
-                report("Notifications activées pour les demandes d’installation.")
+                var pending = false
+                for (channel in channels) {
+                    relay.push(channel, device, "poll")
+                    pending = relay.pollPush(channel, device) || pending
+                }
+                if (pending && allowed) {
+                    val open = Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("kind", "install_request")
+                    val notification = Notification.Builder(context, CHANNEL)
+                        .setSmallIcon(R.drawable.ic_request)
+                        .setContentTitle("Demande d’installation")
+                        .setContentText("Ouvrez Familly MDM pour accepter ou refuser.")
+                        .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+                        .setAutoCancel(true).build()
+                    notifications.notify(7102, notification)
+                }
+                report("Relais Redis actif. Vérification périodique, au plus tard toutes les 15 minutes.")
             } catch (e: FamilyRelay.RelayError) {
                 report(e.message ?: RETRY)
             } catch (_: Exception) {
@@ -143,7 +135,4 @@ internal class ParentPush(private val context: Context) {
         }
     }
 
-    fun refreshed(fid: String) {
-        if (enabled && prefs.getString("fid", null) != fid) PushRegistrationJob.schedule(context)
-    }
 }

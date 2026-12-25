@@ -66,8 +66,20 @@ class FamilyRelay internal constructor(
     /** A null installation ID removes just this parent's subscription. */
     internal fun push(channel: String, device: String, installation: String?) {
         require(ID.matches(channel) && ID.matches(device))
-        require(installation == null || Regex("[A-Za-z0-9_-]{22}").matches(installation))
-        exchange("/v1/$channel/push/$device", installation?.let { "fcm:$it" } ?: "off")
+        require(installation == null || installation == "poll")
+        exchange("/v1/$channel/push/$device", installation?.let { "redis:$it" } ?: "off")
+    }
+
+    internal fun pollPush(channel: String, device: String): Boolean {
+        require(ID.matches(channel) && ID.matches(device))
+        return exchange("/v1/$channel/push/$device", "GET", null, "text/plain", 7000, null) { _, status ->
+            when (status) {
+                200 -> true
+                204 -> false
+                503 -> throw PushUnavailable()
+                else -> throw RelayError("Réponse inattendue du relais (HTTP $status).")
+            }
+        }
     }
 
     private fun route(channel: String, direction: String): String {

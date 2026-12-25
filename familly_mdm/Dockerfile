@@ -2,7 +2,7 @@
 FROM ghcr.io/cirruslabs/android-sdk:36@sha256:f9b3ea9ed2b5fc9522adae82c7b4622ab7aa54207ef532c8e615a347dca08f31 AS android
 ENV FAMILLY_UPDATE_ORIGIN=https://mdm.corevault.fr
 # Coolify complète les RUN sans montage explicite avec tous les secrets.
-# Avant la signature, seules les valeurs publiques du commit et du client Firebase sont admises.
+# Avant la signature, seules les valeurs publiques du commit sont admises.
 RUN --mount=type=secret,id=SOURCE_COMMIT apt-get update && \
     apt-get install -y --no-install-recommends python3-qrcode python3-pil xz-utils
 WORKDIR /work
@@ -29,10 +29,6 @@ COPY lib/ lib/
 COPY test/ test/
 COPY deploy/apk/build.sh deploy/apk/
 RUN --mount=type=secret,id=SOURCE_COMMIT \
-    --mount=type=secret,id=FAMILLY_FIREBASE_APP_ID \
-    --mount=type=secret,id=FAMILLY_FIREBASE_API_KEY \
-    --mount=type=secret,id=FAMILLY_FIREBASE_PROJECT_ID \
-    --mount=type=secret,id=FAMILLY_FIREBASE_SENDER_ID \
     --mount=type=cache,target=/root/.gradle,sharing=locked \
     --mount=type=cache,target=/root/.pub-cache,sharing=locked bash deploy/apk/build.sh
 

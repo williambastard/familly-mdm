@@ -13,6 +13,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import push
 
+try:
+    import redis
+except ImportError:
+    redis = None
+
 
 MAX_BYTES = 8192
 MAX_PER_BOX = 32
@@ -90,8 +95,9 @@ class ScreenFrames:
 class Mailboxes:
     """Write the envelope and its notification jobs atomically, on a single relay."""
 
-    def __init__(self, clock=time.time, database=":memory:"):
+    def __init__(self, clock=time.time, database=":memory:", notifier=None):
         self.clock = clock
+        self.notifier = notifier
         self.lock = threading.Lock()
         self.db = sqlite3.connect(database, check_same_thread=False)
         self.db.executescript("""
@@ -132,10 +138,15 @@ class Mailboxes:
             if body == "off":
                 self.db.execute("DELETE FROM devices WHERE channel=? AND id=?", (channel, device))
                 return 204
-            if not push.REGISTRATION.fullmatch(body):
+            if body == "redis:poll":
+                if self.notifier is None:
+                    return 503
+                provider, token = "redis", "poll"
+            elif not push.REGISTRATION.fullmatch(body):
                 return 400
-            provider, token = body.split(":", 1)
-            if provider not in providers:
+            else:
+                provider, token = body.split(":", 1)
+            if provider != "redis" and provider not in providers:
                 return 503
             if provider.startswith("apns"):
                 token = token.lower()
@@ -181,9 +192,21 @@ class Mailboxes:
             ).lastrowid
             channel, _, direction = box.partition("/")
             if direction == "requests":
+                unanswered = self.db.execute(
+                    "SELECT 1 FROM messages WHERE box=? AND id=?",
+                    (channel + "/answers", message_id),
+                ).fetchone() is None
+                if self.notifier is not None and unanswered:
+                    devices = self.db.execute(
+                        "SELECT id FROM devices WHERE channel=? AND provider='redis'", (channel,)
+                    ).fetchall()
+                    for (device,) in devices:
+                        self.notifier.rpush(f"familly:push:{channel}:{device}", "request")
+                        self.notifier.ltrim(f"familly:push:{channel}:{device}", -32, -1)
+                        self.notifier.expire(f"familly:push:{channel}:{device}", 7 * 24 * 60 * 60)
                 self.db.execute("""
                     INSERT INTO jobs(message, device, due, expires)
-                    SELECT ?,seq,?,? FROM devices WHERE channel=?
+                    SELECT ?,seq,?,? FROM devices WHERE channel=? AND provider<>'redis'
                     AND NOT EXISTS (SELECT 1 FROM messages WHERE box=? AND id=?)
                 """, (seq, now, now + 3600, channel, channel + "/answers", message_id))
             elif direction == "answers":
@@ -206,6 +229,11 @@ class Mailboxes:
             return [row[0] for row in self.db.execute(
                 "SELECT body FROM messages WHERE box=? ORDER BY position DESC", (box,)
             )]
+
+    def poll(self, channel, device):
+        if self.notifier is None:
+            return None
+        return self.notifier.lpop(f"familly:push:{channel}:{device}")
 
     def deliver_one(self, providers):
         # Only the single sender calls this method. Do not hold the lock during I/O.
@@ -326,13 +354,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
         route = ROUTE.fullmatch(self.path)
-        if not route or bool(route[3]) != (self.command == "PUT"):
+        poll = bool(route and route[2] == "push" and route[3] and self.command == "GET")
+        if not route or (bool(route[3]) != (self.command == "PUT") and not poll):
             return self.reply(404)
         if "Transfer-Encoding" in self.headers:
             return self.reply(400)
         box = route[1] + "/" + route[2]
-        if route[2] == "push" and self.command != "PUT":
-            return self.reply(404)
+        if poll:
+            try:
+                message = self.server.boxes.poll(route[1], route[3])
+            except Exception:
+                return self.reply(503)
+            return self.reply(200, b"request", "text/plain") if message else self.reply(204)
         if self.command == "GET":
             messages = self.server.boxes.get(box)
             return self.reply(200, json.dumps(messages).encode("ascii"))
@@ -355,12 +388,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Relay(ThreadingHTTPServer):
-    def __init__(self, address, token, providers=None, database=":memory:"):
+    def __init__(self, address, token, providers=None, database=":memory:", notifier=None):
         if not re.fullmatch(r"[!-~]{32,}", token):
             raise ValueError("FAMILLY_RELAY_TOKEN doit contenir au moins 32 caractères ASCII visibles.")
         self.authorization = "Bearer " + token
         self.screens = ScreenFrames()
-        self.boxes = Mailboxes(database=database)
+        self.boxes = Mailboxes(database=database, notifier=notifier)
         self.providers = providers or {}
         self.wake = threading.Event()
         self.stopping = False
@@ -400,7 +433,14 @@ if __name__ == "__main__":
     try:
         os.umask(0o077)
         database = os.environ.get("FAMILLY_RELAY_DB", ":memory:")
-        with Relay((host, 8080), token, push.configured_providers(), database) as relay:
+        redis_url = os.environ.get("FAMILLY_RELAY_REDIS_URL", "")
+        notifier = None
+        if redis_url:
+            if redis is None:
+                raise ValueError("Installez la dépendance Redis du relais.")
+            notifier = redis.Redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=3)
+            notifier.ping()
+        with Relay((host, 8080), token, push.configured_providers(), database, notifier) as relay:
             relay.serve_forever()
     except ValueError as error:
         raise SystemExit(str(error))

@@ -12,10 +12,7 @@ ALERT = {
     "body": "Ouvrez l’application pour accepter ou refuser la demande.",
 }
 KIND = "install_request"
-FID = re.compile(r"[A-Za-z0-9_-]{22}")
-REGISTRATION = re.compile(
-    r"fcm:[A-Za-z0-9_:.=-]{22,4096}|apns(?:-sandbox)?:(?:[a-fA-F0-9]{2}){16,256}"
-)
+REGISTRATION = re.compile(r"apns(?:-sandbox)?:(?:[a-fA-F0-9]{2}){16,256}")
 
 
 class InvalidDevice(Exception):
@@ -45,42 +42,9 @@ def check_response(response, apns=False):
         if apns:
             if error.get("reason") in ("BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"):
                 raise InvalidDevice
-        else:
-            for detail in error.get("error", {}).get("details", []):
-                if detail.get("errorCode") in ("UNREGISTERED", "SENDER_ID_MISMATCH"):
-                    raise InvalidDevice
     except ValueError:
         pass
     raise Rejected
-
-
-class Firebase:
-    def __init__(self, path):
-        from google.auth.transport.requests import AuthorizedSession
-        from google.oauth2.service_account import Credentials
-
-        credentials = Credentials.from_service_account_file(
-            path, scopes=["https://www.googleapis.com/auth/firebase.messaging"]
-        )
-        if not credentials.project_id:
-            raise ValueError("Le compte Firebase doit contenir project_id.")
-        self.url = f"https://fcm.googleapis.com/v1/projects/{credentials.project_id}/messages:send"
-        self.http = AuthorizedSession(credentials, refresh_timeout=10)
-
-    def send(self, token):
-        message = {
-            "fid" if FID.fullmatch(token) else "token": token,
-            "notification": ALERT,
-            "data": {"kind": KIND},
-            "android": {
-                "priority": "high",
-                "ttl": "3600s",
-                "notification": {"channel_id": "family_requests", "sound": "default"},
-            },
-        }
-        check_response(self.http.post(
-            self.url, json={"message": message}, timeout=12, allow_redirects=False
-        ))
 
 
 class Apple:
@@ -123,13 +87,6 @@ class Apple:
 
 def configured_providers():
     providers = {}
-    firebase = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
-    if firebase:
-        try:
-            providers["fcm"] = Firebase(firebase)
-        except Exception:
-            # Keep encrypted sync and the other providers available on configuration errors.
-            print("Configuration Firebase invalide, notifications Android désactivées.", file=sys.stderr)
     for name, prefix in (("apns", "FAMILLY_APNS_"), ("apns-sandbox", "FAMILLY_APNS_SANDBOX_")):
         path = os.getenv(prefix + "KEY_FILE")
         if path:

@@ -261,8 +261,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun requestParentPermission(permission: String, result: MethodChannel.Result) {
-        if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null ||
-            permission == Manifest.permission.POST_NOTIFICATIONS && !BuildConfig.FIREBASE_CONFIGURED) {
+        if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null) {
             result.success(false)
             return
         }
