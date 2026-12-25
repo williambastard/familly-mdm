@@ -11,6 +11,8 @@ internal class RemoteApprovals(private val context: Context) {
     val linked get() = prefs.contains("local")
     private val queue = ApkQueue(context)
     private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
+    private val childApps = context.getSharedPreferences("remote_app_inventory", Context.MODE_PRIVATE)
+    private val handledUninstalls = context.getSharedPreferences("remote_uninstalls", Context.MODE_PRIVATE)
 
     internal fun local() = FamilyLink.parse(prefs.getString("local", null)
         ?: error("Associez d’abord le téléphone du parent."))
@@ -135,10 +137,24 @@ internal class RemoteApprovals(private val context: Context) {
             val decision = runCatching { link.readAnswer(answer, rows()) }.getOrNull() ?: continue
             ApprovedInstaller(context).decide(decision.first, decision.second)
         }
+        for (command in relay.get(link.channel, "answers", link.relayCredential)) {
+            val decoded = runCatching { link.readUninstallCommand(command) }.getOrNull() ?: continue
+            val (id, packageName) = decoded
+            if (handledUninstalls.getBoolean(id, false)) continue
+            val current = FamilyPolicy(context).apps().any { it["packageName"] == packageName }
+            if (!current) {
+                handledUninstalls.edit().putBoolean(id, true).apply()
+                continue
+            }
+            handledUninstalls.edit().putBoolean(id, true).apply()
+            FamilyPolicy(context).uninstallApp(packageName)
+        }
         for (row in rows().filter { it["status"] == "pending" }) {
             val id = (row["id"] as String).replace("-", "")
             relay.put(link.channel, "requests", id, link.request(row), link.relayCredential)
         }
+        relay.put(link.channel, "requests", "appinventory0000000000000000000000",
+            link.appInventory(FamilyPolicy(context).apps()), link.relayCredential)
     }
 
     fun syncParent() {
@@ -160,6 +176,11 @@ internal class RemoteApprovals(private val context: Context) {
             val requested = mutableSetOf<String>()
             for (token in requests) {
                 if (!token.startsWith("F1.$channel.")) continue
+                val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull()
+                if (inventory != null) {
+                    childApps.edit().putString(channel, JSONObject(mapOf("apps" to inventory)).toString()).apply()
+                    continue
+                }
                 try { requested.add(receiveRequest(token)) } catch (_: IllegalArgumentException) { continue }
             }
             // A relay restart can lose a response before the child reads it.
@@ -198,5 +219,31 @@ internal class RemoteApprovals(private val context: Context) {
         val names = org.json.JSONArray(appRules.getString(key, "[]")!!)
         if ((0 until names.length()).none { names.getString(it) == packageName }) names.put(packageName)
         check(appRules.edit().putString(key, names.toString()).commit())
+    }
+
+    fun childrenWithApps(): List<Map<String, Any>> = children().map { child ->
+        val channel = child["channel"] as String
+        val stored = childApps.getString(channel, null)
+        val apps = if (stored == null) emptyList() else runCatching {
+            val rows = JSONObject(stored).getJSONArray("apps")
+            (0 until rows.length()).map { i ->
+                val row = rows.getJSONObject(i)
+                mapOf("packageName" to row.getString("packageName"), "label" to row.getString("label"),
+                    "blocked" to row.getBoolean("blocked"))
+            }
+        }.getOrDefault(emptyList())
+        child + mapOf("apps" to apps)
+    }
+
+    fun uninstallChildApp(channel: String, packageName: String) {
+        val installed = childrenWithApps().firstOrNull { it["channel"] == channel }
+            ?: error("Téléphone non associé.")
+        val apps = installed["apps"] as List<*>
+        require(apps.any { (it as? Map<*, *>)?.get("packageName") == packageName }) {
+            "Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone."
+        }
+        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        val link = peer(channel)
+        relay.put(channel, "answers", id, link.uninstallCommand(id, packageName), link.relayCredential)
     }
 }

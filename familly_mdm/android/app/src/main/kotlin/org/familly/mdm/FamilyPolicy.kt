@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import android.app.admin.DevicePolicyManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -8,6 +9,8 @@ import android.content.Intent
 import android.app.PendingIntent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.VersionedPackage
+import android.net.Uri
 import android.os.Build
 import android.os.UserManager
 import android.util.Log
@@ -108,6 +111,18 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
+    fun uninstallApp(name: String) {
+        requireOwner()
+        require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
+        val callbackIntent = Intent(context, RemoteUninstallReceiver::class.java)
+            .setData(Uri.fromParts("package", name, null))
+        val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val callback = PendingIntent.getBroadcast(context, name.hashCode(), callbackIntent,
+            mutable or PendingIntent.FLAG_ONE_SHOT)
+        pm.packageInstaller.uninstall(VersionedPackage(name, PackageInstaller.VERSION_CODE_HIGHEST),
+            callback.intentSender)
+    }
+
     fun applySyncedApps(rules: Map<String, Boolean>) {
         requireOwner()
         val installed = apps().associateBy { it["packageName"] as String }
@@ -130,6 +145,15 @@ class FamilyPolicy(private val context: Context) {
 
 class UninstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) = Unit
+}
+
+class RemoteUninstallReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (status != PackageInstaller.STATUS_SUCCESS) {
+            Log.w("FamillyMDM", "La désinstallation distante n’a pas abouti.")
+        }
+    }
 }
 
 class PolicyRestoreReceiver : BroadcastReceiver() {

@@ -413,7 +413,7 @@ class MainActivity : FlutterActivity() {
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
             "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
             "cleanup" to if (admin && policy.owner) InitialCleanup(applicationContext).summary() else "",
-            "children" to if (admin && parent) remote.children() else emptyList<Any>(),
+            "children" to if (admin && parent) remote.childrenWithApps() else emptyList<Any>(),
             "requests" to when {
                 !auth.configured -> emptyList()
                 !parent -> queue.list()
@@ -533,6 +533,7 @@ class MainActivity : FlutterActivity() {
             "protection" -> policy.setProtection(bool("active"))
             "apps" -> policy.apps()
             "suspend" -> remote.setAppBlocked(string("packageName"), bool("blocked"))
+            "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
             "clear" -> queue.clearHistory()
             else -> error("Action inconnue.")
         }

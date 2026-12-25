@@ -379,6 +379,23 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (values != null) await execute('remove', {'channel': channel});
   }
 
+  Future<void> uninstallChildApp(RowData child, RowData app) async {
+    final values = await prompt(Prompt(
+      'Désinstaller cette application à distance ?',
+      '${child['name']}\n\n${app['label']}\n${app['packageName']}\n\n'
+          'Android supprimera l’application et ses données sur le téléphone de l’enfant. '
+          'La commande sera exécutée à sa prochaine synchronisation.',
+      const [],
+      action: 'Désinstaller',
+    ));
+    if (values == null || !admin) return;
+    await execute('uninstallChildApp', {
+      'channel': child['channel'],
+      'packageName': app['packageName'],
+    });
+    if (mounted) notify('Commande de désinstallation envoyée.');
+  }
+
   Future<void> addChild() async {
     final started = epoch;
     final values = await showDialog<({String name, String code})>(
@@ -744,21 +761,46 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     const SectionTitle('Téléphones des enfants'),
     for (final child in children)
       Panel(
-        child: ListTile(
-          leading: const Icon(Icons.phone_android_rounded),
-          title: Text(child['name'] as String),
-          subtitle: Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => viewScreen(child),
-              icon: const Icon(Icons.screen_share_outlined),
-              label: const Text('Voir l’écran'),
-            ),
-          ),
-          trailing: IconButton(
-            tooltip: 'Retirer',
-            onPressed: () => remove(child['channel'] as String),
-            icon: const Icon(Icons.link_off_rounded),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                const Icon(Icons.phone_android_rounded),
+                const SizedBox(width: 12),
+                Expanded(child: Text(child['name'] as String,
+                    style: Theme.of(context).textTheme.titleMedium)),
+                IconButton(
+                  tooltip: 'Retirer',
+                  onPressed: () => remove(child['channel'] as String),
+                  icon: const Icon(Icons.link_off_rounded),
+                ),
+              ]),
+              TextButton.icon(
+                onPressed: () => viewScreen(child),
+                icon: const Icon(Icons.screen_share_outlined),
+                label: const Text('Voir l’écran'),
+              ),
+              const Divider(),
+              const Text('Applications installées'),
+              if (child['apps'] is! List || (child['apps'] as List).isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('Liste en attente. Synchronisez le téléphone de l’enfant.'),
+                ),
+              for (final app in rows(child['apps']))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(app['label'] as String),
+                  subtitle: Text(app['packageName'] as String),
+                  trailing: IconButton(
+                    tooltip: 'Désinstaller à distance',
+                    onPressed: () => uninstallChildApp(child, app),
+                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                  ),
+                ),
+            ],
           ),
         ),
       ),

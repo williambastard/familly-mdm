@@ -72,10 +72,11 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
 
-    fun appPolicy(packages: Map<String, Boolean>, version: Long): String =
-        seal("app-policy", JSONObject().put("version", version).put("packages", JSONObject(packages)))
+    fun appPolicy(packages: Map<String, Boolean>, version: Long, uninstall: List<String> = emptyList()): String =
+        seal("app-policy", JSONObject().put("version", version).put("packages", JSONObject(packages))
+            .put("uninstall", org.json.JSONArray(uninstall)))
 
-    fun readAppPolicy(token: String): Pair<Long, Map<String, Boolean>> {
+    fun readAppPolicy(token: String): Triple<Long, Map<String, Boolean>, List<String>> {
         val body = open("app-policy", token)
         val packages = body.getJSONObject("packages")
         require(packages.length() <= 500)
@@ -83,7 +84,10 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             require(PlayStore.validPackage(name))
             packages.getBoolean(name)
         }
-        return body.getLong("version") to rules
+        val uninstall = body.optJSONArray("uninstall") ?: org.json.JSONArray()
+        require(uninstall.length() <= 60)
+        val removals = (0 until uninstall.length()).map { uninstall.getString(it).also { name -> require(PlayStore.validPackage(name)) } }
+        return Triple(body.getLong("version"), rules, removals)
     }
 
     fun appInventory(apps: List<Map<String, Any>>): String = seal("app-inventory", JSONObject()
