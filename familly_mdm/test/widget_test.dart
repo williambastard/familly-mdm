@@ -363,11 +363,19 @@ void main() {
     await _unlock(tester);
     await _tap(tester, 'Réglages');
     expect(find.textContaining('0.1.0 (10)'), findsOneWidget);
+    expect(
+      find.text('Vérification automatique toutes les heures.'),
+      findsOneWidget,
+    );
     expect(find.text('Familly MDM est à jour.'), findsNothing);
     await _tap(tester, _checkUpdates);
     expect(phone.actions.last.method, 'checkAppUpdate');
     expect(phone.actions.last.arguments, isNull);
     expect(find.text('Mise à jour disponible · 0.1.0 (11)'), findsOneWidget);
+    expect(
+      find.text('Dernière vérification le 25/12/2026 à 9 h 05.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('Le téléphone Android du parent peut réessayer après un échec', (
@@ -422,6 +430,29 @@ void main() {
     expect(find.text(_checkUpdates), findsNothing);
     expect(find.textContaining('0.1.0 (11)'), findsNothing);
     expect(find.text('Demander une application'), findsOneWidget);
+  });
+
+  testWidgets('Le parent retrouve le résultat après une reconnexion rapide', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    final phone = _Phone(owner: false, parent: true)
+      ..pendingCheck = pending.future;
+    phone.state.addAll(_updates);
+    await phone.start(tester);
+    await _unlock(tester, parent: true);
+    await _tap(tester, 'Réglages');
+    await tester.tap(find.text(_checkUpdates));
+    await tester.pump();
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    await _unlock(tester, parent: true);
+    await tester.tap(find.text('Réglages'));
+    await tester.pump();
+    expect(find.text('Vérification en cours…'), findsOneWidget);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Familly MDM est à jour.'), findsOneWidget);
   });
 
   testWidgets('Le parent voit la base active et relance une vérification', (
