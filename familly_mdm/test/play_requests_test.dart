@@ -145,7 +145,7 @@ void main() {
       await _tap(tester, 'Déverrouiller');
       expect(calls.map((c) => c.method), ['unlock', 'sync']);
       expect(find.text('Empreintes SHA-256'), findsNothing);
-      await _tap(tester, 'Voir la fiche Google Play');
+      await _tap(tester, 'Vérifier la fiche dans Google Play');
       expect(calls.last.method, 'openPlay');
       expect(calls.last.arguments, {'packageName': _package});
       await _tap(tester, 'Autoriser');
@@ -173,7 +173,7 @@ void main() {
       ],
     });
     expect(find.text('Autoriser'), findsNothing);
-    expect(find.text('Voir la fiche Google Play'), findsNothing);
+    expect(find.text('Vérifier la fiche dans Google Play'), findsNothing);
     await _tap(tester, 'Refuser');
     await _tap(tester, 'Refuser');
     expect(calls.first.arguments['approve'], false);
