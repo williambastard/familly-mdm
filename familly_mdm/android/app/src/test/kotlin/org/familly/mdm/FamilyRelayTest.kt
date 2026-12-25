@@ -28,8 +28,10 @@ class FamilyRelayTest {
         relay().configure("$base/", token)
         assertEquals(base, relay().server)
         relay().configure(base, "")
-        assertThrows(IllegalArgumentException::class.java) { relay().configure("$base/other", "") }
-        assertEquals(base, relay().server)
+        assertEquals("$base\n$token", config.readText())
+        relay().configure("$base/other", "")
+        assertEquals("$base/other", relay().server)
+        assertEquals("$base/other", config.readText())
         relay().configure("", "")
         assertFalse(relay().configured)
         assertFalse(config.exists())
@@ -39,10 +41,12 @@ class FamilyRelayTest {
         for (url in listOf("http://relay.example", "https://user:pass@relay.example", "$base?", "$base#f")) {
             assertThrows(IllegalArgumentException::class.java) { relay().configure(url, token) }
         }
-        for (invalid in listOf("", token.drop(1), "$token ", "$token\n", "${token}é")) {
+        for (invalid in listOf(token.drop(1), "$token ", "$token\n", "${token}é")) {
             assertThrows(IllegalArgumentException::class.java) { relay().configure(base, invalid) }
         }
         assertFalse(config.exists())
+        relay().configure(base, "")
+        assertEquals(base, config.readText())
     }
 
     @Test fun fixedLengthAuthenticatedPutToExactRoute() {
@@ -63,13 +67,13 @@ class FamilyRelayTest {
     @Test fun registerRefreshAndUnsubscribeOnlyThisDevice() {
         relay().configure(base, token)
         val device = "beef".repeat(8)
-        for (fid in listOf("c" + "X".repeat(21), "f_-" + "0".repeat(19), null)) {
-            relay().push(id, device, fid)
+        for (installation in listOf("poll", "poll", null)) {
+            relay().push(id, device, installation)
             assertEquals("$base/v1/$id/push/$device", connection.url.toString())
             assertEquals("PUT", connection.requestMethod)
             assertEquals("Bearer $token", connection.getRequestProperty("Authorization"))
             assertEquals("text/plain", connection.getRequestProperty("Content-Type"))
-            assertEquals(if (fid == null) "off" else "fcm:$fid", connection.sent.toString("US-ASCII"))
+            assertEquals(if (installation == null) "off" else "redis:poll", connection.sent.toString("US-ASCII"))
             assertEquals(connection.sent.size(), connection.sentLength)
             assertFalse(connection.instanceFollowRedirects)
             assertTrue(connection.closed)
@@ -84,9 +88,7 @@ class FamilyRelayTest {
         assertThrows(IllegalArgumentException::class.java) { relay().push(id, id, "x".repeat(21) + "\n") }
         assertFalse(::connection.isInitialized)
         status = 503
-        val fid = "c".repeat(22)
-        val error = assertThrows(FamilyRelay.PushUnavailable::class.java) { relay().push(id, id, fid) }
-        assertFalse(error.message.orEmpty().contains(fid))
+        val error = assertThrows(FamilyRelay.PushUnavailable::class.java) { relay().push(id, id, "poll") }
         assertFalse(error.message.orEmpty().contains(token))
         assertTrue(connection.closed)
     }
