@@ -15,9 +15,11 @@ struct ParentInbox: Codable {
     let key: Data
     var items: [Item] = []
     var apps: [RemoteApp] = []
+    var uninstall: [String] = []
+    var policyVersion: Int64 = 0
   }
 
-  private struct RemoteApp: Codable {
+  private struct RemoteApp: Codable, Equatable {
     let packageName: String
     let label: String
     let blocked: Bool
@@ -124,19 +126,45 @@ struct ParentInbox: Codable {
         let blocked = row["blocked"] as? Bool else { throw Self.invalid }
       return RemoteApp(packageName: name, label: String(label.prefix(100)), blocked: blocked)
     }
+    if phone.apps != apps {
+      let installed = Set(apps.map(\.packageName))
+      let remaining = phone.uninstall.filter { installed.contains($0) }
+      if remaining != phone.uninstall {
+        phone.policyVersion = max(Int64(Date().timeIntervalSince1970 * 1000), phone.policyVersion + 1)
+      }
+      phone.uninstall = remaining
+    }
     phone.apps = apps
     phones[channel] = phone
     return true
   }
 
-  func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {
-    guard let phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
+  mutating func queueUninstall(channel: String, packageName: String) throws {
+    guard var phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
       throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")
     }
-    let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-    let message = try seal(["id": id, "packageName": packageName,
-      "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: channel, key: phone.key, purpose: "uninstall")
-    return (id, message)
+    if !phone.uninstall.contains(packageName) {
+      phone.uninstall.append(packageName)
+      phone.policyVersion = max(Int64(Date().timeIntervalSince1970 * 1000), phone.policyVersion + 1)
+      phones[channel] = phone
+    }
+  }
+
+  func appPolicy(channel: String) throws -> (version: Int64, id: String, message: String) {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    let version = max(phone.policyVersion, 1)
+    let hex = String(version, radix: 16)
+    let id = String(repeating: "0", count: max(0, 32 - hex.count)) + String(hex.suffix(32))
+    let message = try seal(["version": version, "packages": [String: Bool](),
+      "uninstall": phone.uninstall], channel: channel, key: phone.key, purpose: "app-policy")
+    return (version, id, message)
+  }
+
+  func appPolicyVersion(_ token: String, channel: String) -> Int64? {
+    guard let phone = phones[channel],
+      let body = try? open(token, channel: channel, key: phone.key, purpose: "app-policy"),
+      let version = body["version"] as? Int64 else { return nil }
+    return version
   }
 
   func answers(channel: String) -> [(id: String, message: String, sent: Bool)] {

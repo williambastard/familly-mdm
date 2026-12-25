@@ -92,6 +92,7 @@ void main() {
       }
       calls.add(call);
       if (call.method == 'requestPairCamera') return grant;
+      if (call.method == 'requestPushPermission') return false;
       if (call.method == 'addChild') return null;
       fail('Action inattendue ${call.method}');
     });
@@ -158,7 +159,10 @@ void main() {
       await toggle(tester);
       await toggle(tester);
       await _tap(tester, 'Associer');
-      expect(calls.last.arguments, {'name': 'Léo', 'code': _code});
+      expect(
+        calls.singleWhere((call) => call.method == 'addChild').arguments,
+        {'name': 'Léo', 'code': _code},
+      );
     },
   );
 

@@ -533,6 +533,7 @@ class MainActivity : FlutterActivity() {
             "protection" -> policy.setProtection(bool("active"))
             "apps" -> policy.apps()
             "suspend" -> remote.setAppBlocked(string("packageName"), bool("blocked"))
+            "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
             "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
             "clear" -> queue.clearHistory()
             else -> error("Action inconnue.")

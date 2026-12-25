@@ -11,6 +11,7 @@ internal class RemoteApprovals(private val context: Context) {
     val linked get() = prefs.contains("local")
     private val queue = ApkQueue(context)
     private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
+    private val handledUninstalls = context.getSharedPreferences("remote_uninstalls", Context.MODE_PRIVATE)
 
     internal fun local() = FamilyLink.parse(prefs.getString("local", null)
         ?: error("Associez d’abord le téléphone du parent."))
@@ -125,7 +126,6 @@ internal class RemoteApprovals(private val context: Context) {
                 val previous = appRules.getLong("version", 0L)
                 if (policy.first >= previous) {
                     FamilyPolicy(context).applySyncedApps(policy.second)
-                    for (packageName in policy.third) runCatching { FamilyPolicy(context).uninstallApp(packageName) }
                     if (policy.first > previous) appRules.edit().putLong("version", policy.first).commit()
                 }
             }
@@ -134,6 +134,14 @@ internal class RemoteApprovals(private val context: Context) {
             // Ignore old, forged and already-applied envelopes individually.
             val decision = runCatching { link.readAnswer(answer, rows()) }.getOrNull() ?: continue
             ApprovedInstaller(context).decide(decision.first, decision.second)
+        }
+        for (command in relay.get(link.channel, "answers", link.relayCredential)) {
+            val (id, packageName) = runCatching { link.readUninstallCommand(command) }.getOrNull() ?: continue
+            if (handledUninstalls.getBoolean(id, false)) continue
+            if (FamilyPolicy(context).apps().any { it["packageName"] == packageName }) {
+                FamilyPolicy(context).uninstallApp(packageName)
+            }
+            handledUninstalls.edit().putBoolean(id, true).apply()
         }
         for (row in rows().filter { it["status"] == "pending" }) {
             val id = (row["id"] as String).replace("-", "")
@@ -148,23 +156,14 @@ internal class RemoteApprovals(private val context: Context) {
             for (token in requests) {
                 val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull() ?: continue
                 appRules.edit().putString("inventory:$channel", JSONObject().put("apps", org.json.JSONArray(inventory.map { JSONObject(it) })).getJSONArray("apps").toString()).apply()
-                val oldRemovals = org.json.JSONArray(appRules.getString("uninstall:$channel", "[]")!!)
-                val present = inventory.map { it["packageName"] }.toSet()
-                val remaining = (0 until oldRemovals.length()).map { oldRemovals.getString(it) }.filter { it in present }
-                if (remaining.size != oldRemovals.length()) {
-                    appRules.edit().putString("uninstall:$channel", org.json.JSONArray(remaining).toString())
-                        .putLong("version:$channel", nextVersion(channel)).apply()
-                }
             }
             val stored = JSONObject(appRules.getString("rules:$channel", "{}")!!)
             val allRules = stored.keys().asSequence().associateWith { stored.getBoolean(it) }
             val version = appRules.getLong("version:$channel", 0L).coerceAtLeast(1L)
-            val removals = org.json.JSONArray(appRules.getString("uninstall:$channel", "[]")!!)
             val policyId = "${version.toString(16).padStart(32, '0').takeLast(32)}"
             val delivered = relay.get(channel, "answers", credential)
             if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
-                relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version,
-                    (0 until removals.length()).map { removals.getString(it) }), credential)
+                relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version), credential)
             }
             val requested = mutableSetOf<String>()
             for (token in requests) {
@@ -207,11 +206,12 @@ internal class RemoteApprovals(private val context: Context) {
 
     fun uninstallChildApp(channel: String, packageName: String) {
         require(channel in channels() && PlayStore.validPackage(packageName))
-        val key = "uninstall:$channel"
-        val names = org.json.JSONArray(appRules.getString(key, "[]")!!)
-        if ((0 until names.length()).none { names.getString(it) == packageName }) names.put(packageName)
-        val version = nextVersion(channel)
-        check(appRules.edit().putLong("version:$channel", version).putString(key, names.toString()).commit())
+        val apps = children().first { it["channel"] == channel }["apps"] as List<*>
+        require(apps.any { (it as? Map<*, *>)?.get("packageName") == packageName }) {
+            "Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone."
+        }
+        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        relay.put(channel, "answers", id, peer(channel).uninstallCommand(id, packageName), peer(channel).relayCredential)
     }
 
     private fun nextVersion(channel: String) = maxOf(System.currentTimeMillis(), appRules.getLong("version:$channel", 0L) + 1L)

@@ -359,6 +359,7 @@ void main() {
   ) async {
     final phone = _Phone()..availableVersion = '0.1.0 (11)';
     phone.state.addAll(_updates);
+    phone.state['guarded'] = false;
     await phone.start(tester);
     expect(find.text(_checkUpdates), findsNothing);
     await _unlock(tester);

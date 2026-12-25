@@ -256,6 +256,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             'relay',
             'addChild',
             'requestPlay',
+            'setChildApp',
+            'uninstallChildApp',
           ].contains(method) ||
           method == 'pick' && result == true) {
         await load();
@@ -794,6 +796,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   contentPadding: EdgeInsets.zero,
                   title: Text(app['label'] as String),
                   subtitle: Text(app['packageName'] as String),
+                  leading: Switch(
+                    value: app['blocked'] != true,
+                    onChanged: (allowed) => execute('setChildApp', {
+                      'channel': child['channel'],
+                      'packageName': app['packageName'],
+                      'blocked': !allowed,
+                    }),
+                  ),
                   trailing: IconButton(
                     tooltip: 'Désinstaller à distance',
                     onPressed: () => uninstallChildApp(child, app),

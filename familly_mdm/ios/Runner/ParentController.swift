@@ -148,9 +148,10 @@ final class ParentController {
       let channel = try string("channel")
       let packageName = try string("packageName")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
-      let (id, message) = try next.data.inbox.uninstallCommand(channel: channel, packageName: packageName)
+      try next.data.inbox.queueUninstall(channel: channel, packageName: packageName)
+      let policy = try next.data.inbox.appPolicy(channel: channel)
       let auth = try next.data.inbox.relayCredential(channel: channel)
-      try await relay.put(channel: channel, id: id, message: message, auth: auth, session: network)
+      try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
     case "relay":
       next.data.relay = try ParentRelay.configure(
@@ -269,6 +270,14 @@ final class ParentController {
       if let id = try? next.data.inbox.receive(message) { requested.insert(id) }
     }
     if !requested.isEmpty || inventoryChanged { try save(next) }
+
+    let policy = try next.data.inbox.appPolicy(channel: channel)
+    let deliveredPolicies = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
+    if !deliveredPolicies.contains(where: { next.data.inbox.appPolicyVersion($0, channel: channel) == policy.version }) {
+      _ = try requireSession(started)
+      try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
+      _ = try requireSession(started)
+    }
 
     let answers = next.data.inbox.answers(channel: channel)
     guard !answers.isEmpty else { return }
