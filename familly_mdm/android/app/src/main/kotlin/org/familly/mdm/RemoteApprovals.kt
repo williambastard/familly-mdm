@@ -56,7 +56,14 @@ internal class RemoteApprovals(private val context: Context) {
         if (channel != "local") push.remove(channel, credential!!)
     }
 
-    fun children() = channels().map { mapOf("channel" to it, "name" to name(it)) }
+    fun children() = channels().map { channel ->
+        val apps = runCatching { org.json.JSONArray(appRules.getString("inventory:$channel", "[]")) }
+            .getOrNull()?.let { rows -> (0 until rows.length()).map { i ->
+                val row = rows.getJSONObject(i)
+                mapOf("packageName" to row.getString("packageName"), "label" to row.getString("label"), "blocked" to row.getBoolean("blocked"))
+            } } ?: emptyList()
+        mapOf("channel" to channel, "name" to name(channel), "apps" to apps)
+    }
     fun relayCredential(channel: String) = peer(channel).relayCredential
 
     fun request(id: String): String {
@@ -110,6 +117,8 @@ internal class RemoteApprovals(private val context: Context) {
         fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
         val link = local()
         if (!playOnly) {
+            val inventory = FamilyPolicy(context).apps()
+            relay.put(link.channel, "requests", "${"1".padStart(32, '0')}", link.appInventory(inventory), link.relayCredential)
             for (token in relay.get(link.channel, "answers", link.relayCredential)) {
                 if (!token.startsWith("F1.${link.channel}.")) continue
                 val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
@@ -136,10 +145,13 @@ internal class RemoteApprovals(private val context: Context) {
         for (channel in channels()) {
             val credential = peer(channel).relayCredential
             val requests = relay.get(channel, "requests", credential)
-            val stored = JSONObject(appRules.getString("rules", "{}")!!)
-            val allRules = FamilyPolicy(context).apps().associate { it["packageName"] as String to (it["blocked"] as Boolean) } +
-                stored.keys().asSequence().associateWith { stored.getBoolean(it) }
-            val version = appRules.getLong("version", 0L).coerceAtLeast(1L)
+            for (token in requests) {
+                val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull() ?: continue
+                appRules.edit().putString("inventory:$channel", JSONObject().put("apps", org.json.JSONArray(inventory.map { JSONObject(it) })).getJSONArray("apps").toString()).apply()
+            }
+            val stored = JSONObject(appRules.getString("rules:$channel", "{}")!!)
+            val allRules = stored.keys().asSequence().associateWith { stored.getBoolean(it) }
+            val version = appRules.getLong("version:$channel", 0L).coerceAtLeast(1L)
             val policyId = "${version.toString(16).padStart(32, '0').takeLast(32)}"
             val delivered = relay.get(channel, "answers", credential)
             if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
@@ -169,11 +181,22 @@ internal class RemoteApprovals(private val context: Context) {
     }
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {
-        FamilyPolicy(context).suspendApp(packageName, blocked)
-        val rules = FamilyPolicy(context).apps().associate { it["packageName"] as String to (it["blocked"] as Boolean) }
-            .toMutableMap().also { it[packageName] = blocked }
-        val version = maxOf(System.currentTimeMillis(), appRules.getLong("version", 0L) + 1L)
-        check(appRules.edit().putLong("version", version)
-            .putString("rules", JSONObject(rules).toString()).commit())
+        error("Choisissez un téléphone enfant pour modifier cette application.")
+    }
+
+    fun setChildApp(channel: String, packageName: String, blocked: Boolean) {
+        require(channel in channels() && PlayStore.validPackage(packageName))
+        val key = "rules:$channel"
+        val rules = JSONObject(appRules.getString(key, "{}")!!).put(packageName, blocked)
+        val version = maxOf(System.currentTimeMillis(), appRules.getLong("version:$channel", 0L) + 1L)
+        check(appRules.edit().putLong("version:$channel", version).putString(key, rules.toString()).commit())
+    }
+
+    fun uninstallChildApp(channel: String, packageName: String) {
+        require(channel in channels() && PlayStore.validPackage(packageName))
+        val key = "uninstall:$channel"
+        val names = org.json.JSONArray(appRules.getString(key, "[]")!!)
+        if ((0 until names.length()).none { names.getString(it) == packageName }) names.put(packageName)
+        check(appRules.edit().putString(key, names.toString()).commit())
     }
 }

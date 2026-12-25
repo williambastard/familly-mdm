@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -83,6 +84,51 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             packages.getBoolean(name)
         }
         return body.getLong("version") to rules
+    }
+
+    fun appInventory(apps: List<Map<String, Any>>): String = seal("app-inventory", JSONObject()
+        .put("apps", JSONArray(apps.map { JSONObject().put("packageName", it["packageName"])
+            .put("label", it["label"]).put("blocked", it["blocked"]) })))
+
+    fun readAppInventory(token: String): List<Map<String, Any>> {
+        val rows = open("app-inventory", token).getJSONArray("apps")
+        require(rows.length() <= 300)
+        return (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index)
+            val name = row.getString("packageName")
+            require(PlayStore.validPackage(name) && name != "org.familly.mdm")
+            val label = row.getString("label").take(100)
+            mapOf("packageName" to name, "label" to label,
+                "blocked" to row.getBoolean("blocked"))
+        }
+    }
+
+    fun uninstallCommand(id: String, packageName: String, now: Long = System.currentTimeMillis()): String =
+        seal("uninstall", JSONObject().put("id", id).put("packageName", packageName).put("issued", now))
+
+    fun readUninstallCommand(token: String, now: Long = System.currentTimeMillis()): Pair<String, String> {
+        val body = open("uninstall", token)
+        val id = body.getString("id")
+        val name = body.getString("packageName")
+        val issued = body.getLong("issued")
+        require(Regex("[0-9a-f]{32}").matches(id) && PlayStore.validPackage(name) &&
+            issued in (now - 10 * 60_000L)..(now + 60_000L))
+        return id to name
+    }
+
+    fun appInventory(apps: List<Map<String, Any>>): String = seal("app-inventory", JSONObject().put(
+        "apps", org.json.JSONArray(apps.take(60).map { JSONObject(it) })
+    ))
+
+    fun readAppInventory(token: String): List<Map<String, Any>> {
+        val rows = open("app-inventory", token).getJSONArray("apps")
+        require(rows.length() <= 60)
+        return (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index)
+            val name = row.getString("packageName")
+            require(PlayStore.validPackage(name))
+            mapOf("packageName" to name, "label" to row.getString("label"), "blocked" to row.getBoolean("blocked"))
+        }
     }
 
     // CryptoKit's combined representation. The capture time is authenticated with the image.

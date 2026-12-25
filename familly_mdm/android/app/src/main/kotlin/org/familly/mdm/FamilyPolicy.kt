@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.app.PendingIntent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.os.Build
@@ -117,6 +118,18 @@ class FamilyPolicy(private val context: Context) {
             }
         }
     }
+
+    fun uninstallApp(name: String) {
+        require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
+        val callback = Intent(context, UninstallResultReceiver::class.java).setAction("org.familly.mdm.UNINSTALL_RESULT")
+        val pending = PendingIntent.getBroadcast(context, name.hashCode(), callback,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        pm.packageInstaller.uninstall(name, pending.intentSender)
+    }
+}
+
+class UninstallResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = Unit
 }
 
 class PolicyRestoreReceiver : BroadcastReceiver() {
