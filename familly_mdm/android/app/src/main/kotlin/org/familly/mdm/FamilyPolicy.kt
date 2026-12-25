@@ -106,6 +106,17 @@ class FamilyPolicy(private val context: Context) {
             "Android ne permet pas de suspendre cette application."
         }
     }
+
+    fun applySyncedApps(rules: Map<String, Boolean>) {
+        requireOwner()
+        val installed = apps().associateBy { it["packageName"] as String }
+        for ((name, blocked) in rules) {
+            if (name !in installed || installed[name]?.get("blocked") == blocked) continue
+            check(dpm.setPackagesSuspended(admin, arrayOf(name), blocked).isEmpty()) {
+                "Android ne permet pas de synchroniser l’accès à une application."
+            }
+        }
+    }
 }
 
 class PolicyRestoreReceiver : BroadcastReceiver() {

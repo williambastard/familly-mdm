@@ -71,6 +71,20 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
 
+    fun appPolicy(packages: Map<String, Boolean>, version: Long): String =
+        seal("app-policy", JSONObject().put("version", version).put("packages", JSONObject(packages)))
+
+    fun readAppPolicy(token: String): Pair<Long, Map<String, Boolean>> {
+        val body = open("app-policy", token)
+        val packages = body.getJSONObject("packages")
+        require(packages.length() <= 500)
+        val rules = packages.keys().asSequence().associateWith { name ->
+            require(PlayStore.validPackage(name))
+            packages.getBoolean(name)
+        }
+        return body.getLong("version") to rules
+    }
+
     // CryptoKit's combined representation. The capture time is authenticated with the image.
     fun screenFrame(jpeg: ByteArray, now: Long = System.currentTimeMillis()): ByteArray {
         require(validJpeg(jpeg)) { "Image de partage invalide." }

@@ -87,8 +87,12 @@ class AppUpdatePanel extends StatelessWidget {
                   : const Icon(Icons.refresh_rounded),
               label: Text(
                 checking
-                    ? 'Vérification en cours…'
-                    : 'Vérifier les mises à jour',
+                    ? (owner && guarded
+                          ? 'Mise à jour en cours…'
+                          : 'Vérification en cours…')
+                    : (owner && guarded
+                          ? 'Forcer la mise à jour de Familly MDM'
+                          : 'Vérifier les mises à jour'),
               ),
             ),
           ],

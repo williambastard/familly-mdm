@@ -907,7 +907,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         owner: owner,
         guarded: guarded,
         checking: pendingChecks.contains('checkAppUpdate'),
-        onCheck: () => checkUpdates('checkAppUpdate'),
+        onCheck: () => checkUpdates(
+          owner && guarded ? 'forceAppUpdate' : 'checkAppUpdate',
+        ),
       ),
     const SectionTitle('Validation à distance'),
     if (!parent) ...[

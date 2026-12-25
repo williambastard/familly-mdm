@@ -187,7 +187,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "emergency", "callFilter" -> phoneAction(call, result)
-                "refreshCatalog", "checkAppUpdate" -> {
+                "refreshCatalog", "checkAppUpdate", "forceAppUpdate" -> {
                     // A slow connection must not block calls or answers after leaving settings.
                     val started = generation
                     val catalog = call.method == "refreshCatalog"
@@ -197,6 +197,11 @@ class MainActivity : FlutterActivity() {
                         if (catalog) {
                             check(policy.owner) { "Téléphone non géré." }
                             ExerciseUpdates.checkForUpdates(applicationContext, manual = true)
+                        } else if (call.method == "forceAppUpdate") {
+                            check(policy.owner && policy.guarded) {
+                                "Activez le contrôle des installations sur le téléphone géré."
+                            }
+                            ManagedUpdate(applicationContext).run()
                         } else {
                             ManagedUpdate(applicationContext).checkForUpdate()
                         }

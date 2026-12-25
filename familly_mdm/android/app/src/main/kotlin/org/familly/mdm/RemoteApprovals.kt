@@ -10,6 +10,7 @@ internal class RemoteApprovals(private val context: Context) {
     val push by lazy { ParentPush(context) }
     val linked get() = prefs.contains("local")
     private val queue = ApkQueue(context)
+    private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
 
     internal fun local() = FamilyLink.parse(prefs.getString("local", null)
         ?: error("Associez d’abord le téléphone du parent."))
@@ -108,6 +109,18 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(playOnly: Boolean = false) {
         fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
         val link = local()
+        if (!playOnly) {
+            for (token in relay.get(link.channel, "requests", link.relayCredential)) {
+                if (!token.startsWith("F1.${link.channel}.")) continue
+                val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
+                val previous = appRules.getLong("version", 0L)
+                if (policy.first > previous) {
+                    FamilyPolicy(context).applySyncedApps(policy.second)
+                    appRules.edit().putLong("version", policy.first)
+                        .putString("rules", JSONObject(policy.second as Map<*, *>).toString()).commit()
+                }
+            }
+        }
         for (answer in relay.get(link.channel, "answers", link.relayCredential)) {
             // Ignore old, forged and already-applied envelopes individually.
             val decision = runCatching { link.readAnswer(answer, rows()) }.getOrNull() ?: continue
@@ -123,6 +136,14 @@ internal class RemoteApprovals(private val context: Context) {
         for (channel in channels()) {
             val credential = peer(channel).relayCredential
             val requests = relay.get(channel, "requests", credential)
+            val rules = appRules.getString("rules", "{}")!!
+            if (rules != "{}") {
+                val version = appRules.getLong("version", 0L)
+                relay.put(channel, "requests", "${version.toString(16).padStart(32, '0').takeLast(32)}",
+                    peer(channel).appPolicy(JSONObject(rules).keys().asSequence().associateWith {
+                        JSONObject(rules).getBoolean(it)
+                    }, version), credential)
+            }
             val requested = mutableSetOf<String>()
             for (token in requests) {
                 if (!token.startsWith("F1.$channel.")) continue
@@ -144,5 +165,16 @@ internal class RemoteApprovals(private val context: Context) {
             }
         }
         push.sync()
+    }
+
+    fun setAppBlocked(packageName: String, blocked: Boolean) {
+        FamilyPolicy(context).suspendApp(packageName, blocked)
+        val rules = JSONObject(appRules.getString("rules", "{}")!!).let { current ->
+            current.put(packageName, blocked)
+            current.keys().asSequence().associateWith { current.getBoolean(it) }
+        }
+        val version = System.currentTimeMillis()
+        check(appRules.edit().putLong("version", version)
+            .putString("rules", JSONObject(rules).toString()).commit())
     }
 }
