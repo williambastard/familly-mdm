@@ -1,0 +1,130 @@
+package org.familly.mdm
+
+import android.app.KeyguardManager
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import java.security.SecureRandom
+import java.time.ZoneId
+
+/** The activity, service and phone filter share one serialized ledger in this process. */
+internal object ScreenTime {
+    private val random = SecureRandom()
+
+    fun managed(context: Context) =
+        context.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName) &&
+            AdminAuth(context).configured
+
+    fun interactive(context: Context) =
+        context.getSystemService(PowerManager::class.java).isInteractive &&
+            !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun prefs(context: Context) = context.getSharedPreferences("screen_time", Context.MODE_PRIVATE)
+
+    private fun read(p: SharedPreferences) = TimeBudget(
+        rules = TimeRules(
+            minutes = p.getInt("minutes", 30),
+            numbers = p.getString("numbers", "").orEmpty().lines().filter(String::isNotEmpty),
+            level = p.getInt("level", 0),
+            bonusMinutes = p.getInt("bonus", 0),
+            repeatBonus = p.getBoolean("repeat", false),
+        ),
+        renewAt = p.getLong("renew", 0),
+        used = p.getLong("used", 0),
+        earned = p.getLong("earned", 0),
+        bonusUsed = p.getLong("bonusUsed", 0),
+        runningSince = p.getLong("since", -1),
+        boot = p.getInt("boot", -1),
+        seed = p.getLong("seed", 0),
+        index = p.getInt("index", 0),
+        successes = p.getInt("successes", 0),
+    )
+
+    private fun save(context: Context, budget: TimeBudget, sync: Boolean) {
+        val edit = prefs(context).edit()
+            .putInt("minutes", budget.rules.minutes)
+            .putString("numbers", budget.rules.numbers.joinToString("\n"))
+            .putInt("level", budget.rules.level)
+            .putInt("bonus", budget.rules.bonusMinutes)
+            .putBoolean("repeat", budget.rules.repeatBonus)
+            .putLong("renew", budget.renewAt)
+            .putLong("used", budget.used)
+            .putLong("earned", budget.earned)
+            .putLong("bonusUsed", budget.bonusUsed)
+            .putLong("since", budget.runningSince)
+            .putInt("boot", budget.boot)
+            .putLong("seed", budget.seed)
+            .putInt("index", budget.index)
+            .putInt("successes", budget.successes)
+        if (sync) check(edit.commit()) { "Enregistrement du temps impossible." }
+        else edit.apply()
+    }
+
+    @Synchronized
+    fun sample(context: Context, pause: Boolean = false): TimeBudget {
+        val prior = read(prefs(context))
+        val active = !pause && interactive(context) && MainActivity.foreground?.parentSession != true
+        val budget = prior.tick(
+            System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
+            active, ZoneId.systemDefault(), random::nextLong,
+        )
+        // Checkpoint regularly, and always on sleep, wake, reboot or a boundary.
+        if (budget != prior && (budget.renewAt != prior.renewAt || budget.boot != prior.boot ||
+                budget.runningSince < 0 || prior.runningSince < 0 || budget.used - prior.used >= 20_000)) {
+            save(context, budget, sync = false)
+        }
+        return budget
+    }
+
+    @Synchronized
+    fun configure(context: Context, rules: TimeRules) {
+        check(managed(context))
+        val normalized = rules.copy(numbers = TimeoutCalls.normalize(rules.numbers))
+        save(context, sample(context).configure(normalized), sync = true)
+    }
+
+    @Synchronized
+    fun answer(context: Context, id: String, choice: Int): String {
+        check(managed(context))
+        val before = sample(context)
+        val after = before.answer(id, choice)
+        save(context, after, sync = true)
+        return when {
+            after.earned > before.earned -> "Bravo ! Tu as gagné ${after.rules.bonusMinutes} min."
+            after.successes > before.successes -> "Bonne réponse !"
+            else -> "Essaie le prochain exercice. Tu gardes tes bonnes réponses."
+        }
+    }
+
+    fun allowedDuringTimeout(context: Context): List<String>? =
+        if (managed(context)) sample(context).takeIf { it.locked }?.rules?.numbers else null
+
+    fun snapshot(context: Context, admin: Boolean): Map<String, Any> {
+        val b = sample(context)
+        return buildMap {
+            put("minutes", b.rules.minutes)
+            put("remaining", b.remaining)
+            put("earned", b.earned)
+            put("renewAt", b.renewAt)
+            put("locked", b.locked)
+            put("bonus", b.rules.bonusMinutes)
+            put("level", b.rules.level)
+            put("repeat", b.rules.repeatBonus)
+            put("successes", b.successes)
+            if (admin || b.locked) {
+                put("numbers", b.rules.numbers)
+                put("filter", TimeoutCalls.hasFilter(context))
+            }
+            if (!admin) b.exercise?.let {
+                put("exercise", mapOf(
+                    "id" to b.exerciseId, "subject" to it.subject,
+                    "question" to it.question, "choices" to it.choices,
+                ))
+            }
+        }
+    }
+}

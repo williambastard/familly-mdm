@@ -154,7 +154,7 @@ class EntryForm extends StatefulWidget {
   });
   final bool create;
   final bool owner;
-  final void Function(String password, bool parent) onSubmit;
+  final void Function(String password, bool parent, bool cleanup) onSubmit;
   @override
   State<EntryForm> createState() => _EntryFormState();
 }
@@ -163,6 +163,7 @@ class _EntryFormState extends State<EntryForm> {
   final password = TextEditingController();
   final confirm = TextEditingController();
   bool parent = false;
+  bool cleanup = true;
   bool obscure = true;
   String? error;
 
@@ -192,7 +193,7 @@ class _EntryFormState extends State<EntryForm> {
         error = null;
         obscure = true;
       });
-      widget.onSubmit(value, parent);
+      widget.onSubmit(value, parent, cleanup);
     }
   }
 
@@ -232,6 +233,23 @@ class _EntryFormState extends State<EntryForm> {
               ? 'Vous pourrez répondre aux demandes des téléphones associés.'
               : 'Mode limité. Pour bloquer les installations, Android doit désigner Familly MDM comme propriétaire de l’appareil.',
           style: TextStyle(color: parent ? forest : amber, height: 1.4),
+        ),
+      ],
+      if (widget.create && widget.owner) ...[
+        space,
+        Panel(
+          child: SwitchListTile(
+            title: const Text('Nettoyer ce téléphone'),
+            subtitle: const Text(
+              'À la création du compte, les applications utilisateur et leurs données seront supprimées définitivement. Le Play Store et les composants indispensables resteront disponibles. Certaines applications préinstallées seront masquées.',
+            ),
+            value: cleanup,
+            onChanged: (v) => setState(() => cleanup = v),
+          ),
+        ),
+        const Text(
+          '30 minutes par jour par défaut. Configurez la durée et les appels dans les réglages parent.',
+          style: TextStyle(color: forest, height: 1.4),
         ),
       ],
       const SizedBox(height: 23),

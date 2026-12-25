@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
 import 'requests.dart';
+import 'screen_time.dart';
 
 void main() => runApp(const FamilyApp());
 
@@ -43,7 +44,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool get guarded => state?['guarded'] == true;
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
+  RowData? get time {
+    final value = state?['time'] as RowData?;
+    return owner && configured && value?.isNotEmpty == true ? value : null;
+  }
+
+  bool get timedOut => !admin && time?['locked'] == true;
   bool get online =>
+      !timedOut &&
       state?['relay'] == true &&
       (parent ? admin && children.isNotEmpty : linked);
   List<RowData> get children => rows(state?['children']);
@@ -54,6 +62,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    channel.setMethodCallHandler((call) async {
+      if (call.method != 'timeChanged' || !mounted || state == null) return;
+      final before = timedOut;
+      setState(() => state = {...state!, 'time': call.arguments});
+      if (timedOut && !before) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    });
     load();
     sync = Timer.periodic(const Duration(minutes: 1), (_) {
       if (online &&
@@ -67,6 +83,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    channel.setMethodCallHandler(null);
     refresh?.cancel();
     session?.cancel();
     sync?.cancel();
@@ -95,6 +112,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ...state!,
           'admin': false,
           'server': '',
+          'cleanup': '',
           'children': [],
           if (parent) 'requests': [],
         };
@@ -108,6 +126,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> lock() async {
     conceal();
     await channel.invokeMethod<void>('lock');
+    if (time != null) await load();
   }
 
   Future<void> load() async {
@@ -170,6 +189,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         code = result as String;
       }
       if (method == 'change') notify('Mot de passe modifié.');
+      if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'answerExercise') notify(result as String);
       if (method == 'pick' && result == true) {
         notify('Demande enregistrée sur ce téléphone.');
       }
@@ -188,8 +209,30 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     if (error != null) notify(error);
-    if (code != null && started == epoch && (method == 'request' || admin)) {
+    if (code != null &&
+        !timedOut &&
+        started == epoch &&
+        (method == 'request' || admin)) {
       await showCode(context, code, secret: method == 'pairCode');
+    }
+  }
+
+  Future<void> configureTime() async {
+    final values = await showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (context) => TimeSettings(time!),
+    );
+    if (values != null && mounted && admin) await execute('setTime', values);
+  }
+
+  Future<void> phone(String method, [String? number]) async {
+    try {
+      await channel.invokeMethod<void>(
+        method,
+        number == null ? null : {'number': number},
+      );
+    } on PlatformException catch (e) {
+      notify(e.message ?? 'Appel indisponible.');
     }
   }
 
@@ -344,6 +387,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       else
         status,
       space,
+      if (time != null) RemainingTime(time!, paused: admin),
       if (parent && children.isEmpty)
         FilledButton.icon(
           onPressed: addChild,
@@ -437,6 +481,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (!owner)
       status
     else ...[
+      if (state?['cleanup'] case final String summary when summary.isNotEmpty)
+        Panel(
+          child: ListTile(
+            leading: const Icon(
+              Icons.cleaning_services_outlined,
+              color: forest,
+            ),
+            title: const Text('Nettoyage initial'),
+            subtitle: Text(summary),
+          ),
+        ),
       const Text(
         'Coupez l’accès à une application sans supprimer ses données. Les applications système sont exclues.',
       ),
@@ -481,6 +536,31 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   List<Widget> get settings => [
     if (!parent) ...[
       const SectionTitle('Ce téléphone'),
+      if (time != null) ...[
+        option(
+          'Temps d’écran',
+          Icons.timer_outlined,
+          configureTime,
+          '${time!['minutes']} min par jour · Appels et exercices',
+        ),
+        if (time!['filter'] != true)
+          option(
+            'Activer les appels autorisés',
+            Icons.phone_locked,
+            () => phone('callFilter'),
+            'Accordez à Familly MDM la redirection des appels. Sans cette autorisation, seules les urgences restent disponibles pendant la pause.',
+          )
+        else
+          const Panel(
+            child: ListTile(
+              leading: Icon(Icons.phone_enabled_outlined, color: forest),
+              title: Text('Filtrage des appels actif'),
+              subtitle: Text(
+                'Gardez l’application Téléphone préinstallée par défaut.',
+              ),
+            ),
+          ),
+      ],
       if (owner)
         Panel(
           child: SwitchListTile(
@@ -558,16 +638,31 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           key: ValueKey((configured, epoch)),
           create: !configured,
           owner: owner,
-          onSubmit: (password, parent) => execute(
-            configured ? 'unlock' : 'create',
-            {'password': password, 'parent': parent},
-          ),
+          onSubmit: (password, parent, cleanup) =>
+              execute(configured ? 'unlock' : 'create', {
+                'password': password,
+                'parent': parent,
+                if (!configured && owner) 'cleanup': cleanup,
+              }),
         ),
         if (login && !parent)
           TextButton(
             onPressed: () => setState(() => unlocking = false),
             child: const Text('Annuler'),
           ),
+      ];
+    }
+    if (timedOut) {
+      return [
+        TimeOut(
+          time!,
+          onAnswer: busy
+              ? null
+              : (id, choice) =>
+                    execute('answerExercise', {'id': id, 'choice': choice}),
+          onCall: (number) => phone('call', number),
+          onEmergency: () => phone('emergency'),
+        ),
       ];
     }
     if (!admin || tab == 0) return dashboard;
@@ -579,9 +674,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final problem = failure;
     return PopScope(
-      canPop: !admin && !unlocking,
+      canPop: !admin && !unlocking && !timedOut,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) lock();
+        if (!popped && (admin || unlocking)) lock();
       },
       child: Scaffold(
         appBar: AppBar(
@@ -631,8 +726,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 620),
               child: AbsorbPointer(
-                absorbing: busy,
-                child: problem != null
+                absorbing: busy && (!timedOut || login),
+                child: problem != null && !timedOut
                     ? Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -649,7 +744,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     : state == null
                     ? const Center(child: CircularProgressIndicator())
                     : ListView(
-                        key: ValueKey((tab, admin, login)),
+                        key: ValueKey((tab, admin, login, timedOut)),
                         padding: const EdgeInsets.fromLTRB(19, 12, 19, 32),
                         children: page,
                       ),

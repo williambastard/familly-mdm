@@ -107,6 +107,7 @@ class PolicyRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val policy = FamilyPolicy(context)
+        ScreenTimeService.refresh(context)
         if (policy.owner) runCatching { policy.restore() }.onFailure {
             Log.e("FamillyMDM", "Échec de la restauration de la politique.", it)
         }

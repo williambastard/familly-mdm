@@ -1,0 +1,213 @@
+package org.familly.mdm
+
+import java.time.LocalDate
+import java.time.ZoneId
+import org.junit.Assert.*
+import org.junit.Test
+
+class TimeBudgetTest {
+    private val zone = ZoneId.of("Europe/Paris")
+    private val nine = LocalDate.of(2026, 12, 25).atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+    private val minute = 60_000L
+    private val hour = 60 * minute
+    private val day = 24 * hour
+    private val withBonus = TimeRules(bonusMinutes = 7, level = 2)
+
+    // Both clocks start at 09:00 unless the test simulates a clock adjustment or a reboot.
+    private fun TimeBudget.at(
+        offset: Long, active: Boolean = true, elapsed: Long = offset, bootId: Int = 1, newSeed: Long = 42L,
+    ) = tick(nine + offset, elapsed, bootId, active, zone) { newSeed }
+
+    private fun TimeBudget.solve(count: Int) = (1..count).fold(this) { budget, _ ->
+        budget.answer(budget.exerciseId, checkNotNull(budget.exercise).correct)
+    }
+
+    private fun expired(rules: TimeRules = withBonus) =
+        TimeBudget(rules).at(0).at(rules.minutes * minute)
+
+    @Test fun validatesLimitsAndDisablesRewardsByDefault() {
+        assertEquals(30 * minute, TimeBudget().remaining)
+        assertTrue(TimeRules().numbers.isEmpty())
+        val locked = expired(TimeRules())
+        assertTrue(locked.locked)
+        assertFalse(locked.canEarn)
+        assertNull(locked.exercise)
+        assertThrows(IllegalStateException::class.java) { locked.answer(locked.exerciseId, 0) }
+        for (invalid in listOf(0, 1441)) {
+            assertThrows(IllegalArgumentException::class.java) { TimeRules(minutes = invalid) }
+        }
+        for (invalid in listOf(-1, 1441)) {
+            assertThrows(IllegalArgumentException::class.java) { TimeRules(bonusMinutes = invalid) }
+        }
+        for (invalid in listOf(-1, 6)) {
+            assertThrows(IllegalArgumentException::class.java) { TimeRules(level = invalid) }
+        }
+        assertEquals(minute, TimeBudget(TimeRules(minutes = 1)).remaining)
+        assertEquals(day, TimeBudget(TimeRules(minutes = 1440, bonusMinutes = 1440, level = 5)).remaining)
+    }
+
+    @Test fun onlyActiveIntervalsCountAndRenewalIsAtNineNotMidnight() {
+        val idle = TimeBudget().at(-hour, active = false, elapsed = 0)
+        assertEquals(0L, idle.renewAt)
+        val morning = idle.at(0).at(10 * minute, active = false)
+        assertEquals(nine + day, morning.renewAt)
+        assertEquals(20 * minute, morning.remaining)
+        val afternoon = morning.at(5 * hour)
+        assertEquals(20 * minute, afternoon.remaining)
+        val last = afternoon.at(5 * hour + 20 * minute - 1)
+        assertEquals(1L, last.remaining)
+        val locked = last.at(5 * hour + 20 * minute)
+        assertTrue(locked.locked)
+        assertEquals(-1L, locked.runningSince)
+        assertTrue(locked.at(15 * hour).at(day - 1).locked)
+        val renewed = locked.at(day)
+        assertEquals(30 * minute, renewed.remaining)
+        assertEquals(nine + 2 * day, renewed.renewAt)
+        assertEquals(29 * minute, renewed.at(day + minute).remaining)
+    }
+
+    @Test fun firstUseAfterTheDeadlineAnchorsTheNextCycleAndUnusedTimeDoesNotAccumulate() {
+        val paused = TimeBudget().at(0).at(2 * minute, active = false)
+        val idle = paused.at(day, active = false)
+        assertEquals(0L, idle.renewAt)
+        val later = idle.at(day + 3 * hour)
+        assertEquals(30 * minute, later.remaining)
+        assertEquals(nine + 2 * day + 3 * hour, later.renewAt)
+        assertEquals(later, paused.at(day + 3 * hour))
+    }
+
+    @Test fun aLateTimerChargesOnlyThePartAfterRenewalEvenIfTheScreenJustTurnedOff() {
+        val running = TimeBudget().at(0).at(minute, active = false).at(day - minute)
+        val offset = day + 8_000L
+        val active = running.at(offset)
+        assertEquals(8_000L, active.used)
+        assertEquals(nine + 2 * day, active.renewAt)
+        assertEquals(9_000L, active.at(offset + 1_000L).used)
+        val paused = running.at(offset, active = false)
+        assertEquals(8_000L, paused.at(offset + hour).used)
+    }
+
+    @Test fun localRenewalTimeSurvivesBothDaylightSavingTransitions() {
+        for ((date, duration) in listOf(
+            LocalDate.of(2026, 3, 28) to 23 * hour,
+            LocalDate.of(2026, 10, 24) to 25 * hour,
+        )) {
+            val now = date.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+            val budget = TimeBudget().tick(now, 0, 1, true, zone) { 1L }
+            assertEquals(now + duration, budget.renewAt)
+        }
+    }
+
+    @Test fun elapsedTimeBilledAcrossSamplesNeverIncludesAClockJumpOrAnotherBoot() {
+        val started = TimeBudget().at(0).at(5 * minute)
+        val moved = started.at(hour, elapsed = 7 * minute)
+        assertEquals(7 * minute, moved.used)
+        val earlier = moved.at(30 * minute, elapsed = 8 * minute)
+        assertEquals(8 * minute, earlier.used)
+        val reboot = earlier.at(3 * hour, elapsed = hour, bootId = 2)
+        assertEquals(8 * minute, reboot.used)
+        assertEquals(nine + day, reboot.renewAt)
+        val late = reboot.at(4 * hour, elapsed = 2 * hour, bootId = 2)
+        assertEquals(30 * minute, late.used)
+        assertTrue(late.at(5 * hour, elapsed = 0, bootId = 3).locked)
+    }
+
+    @Test fun changingTheLimitPreservesTheDayAndAlreadyConsumedTime() {
+        val before = TimeBudget().at(0).at(12 * minute, active = false)
+        val reduced = before.configure(TimeRules(minutes = 10))
+        assertTrue(reduced.locked)
+        assertEquals(before.renewAt, reduced.renewAt)
+        val extended = reduced.configure(TimeRules(minutes = 20))
+        assertEquals(8 * minute, extended.remaining)
+        assertEquals(before.renewAt, extended.renewAt)
+    }
+
+    @Test fun loweringTheLimitBelowUsageCannotConsumeAnEarnedBonus() {
+        val reduced = expired().configure(withBonus.copy(minutes = 10))
+        val bonus = reduced.solve(5)
+        assertEquals(7 * minute, bonus.remaining)
+        val partial = bonus.at(hour).at(hour + 2 * minute, active = false)
+        assertEquals(32 * minute, partial.used)
+        assertEquals(2 * minute, partial.bonusUsed)
+        assertEquals(5 * minute, partial.remaining)
+        val extended = partial.configure(withBonus.copy(minutes = 33))
+        assertEquals(8 * minute, extended.remaining)
+        val spent = extended.at(2 * hour).at(3 * hour)
+        assertTrue(spent.locked)
+        assertEquals(40 * minute, spent.used)
+        assertEquals(7 * minute, spent.bonusUsed)
+    }
+
+    @Test fun rejectsAnswersBeforeLockOutInvalidIndicesAndReplays() {
+        val started = TimeBudget(withBonus).at(0)
+        assertNull(started.exercise)
+        assertThrows(IllegalStateException::class.java) { started.answer(started.exerciseId, 0) }
+        val locked = expired()
+        val question = checkNotNull(locked.exercise)
+        for (invalid in listOf(-1, question.choices.size)) {
+            assertThrows(IllegalArgumentException::class.java) { locked.answer(locked.exerciseId, invalid) }
+        }
+        val answered = locked.solve(1)
+        assertThrows(IllegalArgumentException::class.java) {
+            answered.answer(locked.exerciseId, question.correct)
+        }
+        val tomorrow = locked.at(day).at(day + 30 * minute)
+        assertThrows(IllegalArgumentException::class.java) {
+            tomorrow.answer(locked.exerciseId, question.correct)
+        }
+    }
+
+    @Test fun fiveCorrectAnswersUnlockExactlyOneConfiguredBonusDespiteWrongAttempts() {
+        val first = expired().solve(3)
+        val question = checkNotNull(first.exercise)
+        val wrong = first.answer(first.exerciseId, (question.correct + 1) % question.choices.size)
+        assertNotEquals(first.exerciseId, wrong.exerciseId)
+        assertEquals(3, wrong.successes)
+        val fourth = wrong.solve(1)
+        assertTrue(fourth.locked)
+        assertEquals(0L, fourth.earned)
+        val reward = fourth.solve(1)
+        assertFalse(reward.locked)
+        assertEquals(7 * minute, reward.remaining)
+        assertEquals(0, reward.successes)
+        assertNull(reward.exercise)
+        assertThrows(IllegalStateException::class.java) { reward.answer(fourth.exerciseId, 0) }
+        val spent = reward.at(hour).at(hour + 7 * minute)
+        assertTrue(spent.locked)
+        assertFalse(spent.canEarn)
+        assertEquals(nine + day, spent.renewAt)
+        assertTrue(spent.at(day).at(day + 30 * minute).canEarn)
+    }
+
+    @Test fun optionalRepeatedRewardsAndProgressExpireAtTheNextRenewal() {
+        val rules = withBonus.copy(repeatBonus = true)
+        val first = expired(rules).solve(5).at(hour).at(hour + 7 * minute)
+        assertTrue(first.canEarn)
+        val second = first.solve(5)
+        assertEquals(14 * minute, second.earned)
+        assertEquals(7 * minute, second.remaining)
+        val partial = second.at(2 * hour).at(2 * hour + 7 * minute).solve(4)
+        val renewed = partial.at(day, newSeed = 17L)
+        assertEquals(0, renewed.successes)
+        assertEquals(0, renewed.index)
+        assertEquals(0L, renewed.earned)
+        assertEquals(17L, renewed.seed)
+        assertEquals(30 * minute, renewed.remaining)
+        assertEquals(rules, renewed.rules)
+    }
+
+    @Test fun changingGradeOrDisablingExercisesInvalidatesPartialProgress() {
+        val before = expired().solve(4)
+        val changed = before.configure(withBonus.copy(level = 5))
+        assertEquals(0, changed.successes)
+        assertEquals(Exercises.generate(5, changed.seed, changed.index), changed.exercise)
+        assertThrows(IllegalArgumentException::class.java) { changed.answer(before.exerciseId, 0) }
+        val disabled = before.configure(withBonus.copy(bonusMinutes = 0))
+        assertNull(disabled.exercise)
+        val enabled = disabled.configure(withBonus)
+        assertEquals(0, enabled.successes)
+        assertNotEquals(before.exerciseId, enabled.exerciseId)
+        val updated = before.configure(withBonus.copy(bonusMinutes = 3))
+        assertEquals(3 * minute, updated.solve(1).remaining)
+    }
+}

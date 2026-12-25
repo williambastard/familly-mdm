@@ -1,0 +1,147 @@
+package org.familly.mdm
+
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.UserManager
+import android.util.Log
+import kotlin.math.min
+
+/** Count unlocked screen time even while another app is open. No usage history is collected. */
+class ScreenTimeService : Service() {
+    companion object {
+        private const val CHANNEL = "screen_time"
+        private const val TAG = "FamillyTime"
+
+        fun refresh(context: Context) {
+            if (!ScreenTime.managed(context)) return
+            context.startForegroundService(Intent(context, ScreenTimeService::class.java))
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val admin by lazy { ComponentName(this, FamilyAdminReceiver::class.java) }
+    private val policy by lazy { getSystemService(DevicePolicyManager::class.java) }
+    private val activities by lazy { getSystemService(ActivityManager::class.java) }
+    private var locked: Boolean? = null
+    private var lastFilter: Boolean? = null
+    private val wake = Runnable { update() }
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            update(pause = intent.action == Intent.ACTION_SCREEN_OFF || intent.action == Intent.ACTION_SHUTDOWN)
+        }
+    }
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val notifications = getSystemService(NotificationManager::class.java)
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Temps d’écran", NotificationManager.IMPORTANCE_LOW)
+        )
+        startForeground(7102, Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_family)
+            .setContentTitle("Temps d’écran familial")
+            .setContentText("Le compteur suit le temps passé sur le téléphone déverrouillé.")
+            .setOngoing(true)
+            .build())
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_SHUTDOWN)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(receiver, filter)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        update()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(wake)
+        unregisterReceiver(receiver)
+        super.onDestroy()
+    }
+
+    private fun update(pause: Boolean = false) {
+        handler.removeCallbacks(wake)
+        if (!ScreenTime.managed(this)) {
+            stopSelf()
+            return
+        }
+        try {
+            val b = ScreenTime.sample(this, pause)
+            val filter = b.locked && TimeoutCalls.hasFilter(this)
+            val transition = b.locked != locked || filter != lastFilter
+            if (transition) {
+                val restrictions = policy.getUserRestrictions(admin)
+                if (!restrictions.getBoolean(UserManager.DISALLOW_CONFIG_DATE_TIME)) {
+                    policy.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+                }
+                TimeoutCalls.enforce(this, b.locked)
+                configureKiosk(b.locked)
+                locked = b.locked
+                lastFilter = filter
+                MainActivity.foreground?.timeChanged()
+            }
+
+            val interactive = !pause && ScreenTime.interactive(this)
+            if (b.locked && interactive && activities.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
+                val current = MainActivity.foreground
+                if (current != null) {
+                    if (policy.isLockTaskPermitted(packageName)) current.startLockTask()
+                } else {
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    ))
+                }
+            }
+
+            // SCREEN_ON may precede the dismissal of a non-secure keyguard.
+            if (!pause && getSystemService(android.os.PowerManager::class.java).isInteractive) {
+                val deadline = when {
+                    b.locked -> b.renewAt - System.currentTimeMillis()
+                    b.runningSince >= 0 -> min(b.remaining, b.renewAt - System.currentTimeMillis())
+                    else -> 1_000L
+                }
+                val checkIn = if (b.locked) 2_000L else 20_000L
+                handler.postDelayed(wake, deadline.coerceIn(1L, checkIn))
+            }
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Contrôle du temps interrompu, nouvelle tentative dans deux secondes.", e)
+            handler.postDelayed(wake, 2_000L)
+        }
+    }
+
+    private fun configureKiosk(enabled: Boolean) {
+        if (enabled) {
+            val block = if (Build.VERSION.SDK_INT >= 30)
+                DevicePolicyManager.LOCK_TASK_FEATURE_BLOCK_ACTIVITY_START_IN_TASK else 0
+            policy.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD or block)
+            policy.setLockTaskPackages(admin, arrayOf(packageName, *TimeoutCalls.systemPackages(this)))
+        } else if (policy.isLockTaskPermitted(packageName)) {
+            if (activities.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_LOCKED) {
+                runCatching { MainActivity.foreground?.stopLockTask() }
+            }
+            // Also releases a locked task if the activity was recreated or a call is in front.
+            policy.setLockTaskPackages(admin, emptyArray())
+        }
+    }
+}

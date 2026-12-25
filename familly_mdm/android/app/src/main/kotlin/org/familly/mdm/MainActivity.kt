@@ -10,12 +10,16 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
-    private companion object {
-        val worker = Executors.newSingleThreadExecutor()
-        const val PICK_APK = 51
+    companion object {
+        private val worker = Executors.newSingleThreadExecutor()
+        private const val PICK_APK = 51
+        @Volatile internal var foreground: MainActivity? = null
+            private set
     }
 
+    private lateinit var control: MethodChannel
     private val auth by lazy { AdminAuth(applicationContext) }
+    internal val parentSession get() = auth.unlocked
     private val policy by lazy { FamilyPolicy(applicationContext) }
     private val queue by lazy { ApkQueue(applicationContext) }
     private val remote by lazy { RemoteApprovals(applicationContext) }
@@ -34,21 +38,38 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        foreground = this
+        ScreenTimeService.refresh(this)
+    }
+
     override fun onPause() {
+        if (foreground === this) foreground = null
+        val resumeMeter = auth.unlocked
         generation++
         auth.lock()
         super.onPause()
+        if (resumeMeter) ScreenTimeService.refresh(this)
+    }
+
+    internal fun timeChanged() {
+        if (::control.isInitialized) {
+            control.invokeMethod("timeChanged", ScreenTime.snapshot(this, auth.unlocked))
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
-            .setMethodCallHandler { call, result ->
+        control = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
+        control.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pick" -> pick(result)
+                    "call", "emergency", "callFilter" -> phoneAction(call, result)
                     "lock" -> {
                         generation++
                         auth.lock()
+                        ScreenTimeService.refresh(this)
                         result.success(null)
                     }
                     else -> {
@@ -65,6 +86,27 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+    }
+
+    // Keep emergency access independent from the APK and relay worker.
+    private fun phoneAction(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            check(foreground === this && ScreenTime.managed(this)) { "Téléphone non géré." }
+            val allowed = ScreenTime.allowedDuringTimeout(this)
+            if (call.method == "callFilter") {
+                auth.requireUnlocked()
+                check(allowed == null) { "Augmentez la durée avant de configurer les appels." }
+                TimeoutCalls.requestFilter(this)
+            } else {
+                checkNotNull(allowed) { "Le temps a été renouvelé." }
+                if (call.method == "emergency") TimeoutCalls.emergency(this)
+                else TimeoutCalls.place(this, requireNotNull(call.argument<String>("number")), allowed)
+            }
+            result.success(null)
+        } catch (e: Exception) {
+            val message = if (e is IllegalStateException || e is IllegalArgumentException) e.message else null
+            result.error("mdm", message ?: "Appel indisponible sur ce téléphone.", null)
+        }
     }
 
     private fun run(result: MethodChannel.Result, block: () -> Any?) {
@@ -85,7 +127,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun pick(result: MethodChannel.Result) {
-        if (picker != null || !auth.configured || parent) {
+        if (picker != null || !auth.configured || parent || ScreenTime.allowedDuringTimeout(this) != null) {
             result.error("mdm", "Import indisponible.", null)
             return
         }
@@ -107,7 +149,7 @@ class MainActivity : FlutterActivity() {
         val result = picker ?: return
         picker = null
         val uri = data?.data
-        if (resultCode != RESULT_OK || uri == null) result.success(false)
+        if (resultCode != RESULT_OK || uri == null || ScreenTime.allowedDuringTimeout(this) != null) result.success(false)
         else run(result) {
             queue.submit(uri)
             true
@@ -123,6 +165,8 @@ class MainActivity : FlutterActivity() {
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
             "server" to if (admin) remote.relay.server else "",
+            "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
+            "cleanup" to if (admin && policy.owner) InitialCleanup(applicationContext).summary() else "",
             "children" to if (admin && parent) remote.children() else emptyList<Any>(),
             "requests" to when {
                 !auth.configured -> emptyList()
@@ -141,15 +185,31 @@ class MainActivity : FlutterActivity() {
             "create" -> {
                 auth.create(string("password"))
                 check(config.edit().putBoolean("parent", !policy.owner && bool("parent")).commit())
+                ScreenTimeService.refresh(this)
+                if (policy.owner && call.argument<Boolean>("cleanup") != false) {
+                    InitialCleanup(applicationContext).run()
+                }
                 if (callingActivity?.className == PolicyComplianceActivity::class.java.name) {
                     runOnUiThread { finish() }
                 }
                 return Unit
             }
-            "unlock" -> return auth.unlock(string("password"))
+            "unlock" -> {
+                auth.unlock(string("password"))
+                ScreenTimeService.refresh(this)
+                return Unit
+            }
         }
         check(auth.configured) { "Créez un compte administrateur." }
         if (!parent) {
+            if (call.method == "answerExercise") {
+                val message = ScreenTime.answer(this, string("id"), requireNotNull(call.argument<Int>("choice")))
+                ScreenTimeService.refresh(this)
+                return message
+            }
+            if (!auth.unlocked && ScreenTime.allowedDuringTimeout(this) != null) {
+                error("Le temps d’écran est épuisé.")
+            }
             when (call.method) {
                 "request" -> return remote.request(string("id"))
                 "applyAnswer" -> return remote.receiveAnswer(string("token").trim())
@@ -173,6 +233,16 @@ class MainActivity : FlutterActivity() {
             }
         }
         return when (call.method) {
+            "setTime" -> {
+                ScreenTime.configure(this, TimeRules(
+                    minutes = requireNotNull(call.argument<Int>("minutes")),
+                    numbers = requireNotNull(call.argument<List<String>>("numbers")),
+                    level = requireNotNull(call.argument<Int>("level")),
+                    bonusMinutes = requireNotNull(call.argument<Int>("bonus")),
+                    repeatBonus = bool("repeat"),
+                ))
+                ScreenTimeService.refresh(this)
+            }
             "pairCode" -> remote.pairCode()
             "decide" -> installer.decide(string("id"), bool("approve"))
             "protection" -> policy.setProtection(bool("active"))
