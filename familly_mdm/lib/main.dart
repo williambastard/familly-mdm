@@ -1,0 +1,689 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'components.dart';
+import 'requests.dart';
+
+void main() => runApp(const FamilyApp());
+
+class FamilyApp extends StatelessWidget {
+  const FamilyApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Familly MDM',
+    theme: familyTheme(),
+    debugShowCheckedModeBanner: false,
+    home: const FamilyHome(),
+  );
+}
+
+class FamilyHome extends StatefulWidget {
+  const FamilyHome({super.key});
+  @override
+  State<FamilyHome> createState() => _FamilyHomeState();
+}
+
+class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
+  static const channel = MethodChannel('org.familly.mdm/control');
+  RowData? state;
+  List<RowData>? apps;
+  String? failure;
+  bool unlocking = false;
+  bool busy = false;
+  int tab = 0;
+  int epoch = 0;
+  Timer? refresh;
+  Timer? session;
+  Timer? sync;
+  bool get parent => state?['parent'] == true;
+  bool get admin => state?['admin'] == true;
+  bool get owner => state?['owner'] == true;
+  bool get guarded => state?['guarded'] == true;
+  bool get configured => state?['configured'] == true;
+  bool get linked => state?['linked'] == true;
+  bool get online =>
+      state?['relay'] == true &&
+      (parent ? admin && children.isNotEmpty : linked);
+  List<RowData> get children => rows(state?['children']);
+  List<RowData> get requests => rows(state?['requests']);
+  bool get login => configured && !admin && (parent || unlocking);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    load();
+    sync = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (online &&
+          !busy &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        execute('sync');
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    refresh?.cancel();
+    session?.cancel();
+    sync?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState status) {
+    if (status == AppLifecycleState.paused ||
+        status == AppLifecycleState.hidden) {
+      conceal();
+    } else if (status == AppLifecycleState.resumed) {
+      load();
+    }
+  }
+
+  void conceal() {
+    if (!mounted) return;
+    epoch++;
+    session?.cancel();
+    refresh?.cancel();
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      if (state != null) {
+        state = {
+          ...state!,
+          'admin': false,
+          'server': '',
+          'children': [],
+          if (parent) 'requests': [],
+        };
+      }
+      apps = null;
+      tab = 0;
+      unlocking = false;
+    });
+  }
+
+  Future<void> lock() async {
+    conceal();
+    await channel.invokeMethod<void>('lock');
+  }
+
+  Future<void> load() async {
+    final started = epoch;
+    try {
+      final result = await channel.invokeMapMethod<Object?, Object?>('state');
+      if (!mounted || epoch != started || result == null) return;
+      if (admin && result['admin'] != true) conceal();
+      setState(() {
+        state = result;
+        failure = null;
+        if (admin) unlocking = false;
+      });
+      refresh?.cancel();
+      if (requests.any((r) => r['status'] == 'installing')) {
+        refresh = Timer(const Duration(seconds: 2), load);
+      }
+    } on MissingPluginException {
+      if (mounted) {
+        setState(
+          () => failure = 'Cette version de Familly MDM nécessite Android 10 ou une version ultérieure.',
+        );
+      }
+    } on PlatformException catch (e) {
+      if (mounted && started == epoch) {
+        setState(() => failure = e.message ?? 'Chargement impossible.');
+      }
+    }
+  }
+
+  void notify(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> execute(String method, [Map<String, Object?>? args]) async {
+    if (busy) return;
+    final started = epoch;
+    setState(() => busy = true);
+    String? code;
+    String? error;
+    try {
+      final result = await channel.invokeMethod<Object?>(method, args);
+      if (!mounted || (started != epoch && method != 'pick')) return;
+      if (['create', 'unlock', 'change'].contains(method)) {
+        session?.cancel();
+        session = Timer(const Duration(minutes: 2), lock);
+      }
+      if (method == 'apps' || method == 'suspend') {
+        final items = method == 'apps'
+            ? result
+            : await channel.invokeMethod<Object?>('apps');
+        if (mounted && started == epoch) setState(() => apps = rows(items));
+      }
+      if (method == 'pairCode' ||
+          method == 'request' ||
+          method == 'respond' && !online) {
+        code = result as String;
+      }
+      if (method == 'change') notify('Mot de passe modifié.');
+      if (method == 'pick' && result == true) {
+        notify('Demande enregistrée sur ce téléphone.');
+      }
+      if (['unlock', 'respond', 'relay', 'addChild'].contains(method) ||
+          method == 'pick' && result == true) {
+        await load();
+        if (mounted && online) await channel.invokeMethod<void>('sync');
+      }
+    } on PlatformException catch (e) {
+      error = e.message ?? 'Opération impossible.';
+    } finally {
+      if (mounted) {
+        await load();
+        if (mounted) setState(() => busy = false);
+      }
+    }
+    if (!mounted) return;
+    if (error != null) notify(error);
+    if (code != null && started == epoch && (method == 'request' || admin)) {
+      await showCode(context, code, secret: method == 'pairCode');
+    }
+  }
+
+  Future<List<String>?> prompt(Prompt content) =>
+      showDialog<List<String>>(context: context, builder: (context) => content);
+
+  Future<void> decide(RowData item, bool approve) async {
+    final choice = await prompt(
+      Prompt(
+        approve ? 'Autoriser cette version ?' : 'Refuser la demande ?',
+        '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
+        '${approve ? 'Vérifiez la source de l’APK avant de donner votre accord. Le nom seul ne garantit pas son origine.' : 'Cette demande sera clôturée sans installation.'}',
+        const [],
+        action: approve ? 'Autoriser' : 'Refuser',
+      ),
+    );
+    if (choice != null && admin) {
+      await execute(parent ? 'respond' : 'decide', {
+        'id': item['id'],
+        'approve': approve,
+        if (parent) 'channel': item['channel'],
+      });
+    }
+  }
+
+  Future<void> importMessage() async {
+    final values = await prompt(
+      Prompt(
+        parent ? 'Recevoir une demande' : 'Recevoir une réponse',
+        parent ? 'Collez le message chiffré envoyé par l’enfant.' : 'Collez la réponse du parent. En cas d’accord, l’installation démarrera sur ce téléphone.',
+        const ['Message chiffré'],
+        allowPaste: true,
+        action: 'Importer',
+      ),
+    );
+    if (values != null) {
+      await execute(parent ? 'import' : 'applyAnswer', {'token': values.first});
+    }
+  }
+
+  Future<void> remove(String channel) async {
+    final values = await prompt(
+      Prompt(
+        'Supprimer l’association ?',
+        parent
+            ? 'Les demandes de cet enfant seront effacées ici. Pour révoquer le code, supprimez-le aussi sur le téléphone de l’enfant.'
+            : 'Le code actuel et toutes les réponses associées ne seront plus acceptés. Les demandes locales seront conservées.',
+        const [],
+        action: 'Supprimer',
+      ),
+    );
+    if (values != null) await execute('remove', {'channel': channel});
+  }
+
+  Future<void> addChild() async {
+    final values = await prompt(
+      const Prompt(
+        'Associer un téléphone',
+        'Sur le téléphone de l’enfant, ouvrez Espace parent puis Réglages. Recopiez le code d’association, avec ou sans tirets.',
+        ['Nom du téléphone', 'Code d’association'],
+        action: 'Associer',
+        hidden: {1},
+      ),
+    );
+    if (values != null) {
+      await execute('addChild', {'name': values[0], 'code': values[1]});
+    }
+  }
+
+  Future<void> configureRelay() async {
+    final values = await prompt(
+      Prompt(
+        'Relais familial',
+        'Utilisez le même serveur privé et le même jeton sur les deux appareils. Effacez l’adresse pour désactiver le relais.',
+        const ['Adresse HTTPS', 'Jeton du relais'],
+        hidden: const {1},
+        initial: state?['server'] as String?,
+      ),
+    );
+    if (values != null) {
+      await execute('relay', {'server': values[0], 'token': values[1]});
+    }
+  }
+
+  Future<void> changePassword() async {
+    final values = await prompt(
+      const Prompt(
+        'Changer le mot de passe',
+        'Choisissez 10 à 128 caractères.',
+        [
+          'Mot de passe actuel',
+          'Nouveau mot de passe',
+          'Confirmer le mot de passe',
+        ],
+        hidden: {0, 1, 2},
+      ),
+    );
+    if (values == null) return;
+    if (values[1] != values[2]) {
+      return notify('Les deux mots de passe sont différents.');
+    }
+    await execute('change', {'current': values[0], 'password': values[1]});
+  }
+
+  Future<void> protection(bool active) async {
+    if (!active &&
+        await prompt(
+              const Prompt(
+                'Désactiver la protection ?',
+                'Les boutiques et les installations directes seront à nouveau accessibles sans accord. Réactivez la protection avant de rendre le téléphone.',
+                [],
+                action: 'Désactiver',
+              ),
+            ) ==
+            null) {
+      return;
+    }
+    await execute('protection', {'active': active});
+  }
+
+  Widget get status => BannerPanel(
+    guarded
+        ? 'Accord parental requis'
+        : owner
+        ? 'Contrôle désactivé'
+        : 'Mode limité',
+    guarded
+        ? 'Toute nouvelle demande doit être validée par un parent avant l’installation.'
+        : owner
+        ? 'Les installations sont possibles sans accord. Réactivez la protection dans les réglages.'
+        : 'Android n’a pas confié la gestion de ce téléphone à Familly MDM. Les installations externes restent possibles.',
+    warning: !guarded,
+    icon: guarded ? Icons.verified_user_outlined : Icons.info_outline,
+  );
+
+  List<Widget> get dashboard {
+    final waiting = requests.where((r) => r['status'] == 'pending').toList();
+    final history = requests.where((r) => r['status'] != 'pending');
+    return [
+      if (parent)
+        BannerPanel(
+          children.isEmpty
+              ? 'Bienvenue'
+              : '${children.length} téléphone${children.length == 1 ? '' : 's'} associé${children.length == 1 ? '' : 's'}',
+          children.isEmpty
+              ? 'Associez le téléphone de votre enfant pour recevoir ses demandes.'
+              : online
+              ? 'Le relais synchronise les demandes chaque minute quand cette application est ouverte.'
+              : 'Importez une demande reçue par message pour y répondre.',
+          icon: Icons.family_restroom_rounded,
+        )
+      else
+        status,
+      space,
+      if (parent && children.isEmpty)
+        FilledButton.icon(
+          onPressed: addChild,
+          icon: const Icon(Icons.add),
+          label: const Text('Associer un téléphone'),
+        ),
+      if (!parent && !admin) ...[
+        FilledButton.icon(
+          onPressed: () => execute('pick'),
+          icon: const Icon(Icons.add_rounded),
+          label: const Text('Demander une application'),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Choisis un fichier APK complet dans tes téléchargements.',
+          textAlign: TextAlign.center,
+        ),
+        space,
+      ],
+      if ((parent && children.isNotEmpty) || (!parent && linked))
+        OutlinedButton.icon(
+          onPressed: importMessage,
+          icon: const Icon(Icons.mark_email_unread_outlined),
+          label: Text(parent ? 'Recevoir une demande' : 'Recevoir une réponse'),
+        ),
+      if (online)
+        TextButton.icon(
+          icon: const Icon(Icons.sync),
+          onPressed: () => execute('sync'),
+          label: const Text('Synchroniser maintenant'),
+        ),
+      SectionTitle('En attente · ${waiting.length}'),
+      if (waiting.isEmpty)
+        const Panel(
+          child: Padding(
+            padding: EdgeInsets.all(22),
+            child: Row(
+              children: [
+                Icon(Icons.inbox_outlined, color: forest, size: 30),
+                SizedBox(width: 14),
+                Expanded(child: Text('Aucune demande en attente.')),
+              ],
+            ),
+          ),
+        ),
+      for (final item in waiting)
+        AppRequest(
+          item,
+          key: ValueKey(item['id']),
+          limited: !parent && !guarded,
+          decide: admin ? (approve) => decide(item, approve) : null,
+          share: !parent && linked
+              ? () => execute('request', {'id': item['id']})
+              : null,
+        ),
+      if (history.isNotEmpty) const SectionTitle('Historique'),
+      for (final item in history)
+        AppRequest(
+          item,
+          key: ValueKey(item['id']),
+          share: parent && item['answer'] != null
+              ? () => showCode(context, item['answer'] as String)
+              : null,
+        ),
+    ];
+  }
+
+  List<Widget> get devices => [
+    const SectionTitle('Téléphones des enfants'),
+    for (final child in children)
+      Panel(
+        child: ListTile(
+          leading: const Icon(Icons.phone_android_rounded),
+          title: Text(child['name'] as String),
+          trailing: IconButton(
+            tooltip: 'Retirer',
+            onPressed: () => remove(child['channel'] as String),
+            icon: const Icon(Icons.link_off_rounded),
+          ),
+        ),
+      ),
+    FilledButton.icon(
+      onPressed: addChild,
+      icon: const Icon(Icons.add),
+      label: const Text('Associer un téléphone'),
+    ),
+  ];
+
+  List<Widget> get installedApps => [
+    const SectionTitle('Accès aux applications'),
+    if (!owner)
+      status
+    else ...[
+      const Text(
+        'Coupez l’accès à une application sans supprimer ses données. Les applications système sont exclues.',
+      ),
+      space,
+      if (apps == null)
+        TextButton(
+          onPressed: () => execute('apps'),
+          child: const Text('Charger les applications'),
+        ),
+      if (apps?.isEmpty == true)
+        const Text('Aucune application à gérer sur ce téléphone.'),
+      for (final app in apps ?? <RowData>[])
+        Panel(
+          child: SwitchListTile(
+            title: Text(app['label'] as String),
+            subtitle: Text(app['packageName'] as String),
+            value: app['blocked'] == false,
+            onChanged: (value) => execute('suspend', {
+              'packageName': app['packageName'],
+              'blocked': !value,
+            }),
+          ),
+        ),
+    ],
+  ];
+
+  Widget option(
+    String title,
+    IconData icon,
+    VoidCallback action, [
+    String? subtitle,
+  ]) => Panel(
+    child: ListTile(
+      leading: Icon(icon, color: forest),
+      title: Text(title),
+      onTap: action,
+      subtitle: subtitle == null ? null : Text(subtitle),
+      trailing: const Icon(Icons.chevron_right_rounded),
+    ),
+  );
+
+  List<Widget> get settings => [
+    if (!parent) ...[
+      const SectionTitle('Ce téléphone'),
+      if (owner)
+        Panel(
+          child: SwitchListTile(
+            title: const Text('Contrôler les installations'),
+            subtitle: Text(
+              state?['debug'] == true
+                  ? 'Version de test avec débogage autorisé.'
+                  : 'Bloque aussi les mises à jour des boutiques et le débogage.',
+            ),
+            value: guarded,
+            onChanged: protection,
+          ),
+        )
+      else
+        status,
+      if (state?['managedUpdates'] == true)
+        Panel(
+          child: ListTile(
+            leading: const Icon(Icons.system_update),
+            title: Text('Familly MDM ${state?['appVersion']}'),
+            subtitle: Text(
+              guarded
+                  ? 'Les mises à jour signées de Familly MDM s’installent automatiquement avec une connexion Internet.'
+                  : 'Mises à jour en pause tant que le contrôle des installations est désactivé.',
+            ),
+          ),
+        ),
+      const SectionTitle('Validation à distance'),
+      option(
+        'Code d’association',
+        Icons.phonelink_lock,
+        () => execute('pairCode'),
+        'À saisir sur le téléphone du parent.',
+      ),
+      if (linked)
+        option('Révoquer le code', Icons.link_off, () => remove('local')),
+    ],
+    if (parent) const SectionTitle('Validation à distance'),
+    option(
+      'Relais familial',
+      Icons.cloud_outlined,
+      configureRelay,
+      state?['relay'] == true
+          ? state!['server'] as String
+          : 'Facultatif · échange manuel par défaut',
+    ),
+    const SectionTitle('Administration'),
+    option('Changer le mot de passe', Icons.password_rounded, changePassword),
+    if (!parent)
+      option('Effacer l’historique', Icons.delete_outline, () async {
+        if (await prompt(
+              const Prompt(
+                'Effacer l’historique ?',
+                'Les demandes en attente seront conservées.',
+                [],
+                action: 'Effacer',
+              ),
+            ) !=
+            null) {
+          await execute('clear');
+        }
+      }),
+    option(
+      'Verrouiller',
+      Icons.lock_outline,
+      lock,
+      'Verrouillage automatique après deux minutes ou en quittant l’application.',
+    ),
+  ];
+
+  List<Widget> get page {
+    if (!configured || login) {
+      return [
+        EntryForm(
+          key: ValueKey((configured, epoch)),
+          create: !configured,
+          owner: owner,
+          onSubmit: (password, parent) => execute(
+            configured ? 'unlock' : 'create',
+            {'password': password, 'parent': parent},
+          ),
+        ),
+        if (login && !parent)
+          TextButton(
+            onPressed: () => setState(() => unlocking = false),
+            child: const Text('Annuler'),
+          ),
+      ];
+    }
+    if (!admin || tab == 0) return dashboard;
+    if (tab == 1) return parent ? devices : installedApps;
+    return settings;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final problem = failure;
+    return PopScope(
+      canPop: !admin && !unlocking,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) lock();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          titleSpacing: 20,
+          title: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.shield_rounded, color: forest),
+              SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Familly MDM',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 20,
+                    color: forest,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            if (admin)
+              IconButton(
+                onPressed: lock,
+                tooltip: 'Verrouiller',
+                icon: const Icon(Icons.lock_outline),
+              ),
+            if (configured && !login && !admin)
+              TextButton.icon(
+                onPressed: () => setState(() => unlocking = true),
+                icon: const Icon(Icons.lock_outline, size: 17),
+                label: const Text('Espace parent'),
+              ),
+            const SizedBox(width: 8),
+          ],
+          bottom: busy
+              ? const PreferredSize(
+                  preferredSize: Size.fromHeight(3),
+                  child: LinearProgressIndicator(),
+                )
+              : null,
+        ),
+        body: SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: AbsorbPointer(
+                absorbing: busy,
+                child: problem != null
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.all(22),
+                            child: Text(problem),
+                          ),
+                          TextButton(
+                            onPressed: load,
+                            child: const Text('Réessayer'),
+                          ),
+                        ],
+                      )
+                    : state == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : ListView(
+                        key: ValueKey((tab, admin, login)),
+                        padding: const EdgeInsets.fromLTRB(19, 12, 19, 32),
+                        children: page,
+                      ),
+              ),
+            ),
+          ),
+        ),
+        bottomNavigationBar: !admin
+            ? null
+            : NavigationBar(
+                selectedIndex: tab,
+                onDestinationSelected: (i) {
+                  if (busy) return;
+                  setState(() => tab = i);
+                  if (i == 1 && !parent && owner) execute('apps');
+                },
+                destinations: [
+                  const NavigationDestination(
+                    icon: Icon(Icons.inbox_outlined),
+                    label: 'Demandes',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(
+                      parent ? Icons.devices_outlined : Icons.apps_rounded,
+                    ),
+                    label: parent ? 'Téléphones' : 'Applications',
+                  ),
+                  const NavigationDestination(
+                    icon: Icon(Icons.tune_rounded),
+                    label: 'Réglages',
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}

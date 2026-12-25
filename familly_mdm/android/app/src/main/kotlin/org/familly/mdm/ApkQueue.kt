@@ -1,0 +1,212 @@
+package org.familly.mdm
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import org.json.JSONArray
+import org.xmlpull.v1.XmlPullParser
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+class ApkQueue(private val context: Context) {
+    private val store = ApkStore(File(context.noBackupFilesDir, "requests"))
+
+    fun submit(uri: Uri) {
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Sélectionnez un fichier APK." }
+        try {
+            store.submit({
+                checkNotNull(context.contentResolver.openInputStream(uri)) {
+                    "Impossible d’ouvrir ce fichier."
+                }
+            }, ::inspect)
+        } catch (e: IOException) {
+            throw IllegalStateException("Import impossible. Vérifiez le fichier et l’espace disponible.", e)
+        } catch (e: SecurityException) {
+            throw IllegalStateException("Accès au fichier refusé. Sélectionnez-le à nouveau.", e)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun inspect(file: File): Map<String, String> {
+        val manager = context.packageManager
+        val info = requireNotNull(
+            manager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
+        ) { "Choisissez un APK complet avec une signature valide." }
+        val signer = requireNotNull(info.signingInfo?.apkContentsSigners?.firstOrNull()) {
+            "La signature de cette application est introuvable."
+        }
+        require(info.packageName != context.packageName) {
+            "Le gestionnaire familial ne peut pas se mettre à jour par ce canal."
+        }
+        val app = requireNotNull(info.applicationInfo) { "Application illisible." }
+        app.sourceDir = file.path
+        app.publicSourceDir = file.path
+
+        // A base.apk may require additional splits even when splitNames is empty.
+        val resources = manager.getResourcesForApplication(app)
+        resources.assets.openXmlResourceParser("AndroidManifest.xml").use { xml ->
+            val ns = "http://schemas.android.com/apk/res/android"
+            var event = xml.next()
+            while (event != XmlPullParser.START_TAG && event != XmlPullParser.END_DOCUMENT) {
+                event = xml.next()
+            }
+            require(
+                event == XmlPullParser.START_TAG && xml.name == "manifest" &&
+                    info.splitNames.isNullOrEmpty() &&
+                    xml.getAttributeValue(null, "split").isNullOrEmpty() &&
+                    !xml.getAttributeBooleanValue(ns, "isSplitRequired", false) &&
+                    xml.getAttributeValue(ns, "requiredSplitTypes").isNullOrEmpty()
+            ) { "Choisissez un APK universel. Les APK fractionnés ne sont pas pris en charge." }
+        }
+        val label = app.nonLocalizedLabel ?: resources.getText(app.labelRes, info.packageName)
+        return mapOf(
+            "packageName" to info.packageName,
+            "label" to clean(label.toString()).ifBlank { info.packageName },
+            "version" to clean(info.versionName.orEmpty()).ifBlank { info.longVersionCode.toString() },
+            "signerSha256" to MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hex(),
+        )
+    }
+
+    // Both strings come from an untrusted manifest. Remove line breaks and bidi controls.
+    private fun clean(value: String) =
+        value.take(80).replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), "").trim()
+
+    fun list(): List<Map<String, Any>> = store.list()
+    fun verifiedFile(id: String): File = store.verifiedFile(id)
+    fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
+        store.transition(id, from, to, message)
+    fun clearHistory() = store.clearHistory()
+}
+
+private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+/** One private snapshot per request. Never reopen the original document after import. */
+internal class ApkStore(private val directory: File) {
+    private companion object {
+        const val MIB = 1024L * 1024L
+        val terminal = setOf("denied", "failed", "installed")
+        val indexLock = Any()
+        val importLock = Any()
+    }
+
+    private val index = File(directory, "requests.json")
+
+    fun list(): List<Map<String, Any>> = synchronized(indexLock) {
+        if (!index.exists()) return emptyList()
+        val rows = JSONArray(index.readText())
+        List(rows.length()) { i ->
+            val row = rows.getJSONObject(i)
+            row.keys().asSequence().associateWith { key ->
+                if (key == "size" || key == "createdAt") row.getLong(key) else row.getString(key)
+            }
+        }
+    }
+
+    private fun save(rows: List<Map<String, Any>>) {
+        val temp = File(directory, "requests.tmp")
+        temp.outputStream().use {
+            it.write(JSONArray(rows).toString().toByteArray())
+            it.fd.sync()
+        }
+        check(temp.renameTo(index)) { "Impossible d’enregistrer la demande." }
+    }
+
+    // Serialize imports separately. Slow document providers must not stall installer callbacks.
+    fun submit(open: () -> InputStream, inspect: (File) -> Map<String, String>) = synchronized(importLock) {
+        check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
+        val active = list().filter { it["status"] !in terminal }
+        // Recover files left behind by a crash between file creation/deletion and index update.
+        directory.listFiles()?.filter { file ->
+            file.extension == "apk" && active.none { it["id"] == file.nameWithoutExtension }
+        }?.forEach { it.delete() }
+        check(active.size < 8) { "Traitez les demandes en attente avant d’en ajouter d’autres." }
+        val limit = minOf(
+            200 * MIB,
+            500 * MIB - active.sumOf { it["size"] as Long },
+            directory.usableSpace - 32 * MIB,
+        )
+        val id = UUID.randomUUID().toString()
+        val file = File(directory, "$id.apk")
+        try {
+            val digest = open().use { input ->
+                file.outputStream().use { output ->
+                    val hash = hashAndCopy(input, limit, output)
+                    output.fd.sync()
+                    hash
+                }
+            }
+            val metadata = inspect(file)
+            val request = metadata + mapOf(
+                "id" to id, "status" to "pending", "createdAt" to System.currentTimeMillis(),
+                "size" to file.length(), "sha256" to digest,
+            )
+            synchronized(indexLock) {
+                val rows = list()
+                require(rows.none {
+                    it["packageName"] == request["packageName"] && it["status"] !in terminal
+                }) { "Une demande est déjà en cours pour cette application." }
+                save(listOf(request) + rows)
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    private fun hashAndCopy(input: InputStream, limit: Long, output: OutputStream? = null): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(count > 0 && total <= limit) {
+                "APK trop volumineux (200 Mio maximum) ou espace disponible insuffisant."
+            }
+            digest.update(buffer, 0, count)
+            output?.write(buffer, 0, count)
+        }
+        require(total > 0) { "Le fichier est vide." }
+        return digest.digest().hex()
+    }
+
+    fun verifiedFile(id: String): File {
+        val row = checkNotNull(list().find { it["id"] == id && it["status"] == "pending" }) {
+            "Cette demande n’est plus en attente."
+        }
+        val file = File(directory, "$id.apk")
+        val size = row["size"] as Long
+        check(file.isFile && file.length() == size &&
+            file.inputStream().use { hashAndCopy(it, size) } == row["sha256"]
+        ) { "Le fichier a changé ou a disparu. Refaites la demande." }
+        return file
+    }
+
+    fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
+        synchronized(indexLock) {
+            val valid = when (from) {
+                "pending" -> to == "installing" || to == "denied" || to == "failed"
+                "installing" -> to == "installed" || to == "failed"
+                else -> false
+            }
+            if (!valid) return false
+            val rows = list().toMutableList()
+            val position = rows.indexOfFirst { it["id"] == id && it["status"] == from }
+            if (position == -1) return false
+            rows[position] = rows[position] + mapOf("status" to to, "message" to message.take(240))
+            var historyCount = 0
+            save(rows.filter { it["status"] !in terminal || ++historyCount <= 50 })
+            if (to in terminal) File(directory, "$id.apk").delete()
+            true
+        }
+
+    fun clearHistory() = synchronized(indexLock) {
+        if (index.exists()) save(list().filter { it["status"] !in terminal })
+    }
+}

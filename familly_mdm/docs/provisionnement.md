@@ -1,0 +1,49 @@
+# Configurer le téléphone de l’enfant
+
+Familly MDM a besoin du rôle Android *Device Owner* pour administrer tout le téléphone. Une installation classique de l’APK permet d’ouvrir l’application mais ne confère pas ce rôle. Un profil professionnel ne couvrirait que les applications de ce profil.
+
+**Commencez sur un appareil de test Android 10 ou ultérieur.** Gardez le téléphone en main jusqu’à la création du mot de passe administrateur. Celui qui effectue cette étape initiale contrôle les réglages. Conservez le mot de passe en lieu sûr. Retirer un gestionnaire de l’appareil ou reprendre une configuration interrompue peut nécessiter un retour aux paramètres d’usine, qui efface les données. Sauvegardez-les au préalable.
+
+## Utiliser un QR au premier démarrage
+
+Si la [publication Coolify](coolify.md) est active, ouvrez la page de téléchargement et affichez le QR de la version courante sur un autre écran. Passez directement à l’étape 4. Les étapes 1 à 3 servent à préparer manuellement un QR.
+
+1. Préparez un APK Android complet de Familly MDM signé avec une clé que vous conservez pour les mises à jour. Pour un appareil familial, écartez les versions de débogage et les APK signés avec une clé de développement.
+2. Hébergez ce fichier à une URL HTTPS accessible depuis le téléphone sans connexion à un compte. Utilisez une URL stable qui renvoie directement les octets de l’APK.
+3. Depuis la racine du projet, remplacez les deux paramètres ci-dessous par le chemin local et l’URL de ce même APK. Python 3 génère le JSON hors ligne. L’utilitaire local `qrencode` produit le PNG.
+
+   ```sh
+   python3 tool/provision.py build/app/outputs/flutter-apk/app-release.apk \
+     https://exemple.org/familly-mdm-v1.apk > build/familly-mdm.json &&
+   qrencode -s 8 -o build/familly-mdm.png < build/familly-mdm.json
+   ```
+
+   Le JSON contient le composant Android, l’URL et [l’empreinte SHA-256 de l’APK en base64 URL](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#EXTRA_PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM). Le script ne télécharge rien et ne vérifie ni la signature ni le contenu de l’URL. Régénérez le QR à chaque modification du fichier. Gardez tout secret hors de l’URL et du QR.
+
+4. Affichez le QR sur un autre écran. Sur un téléphone neuf ou déjà réinitialisé dont l’assistant prend en charge [l’inscription par QR](https://developers.google.com/android/management/provision-device#qr_code_method), touchez six fois le même endroit de l’écran d’accueil initial. Suivez les indications pour la connexion Wi-Fi et scannez le QR.
+5. Vérifiez le nom du gestionnaire avant d’accepter la gestion complète. Créez vous-même le mot de passe administrateur quand Familly MDM s’ouvre. Si le fabricant termine l’assistant sans cette étape, ouvrez immédiatement Familly MDM. Vérifiez le statut de gestion et réalisez les essais ci-dessous avant de confier l’appareil à l’enfant.
+
+Android appelle [les activités de sélection du mode et de conformité](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_GET_PROVISIONING_MODE). Familly MDM refuse un mode limité au profil professionnel. L’activité de conformité vérifie le rôle de propriétaire, la présence du compte et l’application des restrictions avant de confirmer l’inscription à Android.
+
+## Tester après installation sur un émulateur
+
+Utilisez un émulateur dédié sans compte, sans autre utilisateur, sans profil professionnel et sans gestionnaire existant. Ce chemin de [test via ADB](https://developer.android.com/work/guide#provision_a_fully_managed_device) dépend de la configuration Android. Il ne garantit pas la conversion d’un téléphone déjà utilisé.
+
+```sh
+flutter build apk --debug
+adb devices
+# Remplacez cette valeur par le numéro de série de votre émulateur de test.
+SERIAL=emulator-5554
+adb -s "$SERIAL" install build/app/outputs/flutter-apk/app-debug.apk
+adb -s "$SERIAL" shell dpm set-device-owner org.familly.mdm/.FamilyAdminReceiver
+adb -s "$SERIAL" shell am start -n org.familly.mdm/.MainActivity
+```
+
+Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge. L’inscription ADB ne teste ni le téléchargement par QR ni les écrans de l’assistant Android. Choisissez le rôle enfant si l’application vous le demande, puis créez le mot de passe parent. Cette version de développement conserve l’accès ADB.
+
+## Vérifier la protection
+
+- Depuis l’espace enfant, essayez de modifier un réglage protégé. Vérifiez qu’un mot de passe incorrect bloque l’accès.
+- Ouvrez un APK de test directement depuis le gestionnaire de fichiers. Vérifiez qu’Android empêche l’installation. Faites le même essai depuis une boutique si elle est disponible.
+- Envoyez une demande dans Familly MDM. Vérifiez que l’application demandée reste absente avant la validation et après un refus. Refaites l’essai avec une autorisation, puis vérifiez que seule l’application approuvée apparaît.
+- Redémarrez le téléphone. Vérifiez que la session parent est verrouillée et que la tentative d’installation directe reste bloquée.

@@ -1,0 +1,93 @@
+package org.familly.mdm
+
+import java.io.File
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AdminAuthTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val file get() = File(folder.root, "admin.bin")
+    private var now = 15_000L
+    private val password = "café voyage 42"
+    private fun auth(boot: Int = 1) = AdminAuth(file, { now }, boot)
+
+    @Test fun onlyFirstSetupCanCreateAccount() {
+        val auth = auth()
+        assertFalse(auth.configured)
+        assertThrows(IllegalArgumentException::class.java) { auth.create("123456789") }
+        assertThrows(IllegalArgumentException::class.java) { auth.create("a".repeat(129)) }
+        assertThrows(IllegalArgumentException::class.java) { auth.create(" ".repeat(10)) }
+        auth.create(password)
+        assertTrue(auth.unlocked)
+        assertFalse(file.readText().contains(password))
+        assertThrows(IllegalStateException::class.java) { auth.create("second mot de passe") }
+        assertTrue(auth().configured)
+        assertFalse(auth().unlocked)
+    }
+
+    @Test fun sessionsExpireAndManualLockIsImmediate() {
+        val auth = auth()
+        auth.create(password)
+        auth.lock()
+        assertThrows(IllegalStateException::class.java) { auth.requireUnlocked() }
+        auth.unlock(password)
+        now += 119_999
+        auth.requireUnlocked()
+        now++
+        assertFalse(auth.unlocked)
+    }
+
+    @Test fun lockDuringAuthenticationCannotReopenSession() {
+        auth().create(password)
+        lateinit var auth: AdminAuth
+        auth = AdminAuth(file, { auth.lock(); now }, 1)
+        assertThrows(IllegalStateException::class.java) { auth.unlock(password) }
+        assertFalse(auth.unlocked)
+    }
+
+    @Test fun cooldownSurvivesProcessRestartAndReboot() {
+        auth().create(password)
+        repeat(5) {
+            assertThrows(SecurityException::class.java) { auth().unlock("incorrect!") }
+        }
+        assertThrows(IllegalStateException::class.java) { auth().unlock(password) }
+        now = 29_999
+        assertThrows(IllegalStateException::class.java) { auth(2).unlock(password) }
+        now++
+        assertThrows(SecurityException::class.java) { auth(2).unlock("incorrect!") }
+        now += 59_999
+        assertThrows(IllegalStateException::class.java) { auth(2).unlock(password) }
+        now++
+        auth(2).unlock(password)
+        assertThrows(SecurityException::class.java) { auth(2).unlock("incorrect!") }
+        auth(2).unlock(password)
+    }
+
+    @Test fun changingPasswordRequiresSessionAndCurrentPassword() {
+        val next = "autre mot de passe"
+        val auth = auth()
+        auth.create(password)
+        auth.lock()
+        assertThrows(IllegalStateException::class.java) { auth.changePassword(password, next) }
+        auth.unlock(password)
+        assertThrows(SecurityException::class.java) { auth.changePassword("incorrect!", next) }
+        assertFalse(auth.unlocked)
+        auth.unlock(password)
+        auth.changePassword(password, next)
+        assertThrows(SecurityException::class.java) { auth().unlock(password) }
+        auth().unlock(next)
+    }
+
+    @Test fun damagedRecordDoesNotAllowAnotherSetup() {
+        file.writeBytes(byteArrayOf(1))
+        val auth = auth()
+        assertTrue(auth.configured)
+        assertThrows(IllegalStateException::class.java) { auth.unlock(password) }
+        assertThrows(IllegalStateException::class.java) { auth.create(password) }
+        assertFalse(auth.unlocked)
+    }
+}

@@ -1,0 +1,68 @@
+# Publier Familly MDM avec Coolify
+
+Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie un serveur de fichiers Caddy. Le téléphone de l’enfant vérifie lui-même les mises à jour. Il n’envoie ni demande d’application ni donnée de compte au serveur de téléchargement.
+
+## Configuration initiale
+
+1. Dans le projet `mdm`, créez une application via [l’intégration GitHub de Coolify](https://coolify.io/docs/applications/sources/github/app). Sélectionnez le dépôt `williambastard/familly-mdm`, la branche `main` et un serveur de compilation Linux x86-64 compatible avec Docker BuildKit. Le SDK Android, Flutter et les caches Gradle nécessitent de l’espace disque. Une nouvelle compilation doit pouvoir accéder aux dépôts de paquets.
+2. Choisissez les paramètres du tableau ci-dessous. Désactivez les déploiements de prévisualisation. Limitez les droits de modification de `main` aux personnes autorisées à diffuser des mises à jour sur tous les appareils gérés. Contrôlez les changements du Dockerfile et des scripts de signature avant fusion.
+3. Ajoutez les deux secrets de production indiqués plus bas. Configurez les [secrets Docker BuildKit](https://coolify.io/docs/applications/configuration/environment-variables) avant le premier déploiement. Vérifiez la disponibilité de BuildKit sur le serveur. N’utilisez pas les arguments de compilation pour une clé privée.
+4. Cliquez sur **Deploy**. Vérifiez les fichiers publics, puis contrôlez qu’un prochain push déclenche automatiquement un déploiement. Si le tableau de bord est derrière Cloudflare Access, le webhook signé de l’intégration GitHub doit pouvoir atteindre son point d’entrée. Vérifiez les livraisons du webhook en cas d’absence de déploiement. Maintenez la protection du tableau de bord et de l’API.
+
+| Paramètre | Valeur |
+| --- | --- |
+| Build Pack | Dockerfile |
+| Base Directory | `/familly_mdm` |
+| Dockerfile Location | `/Dockerfile` |
+| Domaine | `https://mdm.corevault.fr` |
+| Port interne | `8080` |
+| Contrôle de santé | Intégré au Dockerfile, GET `/version.json` |
+| Auto deploy | [Deploy on push (webhooks)](https://coolify.io/docs/applications/sources/github/auto-deploy) |
+| Preview deployments | Désactivés |
+| Build secrets | Docker BuildKit secrets |
+| Build arguments | Gérés manuellement par le Dockerfile |
+
+Le Dockerfile utilise un contexte relatif au [répertoire de base Coolify](https://coolify.io/docs/applications/builds/dockerfile). Le service `relay/` reste indépendant. Aucune clé de l’API Coolify ou GitHub n’est nécessaire dans le conteneur.
+
+### Signature
+
+Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot de passe. Les versions suivantes doivent utiliser la même clé, sous l’alias `familly-mdm`. Une nouvelle clé ne permettrait pas de mettre à jour les installations existantes. L’empreinte publique du certificat attendu est fixée dans `tool/publish_apk.py`.
+
+| Variable Coolify | Contenu |
+| --- | --- |
+| `FAMILLY_KEYSTORE_B64` | Fichier PKCS#12 de diffusion encodé en base64, sur une ligne |
+| `FAMILLY_STORE_PASSWORD` | Mot de passe du fichier et de la clé |
+
+Pour chaque variable de production, activez **Build time**, désactivez **Runtime**, choisissez **Literal** et gardez les valeurs hors des prévisualisations. Les essais locaux peuvent utiliser les fichiers privés du même nom dans `~/.config/familly-mdm/release/`. Ne les ajoutez jamais à Git. La signature se déroule dans une étape sans réseau, la clé décodée réside dans un système de fichiers temporaire.
+
+## Première installation
+
+Après activation du domaine, ouvrez [la page de téléchargement](https://mdm.corevault.fr/).
+
+- **Parent** — Téléchargez [l’APK](https://mdm.corevault.fr/familly-mdm.apk), installez-le normalement et choisissez **Parent**. Les mises à jour se font manuellement avec le même lien.
+- **Enfant** — Utilisez le [QR d’inscription](https://mdm.corevault.fr/provision.png) de la version courante sur un appareil neuf ou déjà réinitialisé. Suivez le [guide de provisionnement](provisionnement.md). Une réinitialisation efface les données. Sauvegardez-les avant toute opération. Vérifiez **Accord parental requis** après la création du compte.
+
+Le QR change avec le fichier signé. Il vise le nom versionné servi par la publication courante. Après un déploiement, rechargez la page avant de scanner le QR. Les téléphones déjà inscrits n’ont pas à le scanner de nouveau.
+
+Les anciennes versions sans mécanisme de mise à jour nécessitent une première installation supervisée avec la même signature. Un APK de débogage ne peut pas être remplacé directement par la version de diffusion. Testez d’abord sur un appareil dédié. Le retrait du gestionnaire peut nécessiter une réinitialisation.
+
+## Fonctionnement des mises à jour
+
+La compilation calcule le `versionCode` à partir des secondes UTC depuis le 1er janvier 2020. Gardez une horloge synchronisée et un seul pipeline de production. Une modification de `version` dans `pubspec.yaml` change le nom affiché. Pour annuler une version erronée sur les téléphones, publiez une correction avec un numéro supérieur. Un retour à une ancienne image Coolify ne rétrograde pas les appareils.
+
+En gestion complète avec **Contrôler les installations** actif, Android programme une vérification environ toutes les heures avec une connexion réseau, y compris mobile. [Android peut en différer l’exécution](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setPeriodic(long)) pour économiser la batterie ou attendre le réseau. La vérification est rétablie au démarrage ou au remplacement du gestionnaire. Les appareils ordinaires, le mode limité et la version de débogage ne lancent pas ce traitement.
+
+Le gestionnaire consulte [version.json](https://mdm.corevault.fr/version.json), ignore les versions égales ou inférieures et refuse les redirections. Il télécharge uniquement l’APK versionné du domaine configuré, puis vérifie la taille, l’empreinte SHA-256, le nom du paquet, la version et le certificat par rapport à celui déjà installé. Le flux des demandes de l’enfant reste séparé. La mise à jour utilise une [session d’installation Android](https://developer.android.com/work/dpc/dedicated-devices/cookbook) réservée au gestionnaire. Si Android demande une confirmation interactive, le gestionnaire annule la session et réessaie lors d’une vérification ultérieure.
+
+## Vérifier un déploiement
+
+Les routes de téléchargement doivent répondre directement en HTTPS sans page de connexion, défi interactif ou mise en cache forcée. Depuis un dossier temporaire, exécutez les commandes suivantes.
+
+```sh
+curl -fsS https://mdm.corevault.fr/version.json -o version.json
+curl -fsS https://mdm.corevault.fr/familly-mdm.apk -o familly-mdm.apk
+python3 -c 'import json; print(json.load(open("version.json"))["sha256"], " familly-mdm.apk")' | shasum -a 256 -c -
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs familly-mdm.apk
+```
+
+Comparez l’empreinte du certificat à la constante `CERTIFICATE` du script de publication. Vérifiez le numéro de version sur l’appareil géré dans **Espace parent → Réglages** après la prochaine vérification. Si l’URL change, maintenez l’ancien domaine pendant le déploiement de la version qui contient la nouvelle origine.

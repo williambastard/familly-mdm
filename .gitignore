@@ -1,0 +1,15 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.apk
+*.aab
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.key
+*.pem
+key.properties
+FAMILLY_STORE_PASSWORD
+FAMILLY_KEYSTORE_B64

@@ -1,0 +1,101 @@
+package org.familly.mdm
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+
+class ApprovedInstaller(private val context: Context) {
+    private val queue = ApkQueue(context)
+    private val installer = context.packageManager.packageInstaller
+    private val sessions = context.getSharedPreferences("sessions", Context.MODE_PRIVATE)
+
+    fun decide(id: String, approve: Boolean) {
+        if (!approve) {
+            check(queue.transition(id, "pending", "denied")) { "Demande déjà traitée." }
+            return
+        }
+        val policy = FamilyPolicy(context)
+        check(policy.guarded) { "Le blocage des installations doit être actif sur ce téléphone." }
+        val request = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
+            ?: error("Demande déjà traitée.")
+        val apk = try {
+            queue.verifiedFile(id)
+        } catch (e: Exception) {
+            queue.transition(id, "pending", "failed", "Fichier absent ou modifié.")
+            throw e
+        }
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(request["packageName"] as String)
+        params.setSize(apk.length())
+        check(queue.transition(id, "pending", "installing")) { "Demande déjà traitée." }
+        var sessionId = -1
+        try {
+            sessionId = policy.openSession(params)
+            check(sessions.edit().putInt(id, sessionId).commit())
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("base.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                val callback = Intent(context, InstallResultReceiver::class.java)
+                    .setData(Uri.parse("familly://installation/$id"))
+                // PackageInstaller supplies the result extras via fillIn().
+                val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                val result = PendingIntent.getBroadcast(context, sessionId, callback,
+                    mutable or PendingIntent.FLAG_UPDATE_CURRENT)
+                session.commit(result.intentSender)
+            }
+        } catch (e: Exception) {
+            if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
+            finish(id, false, "Impossible de démarrer l’installation. Refaites la demande.")
+            throw IllegalStateException("Android a refusé la session d’installation.", e)
+        }
+    }
+
+    // Recover uncommitted sessions left behind by a process death.
+    fun recover() {
+        for (entry in queue.list().filter { it["status"] == "installing" }) {
+            val id = entry["id"] as String
+            val sessionId = sessions.getInt(id, -1)
+            val info = if (sessionId >= 0) installer.getSessionInfo(sessionId) else null
+            if (info?.isCommitted == true) continue
+            if (info != null) runCatching { installer.abandonSession(sessionId) }
+            finish(id, false, "Installation interrompue ou résultat inconnu. Vérifiez les applications.")
+        }
+    }
+
+    fun receive(intent: Intent) {
+        val id = intent.data?.lastPathSegment ?: return
+        val sessionId = sessions.getInt(id, -1)
+        if (sessionId < 0 || sessionId != intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)) return
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val message = when (status) {
+            PackageInstaller.STATUS_SUCCESS -> ""
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                runCatching { installer.abandonSession(sessionId) }
+                "Confirmation Android supplémentaire requise. Installation annulée."
+            }
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "Installation bloquée par Android."
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> "Conflit de version ou de signature."
+            PackageInstaller.STATUS_FAILURE_STORAGE -> "Espace libre insuffisant."
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "APK incompatible avec ce téléphone."
+            else -> "Installation refusée par Android (code $status)."
+        }
+        finish(id, status == PackageInstaller.STATUS_SUCCESS, message)
+    }
+
+    private fun finish(id: String, success: Boolean, message: String) {
+        queue.transition(id, "installing", if (success) "installed" else "failed", message)
+        sessions.edit().remove(id).apply()
+    }
+}
+
+class InstallResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        ApprovedInstaller(context).receive(intent)
+    }
+}

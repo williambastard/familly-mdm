@@ -1,0 +1,89 @@
+package org.familly.mdm
+
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * One random secret per child, transferred in person by the admin.
+ * Transport (clipboard or relay) never has to be trusted with decisions.
+ */
+internal class FamilyLink private constructor(private val key: ByteArray) {
+    companion object {
+        private val random = SecureRandom()
+        private const val invalid = "Code incorrect ou téléphone non associé."
+        private const val day = 86_400_000L
+        private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+        fun generate() = FamilyLink(ByteArray(16).also(random::nextBytes))
+
+        fun parse(input: String): FamilyLink {
+            val text = input.filterNot { it.isWhitespace() || it == '-' }.lowercase()
+            require(Regex("[0-9a-f]{36}").matches(text)) { invalid }
+            val key = ByteArray(16) { i -> text.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            val link = FamilyLink(key)
+            require(text.endsWith(link.channel.take(4))) { invalid }
+            return link
+        }
+    }
+
+    val channel = MessageDigest.getInstance("SHA-256").digest(key).hex().take(32)
+    val code get() = (key.hex() + channel.take(4)).chunked(4).joinToString("-")
+
+    private fun cipher(mode: Int, purpose: String, iv: ByteArray): Cipher {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        cipher.updateAAD("familly/1/$channel/$purpose".toByteArray())
+        return cipher
+    }
+
+    private fun seal(purpose: String, body: JSONObject): String {
+        val iv = ByteArray(12).also(random::nextBytes)
+        val data = cipher(Cipher.ENCRYPT_MODE, purpose, iv).doFinal(body.toString().toByteArray())
+        return "F1.$channel." + Base64.getUrlEncoder().withoutPadding().encodeToString(iv + data)
+    }
+
+    private fun open(purpose: String, token: String): JSONObject {
+        try {
+            require(token.length <= 8192 && token.startsWith("F1.$channel."))
+            val bytes = Base64.getUrlDecoder().decode(token.substringAfterLast('.'))
+            require(bytes.size > 28)
+            val payload = cipher(Cipher.DECRYPT_MODE, purpose, bytes.copyOf(12))
+                .doFinal(bytes, 12, bytes.size - 12)
+            return JSONObject(String(payload, Charsets.UTF_8))
+        } catch (_: Exception) {
+            throw IllegalArgumentException(invalid)
+        }
+    }
+
+    fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
+
+    fun readRequest(token: String): JSONObject {
+        val request = open("request", token)
+        require(request.getString("status") == "pending") { invalid }
+        return request
+    }
+
+    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis()): String =
+        seal("answer", JSONObject()
+            .put("id", request.getString("id"))
+            .put("sha256", request.getString("sha256"))
+            .put("approve", approve)
+            .put("issued", now))
+
+    fun readAnswer(token: String, rows: List<Map<String, Any>>, now: Long = System.currentTimeMillis()): Pair<String, Boolean> {
+        val response = open("answer", token)
+        val issued = response.getLong("issued")
+        require(issued in (now - 7 * day)..(now + 5 * 60_000L)) {
+            "Réponse expirée. Vérifiez la date des deux appareils."
+        }
+        val id = response.getString("id")
+        require(rows.any {
+            it["id"] == id && it["status"] == "pending" && it["sha256"] == response.getString("sha256")
+        }) { "La demande correspondante a déjà été traitée ou est inconnue." }
+        return id to response.getBoolean("approve")
+    }
+}

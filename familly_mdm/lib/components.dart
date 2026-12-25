@@ -1,0 +1,425 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+const forest = Color(0xff143e37);
+const mint = Color(0xffc7f4ce);
+const paper = Color(0xfff4f6f2);
+const amber = Color(0xff92531a);
+const space = SizedBox(height: 16);
+
+ThemeData familyTheme() {
+  final scheme = ColorScheme.fromSeed(seedColor: forest).copyWith(
+    primary: forest,
+    onPrimary: Colors.white,
+    surface: Colors.white,
+    onSurface: const Color(0xff192e2a),
+    secondaryContainer: mint,
+    onSecondaryContainer: forest,
+  );
+  return ThemeData(
+    colorScheme: scheme,
+    scaffoldBackgroundColor: paper,
+    appBarTheme: const AppBarTheme(
+      backgroundColor: paper,
+      scrolledUnderElevation: 0,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: Colors.white,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0xffc4cfca)),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(64, 50),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(64, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+      ),
+    ),
+    navigationBarTheme: const NavigationBarThemeData(
+      backgroundColor: Colors.white,
+      indicatorColor: mint,
+      height: 74,
+    ),
+  );
+}
+
+class BannerPanel extends StatelessWidget {
+  const BannerPanel(
+    this.title,
+    this.subtitle, {
+    super.key,
+    this.warning = false,
+    this.icon = Icons.shield_outlined,
+  });
+  final String title;
+  final String subtitle;
+  final bool warning;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = warning ? const Color(0xff69380d) : Colors.white;
+    return Container(
+      padding: const EdgeInsets.all(21),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        color: warning ? const Color(0xffffe8c9) : forest,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 23,
+                    letterSpacing: -.6,
+                    height: 1.15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 9),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    height: 1.4,
+                    color: warning ? fg : const Color(0xffddf2e6),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 14),
+          Icon(icon, size: 37, color: warning ? amber : mint),
+        ],
+      ),
+    );
+  }
+}
+
+class Panel extends StatelessWidget {
+  const Panel({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Material(
+      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        side: const BorderSide(color: Color(0xffe0e6df)),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: child,
+    ),
+  );
+}
+
+class SectionTitle extends StatelessWidget {
+  const SectionTitle(this.text, {super.key});
+  final String text;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 14, bottom: 12),
+    child: Text(
+      text,
+      style: const TextStyle(
+        fontSize: 19,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -.4,
+      ),
+    ),
+  );
+}
+
+class EntryForm extends StatefulWidget {
+  const EntryForm({
+    super.key,
+    required this.create,
+    required this.owner,
+    required this.onSubmit,
+  });
+  final bool create;
+  final bool owner;
+  final void Function(String password, bool parent) onSubmit;
+  @override
+  State<EntryForm> createState() => _EntryFormState();
+}
+
+class _EntryFormState extends State<EntryForm> {
+  final password = TextEditingController();
+  final confirm = TextEditingController();
+  bool parent = false;
+  bool obscure = true;
+  String? error;
+
+  @override
+  void dispose() {
+    password.dispose();
+    confirm.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    if (widget.create &&
+        (password.text.trim().isEmpty ||
+            password.text.length < 10 ||
+            password.text.length > 128)) {
+      setState(
+        () => error = 'Choisissez un mot de passe de 10 à 128 caractères.',
+      );
+    } else if (widget.create && password.text != confirm.text) {
+      setState(() => error = 'Les deux mots de passe sont différents.');
+    } else {
+      final value = password.text;
+      password.clear();
+      confirm.clear();
+      FocusScope.of(context).unfocus();
+      setState(() {
+        error = null;
+        obscure = true;
+      });
+      widget.onSubmit(value, parent);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      BannerPanel(
+        widget.create ? 'Bienvenue en famille' : 'Espace parent',
+        widget.create
+            ? 'Créez le compte administrateur de ce téléphone. Gardez le mot de passe pour vous.'
+            : 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.',
+        icon: widget.create ? Icons.home_outlined : Icons.lock_outline,
+      ),
+      if (widget.create && !widget.owner) ...[
+        const SectionTitle('À qui est ce téléphone ?'),
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(
+              value: false,
+              label: Text('Enfant'),
+              icon: Icon(Icons.face_outlined),
+            ),
+            ButtonSegment(
+              value: true,
+              label: Text('Parent'),
+              icon: Icon(Icons.person_outline),
+            ),
+          ],
+          selected: {parent},
+          showSelectedIcon: false,
+          onSelectionChanged: (v) => setState(() => parent = v.single),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          parent
+              ? 'Vous pourrez répondre aux demandes des téléphones associés.'
+              : 'Mode limité. Pour bloquer les installations, Android doit désigner Familly MDM comme propriétaire de l’appareil.',
+          style: TextStyle(color: parent ? forest : amber, height: 1.4),
+        ),
+      ],
+      const SizedBox(height: 23),
+      TextField(
+        controller: password,
+        obscureText: obscure,
+        enableSuggestions: false,
+        autocorrect: false,
+        textInputAction: widget.create
+            ? TextInputAction.next
+            : TextInputAction.done,
+        onSubmitted: widget.create ? null : (_) => submit(),
+        decoration: InputDecoration(
+          labelText: 'Mot de passe administrateur',
+          helperText: widget.create ? '10 à 128 caractères' : null,
+          suffixIcon: IconButton(
+            tooltip: obscure ? 'Afficher' : 'Masquer',
+            onPressed: () => setState(() => obscure = !obscure),
+            icon: Icon(
+              obscure
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined,
+            ),
+          ),
+        ),
+      ),
+      if (widget.create) ...[
+        space,
+        TextField(
+          controller: confirm,
+          obscureText: true,
+          enableSuggestions: false,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            labelText: 'Confirmer le mot de passe',
+          ),
+          onSubmitted: (_) => submit(),
+        ),
+      ],
+      if (error != null) ...[
+        space,
+        Text(
+          error!,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      ],
+      space,
+      FilledButton(
+        onPressed: submit,
+        child: Text(widget.create ? 'Créer le compte' : 'Déverrouiller'),
+      ),
+    ],
+  );
+}
+
+class Prompt extends StatefulWidget {
+  const Prompt(
+    this.title,
+    this.description,
+    this.fields, {
+    super.key,
+    this.initial,
+    this.action = 'Valider',
+    this.hidden = const {},
+    this.allowPaste = false,
+  });
+  final String title;
+  final String description;
+  final List<String> fields;
+  final String? initial;
+  final String action;
+  final Set<int> hidden;
+  final bool allowPaste;
+  @override
+  State<Prompt> createState() => _PromptState();
+}
+
+class _PromptState extends State<Prompt> {
+  late final inputs = List.generate(
+    widget.fields.length,
+    (i) => TextEditingController(text: i == 0 ? widget.initial : null),
+  );
+  @override
+  void dispose() {
+    for (final input in inputs) {
+      input.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> paste(int index) async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (mounted && data?.text != null) inputs[index].text = data!.text!.trim();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(widget.description),
+        for (final (i, label) in widget.fields.indexed) ...[
+          space,
+          TextField(
+            controller: inputs[i],
+            obscureText: widget.hidden.contains(i),
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: InputDecoration(
+              labelText: label,
+              suffixIcon: widget.allowPaste
+                  ? IconButton(
+                      tooltip: 'Coller',
+                      onPressed: () => paste(i),
+                      icon: const Icon(Icons.content_paste_rounded),
+                    )
+                  : null,
+            ),
+          ),
+        ],
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Annuler'),
+      ),
+      FilledButton(
+        onPressed: () =>
+            Navigator.pop(context, inputs.map((input) => input.text).toList()),
+        child: Text(widget.action),
+      ),
+    ],
+  );
+}
+
+Future<void> showCode(
+  BuildContext context,
+  String code, {
+  bool secret = false,
+}) => showDialog<void>(
+  context: context,
+  builder: (context) => AlertDialog(
+    scrollable: true,
+    title: Text(secret ? 'Code d’association' : 'Message chiffré'),
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          secret
+              ? 'Saisissez ce code sur votre téléphone de parent. Toute personne qui le connaît peut autoriser des installations. Conservez-le hors de portée de l’enfant.'
+              : 'Copiez ce message et transmettez-le à l’autre téléphone par votre messagerie habituelle.',
+        ),
+        space,
+        if (secret)
+          Text(
+            code,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 19,
+              color: forest,
+            ),
+          )
+        else
+          Text(
+            code,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontFamily: 'monospace'),
+          ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Fermer'),
+      ),
+      if (!secret)
+        FilledButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: code));
+            if (context.mounted) Navigator.pop(context);
+          },
+          icon: const Icon(Icons.copy_rounded),
+          label: const Text('Copier'),
+        ),
+    ],
+  ),
+);

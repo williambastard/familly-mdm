@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Installer Familly MDM sur Android</title>
+  <style>
+    * { box-sizing: border-box }
+    :root {
+      --forest: #143e37;
+      --mint: #c7f4ce;
+      --border: #d8e3dc;
+      color: #324c45;
+      background: #f4f6f2;
+      font: 100%/1.55 system-ui, sans-serif;
+    }
+    body { margin: auto; max-width: 70rem; padding: 0 clamp(1rem, 4vw, 3rem) 2rem }
+    header, footer, .download { display: flex; align-items: center; gap: .75rem }
+    header {
+      padding: clamp(1.25rem, 4vw, 2.5rem) 0;
+      font-size: 1.35rem;
+      font-weight: 800;
+      letter-spacing: -.04em;
+    }
+    header, h2, strong, a { color: var(--forest) }
+    header svg { border-radius: 27% }
+    main { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1.5rem }
+    section, .release { padding: clamp(1.25rem, 3vw, 2.25rem); border-radius: 1.5rem }
+    section { background: white; border: 1px solid var(--border) }
+    .release { background: var(--forest); color: white }
+    h1, h2, p { margin: 0 }
+    h1, h2 { line-height: 1.15; letter-spacing: -.035em; text-wrap: balance }
+    h1 { margin: .65rem 0 1rem; font-size: clamp(2rem, 4vw, 2.9rem) }
+    h2 { font-size: 1.35rem }
+    h2 + p { margin-top: .65rem }
+    .platform { color: var(--mint); font-weight: 650 }
+    .version { color: #e0eee9; overflow-wrap: anywhere }
+    a { text-underline-offset: .25em }
+    a:focus-visible { outline: 3px solid #1661b7; outline-offset: 5px }
+    .download {
+      justify-content: center;
+      margin-top: 1.65rem;
+      background: var(--mint);
+      padding: 1rem;
+      border-radius: .9rem;
+      font-weight: 750;
+      text-decoration: none;
+    }
+    .download:hover { background: #abefbb }
+    .download:focus-visible { outline-color: white }
+    .instructions { padding: 1.8rem clamp(.25rem, 2vw, 1.6rem) 0 }
+    .instructions h2:not(:first-child) { margin-top: 1.6rem }
+    .qr { display: block; width: min(100%, 17rem); margin: 1.25rem auto }
+    .qr img { display: block; height: auto; width: 100%; image-rendering: pixelated }
+    .warning { background: #fff1df; color: #69380d; border-radius: .8rem; padding: 1rem; margin-top: 1.25rem }
+    footer {
+      border-top: 1px solid var(--border);
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      font-size: .9rem;
+    }
+    code { display: block; overflow-wrap: anywhere; user-select: all; margin-top: .25rem }
+    @media (max-width: 50rem) {
+      main { grid-template-columns: minmax(0, 1fr) }
+      body { max-width: 36rem }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <svg viewBox="0 0 96 96" width="46" height="46" aria-hidden="true">
+      <path fill="#173D38" d="M0,0h96v96h-96z"/>
+      <path fill="#BCF2CA" d="M48,16L75,27V47Q75,68 48,81Q21,68 21,47V27Z"/>
+      <path fill="#173D38" d="M32,45L48,32L64,45V60H53V49H43V60H32Z"/>
+    </svg>
+    Familly MDM
+  </header>
+  <main>
+    <div>
+      <div class="release">
+        <p class="platform">Android 10 ou version ultérieure</p>
+        <h1>Installer Familly MDM</h1>
+        <p class="version">Version {{VERSION_NAME}} ({{VERSION_CODE}}) · {{SIZE_MIB}} Mio</p>
+        <a class="download" href="/familly-mdm.apk" download>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+          Télécharger l’APK
+        </a>
+      </div>
+      <div class="instructions">
+        <h2>Sur le téléphone du parent</h2>
+        <p>Ouvrez l’APK dans <strong>Téléchargements</strong> et touchez <strong>Installer</strong>.
+          Au premier lancement, choisissez <strong>Parent</strong> et créez votre compte administrateur.</p>
+        <h2>Mettre à jour Familly MDM</h2>
+        <p><strong>Sur le téléphone du parent</strong>, téléchargez et ouvrez le nouvel APK,
+          puis touchez <strong>Mettre à jour</strong>.</p>
+        <p style="margin-top: .75rem"><strong>Sur le téléphone géré de l’enfant</strong>,
+          la version signée publiée via Coolify vérifie périodiquement si une mise à jour
+          est disponible et l’installe automatiquement. Gardez le téléphone connecté à Internet
+          et l’option <strong>Contrôler les installations</strong> activée.</p>
+      </div>
+    </div>
+    <section aria-labelledby="enfant">
+      <h2 id="enfant">Configurer le téléphone de l’enfant</h2>
+      <p>Ce QR code est réservé à la configuration initiale d’un appareil neuf ou déjà réinitialisé.</p>
+      <a class="qr" href="/provision.png">
+        <img src="/provision.png" width="320" height="320"
+             alt="Agrandir le QR code de configuration initiale de Familly MDM">
+      </a>
+      <p>Affichez cette page sur un autre écran. Sur le téléphone de l’enfant, touchez
+        <strong>six fois au même endroit</strong> sur l’écran de bienvenue Android.
+        Scannez le QR code et créez vous-même le compte administrateur.</p>
+      <p class="warning">Une réinitialisation efface les données du téléphone.
+        Sauvegardez-les avant toute réinitialisation.</p>
+    </section>
+  </main>
+  <footer>
+    <p>Empreinte SHA-256 de l’APK <code>{{SHA256}}</code></p>
+    <a href="/version.json">Détails de la version (JSON)</a>
+  </footer>
+</body>
+</html>

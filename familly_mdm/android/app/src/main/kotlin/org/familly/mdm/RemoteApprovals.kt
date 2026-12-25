@@ -1,0 +1,133 @@
+package org.familly.mdm
+
+import android.content.Context
+import org.json.JSONObject
+
+/** All mutations are executed on MainActivity's single serial worker. */
+internal class RemoteApprovals(private val context: Context) {
+    private val prefs = context.getSharedPreferences("family_links", Context.MODE_PRIVATE)
+    val relay = FamilyRelay(context)
+    val linked get() = prefs.contains("local")
+    private val queue = ApkQueue(context)
+
+    private fun local() = FamilyLink.parse(prefs.getString("local", null)
+        ?: error("Associez d’abord le téléphone du parent."))
+    private fun peer(channel: String) = FamilyLink.parse(prefs.getString("key:$channel", null)
+        ?: error("Ce téléphone n’est pas associé."))
+    private fun name(channel: String) = prefs.getString("name:$channel", "").orEmpty()
+    private fun channels() = prefs.all.keys.filter { it.startsWith("key:") }.map { it.removePrefix("key:") }
+
+    fun pairCode(): String {
+        if (linked) return local().code
+        val link = FamilyLink.generate()
+        check(prefs.edit().putString("local", link.code).commit())
+        return link.code
+    }
+
+    fun addChild(label: String, code: String) {
+        val link = FamilyLink.parse(code)
+        require(label.trim().length in 1..40) { "Indiquez le nom du téléphone." }
+        require(channels().size < 10 || link.channel in channels()) { "Dix téléphones sont déjà associés." }
+        check(prefs.edit()
+            .putString("key:${link.channel}", link.code)
+            .putString("name:${link.channel}", label.trim()).commit())
+    }
+
+    fun remove(channel: String) {
+        val editor = prefs.edit()
+        if (channel == "local") editor.remove("local")
+        else {
+            require(channel in channels())
+            prefs.all.keys.filter { it.endsWith(":$channel") || it.startsWith("item:$channel:") }
+                .forEach { editor.remove(it) }
+        }
+        check(editor.commit())
+    }
+
+    fun children() = channels().map { mapOf("channel" to it, "name" to name(it)) }
+
+    fun request(id: String): String {
+        val row = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
+            ?: error("Demande inconnue.")
+        return local().request(row)
+    }
+
+    fun receiveRequest(token: String): String {
+        require(token.length <= 8192) { "Message trop long." }
+        val channel = token.substringAfter('.').substringBefore('.')
+        val request = peer(channel).readRequest(token)
+        val id = request.getString("id")
+        val key = "item:$channel:$id"
+        if (prefs.contains(key)) return id
+        val old = inbox().filter { it["channel"] == channel }
+        val edit = prefs.edit()
+        if (old.size >= 50) {
+            val last = old.lastOrNull { it["status"] != "pending" }
+                ?: error("Trop de demandes en attente pour cet appareil.")
+            edit.remove("item:$channel:${last["id"]}")
+        }
+        check(edit.putString(key, request.toString()).commit())
+        return id
+    }
+
+    fun inbox(): List<Map<String, Any>> = prefs.all.entries.filter { it.key.startsWith("item:") }
+        .map { (key, value) ->
+            val channel = key.split(':')[1]
+            val row = JSONObject(value as String)
+            row.keys().asSequence().associateWith { row.get(it) } +
+                mapOf("child" to name(channel), "channel" to channel)
+        }.sortedByDescending { (it["createdAt"] as Number).toLong() }
+
+    fun respond(channel: String, id: String, approve: Boolean): String {
+        val key = "item:$channel:$id"
+        val row = JSONObject(prefs.getString(key, null) ?: error("Demande inconnue."))
+        check(row.getString("status") == "pending") { "Décision déjà enregistrée." }
+        val answer = peer(channel).answer(row, approve)
+        row.put("status", if (approve) "approved" else "denied").put("answer", answer)
+        check(prefs.edit().putString(key, row.toString()).commit())
+        return answer
+    }
+
+    fun receiveAnswer(token: String) {
+        val (id, approve) = local().readAnswer(token, queue.list())
+        ApprovedInstaller(context).decide(id, approve)
+    }
+
+    fun syncChild() {
+        val link = local()
+        for (answer in relay.get(link.channel, "answers")) {
+            // Ignore old, forged and already-applied envelopes individually.
+            val decision = runCatching { link.readAnswer(answer, queue.list()) }.getOrNull() ?: continue
+            ApprovedInstaller(context).decide(decision.first, decision.second)
+        }
+        for (row in queue.list().filter { it["status"] == "pending" }) {
+            val id = (row["id"] as String).replace("-", "")
+            relay.put(link.channel, "requests", id, link.request(row))
+        }
+    }
+
+    fun syncParent() {
+        for (channel in channels()) {
+            val requests = relay.get(channel, "requests")
+            val requested = mutableSetOf<String>()
+            for (token in requests) {
+                if (!token.startsWith("F1.$channel.")) continue
+                try { requested.add(receiveRequest(token)) } catch (_: IllegalArgumentException) { continue }
+            }
+            // A relay restart can lose a response before the child reads it.
+            // Re-send the original envelope, preserving its original expiration.
+            val answers = inbox().filter { it["channel"] == channel && it.containsKey("answer") }
+            if (answers.isEmpty()) continue
+            val delivered = relay.get(channel, "answers").toSet()
+            for (row in answers) {
+                val id = row["id"] as String
+                val answer = row["answer"] as String
+                if (row["sent"] == true && (id !in requested || answer in delivered)) continue
+                relay.put(channel, "answers", id.replace("-", ""), answer)
+                val key = "item:$channel:$id"
+                val item = JSONObject(prefs.getString(key, null)!!)
+                prefs.edit().putString(key, item.put("sent", true).toString()).apply()
+            }
+        }
+    }
+}

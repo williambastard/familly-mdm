@@ -1,0 +1,114 @@
+package org.familly.mdm
+
+import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInstaller
+import android.os.Build
+import android.os.UserManager
+import android.util.Log
+
+/** This policy never targets the user's personal profile from a work profile. */
+class FamilyPolicy(private val context: Context) {
+    companion object {
+        fun onProvisioned(context: Context) = FamilyPolicy(context).restore()
+    }
+
+    private val admin = ComponentName(context, FamilyAdminReceiver::class.java)
+    private val dpm = context.getSystemService(DevicePolicyManager::class.java)
+    private val users = context.getSystemService(UserManager::class.java)
+    private val pm = context.packageManager
+    private val settings = context.getSharedPreferences("policy", Context.MODE_PRIVATE)
+
+    val owner get() = dpm.isDeviceOwnerApp(context.packageName)
+    val debug get() = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    val enabled get() = owner && settings.getBoolean("enabled", true)
+    val guarded get() = enabled &&
+        users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
+        users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) &&
+        (debug || users.hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES))
+
+    private val rules get() = buildList {
+        add(UserManager.DISALLOW_INSTALL_APPS)
+        add(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+        add(UserManager.DISALLOW_ADD_USER)
+        // Android already prevents adding managed and private profiles on fully managed devices.
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT == 29) add(UserManager.DISALLOW_ADD_MANAGED_PROFILE)
+        if (!debug) add(UserManager.DISALLOW_DEBUGGING_FEATURES)
+    }
+
+    private fun requireOwner() = check(owner) {
+        "Android doit désigner Familly MDM comme propriétaire de l’appareil."
+    }
+
+    fun restore() = synchronized(FamilyPolicy::class.java) {
+        requireOwner()
+        val active = enabled
+        val current = dpm.getUserRestrictions(admin)
+        for (rule in rules) {
+            if (active == current.getBoolean(rule)) continue
+            if (active) dpm.addUserRestriction(admin, rule)
+            else dpm.clearUserRestriction(admin, rule)
+        }
+        check(!active || guarded) { "Android n’a pas activé le blocage des installations." }
+        ManagedUpdateJob.configure(context, active && !debug)
+    }
+
+    fun setProtection(active: Boolean) {
+        requireOwner()
+        check(settings.edit().putBoolean("enabled", active).commit())
+        restore()
+    }
+
+    // Android also rejects the owner's createSession() under DISALLOW_INSTALL_APPS.
+    // Restore it before writing any bytes. Other restrictions stay in effect.
+    fun openSession(params: PackageInstaller.SessionParams): Int =
+        synchronized(FamilyPolicy::class.java) {
+            requireOwner()
+            check(guarded) { "Réactivez le contrôle des installations pour traiter cette demande." }
+            val installer = pm.packageInstaller
+            try {
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
+                installer.createSession(params)
+            } finally {
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
+                check(guarded) { "Vérifiez immédiatement la protection des installations." }
+            }
+        }
+
+    @Suppress("DEPRECATION")
+    fun apps(): List<Map<String, Any>> {
+        requireOwner()
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0)
+            .map { it.activityInfo.applicationInfo }
+            .distinctBy { it.packageName }
+            .filter { it.packageName != context.packageName && it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+            .sortedBy { it.loadLabel(pm).toString().lowercase() }
+            .map {
+                mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),
+                    "blocked" to pm.isPackageSuspended(it.packageName))
+            }
+    }
+
+    fun suspendApp(name: String, blocked: Boolean) {
+        require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
+        check(dpm.setPackagesSuspended(admin, arrayOf(name), blocked).isEmpty()) {
+            "Android ne permet pas de suspendre cette application."
+        }
+    }
+}
+
+class PolicyRestoreReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val policy = FamilyPolicy(context)
+        if (policy.owner) runCatching { policy.restore() }.onFailure {
+            Log.e("FamillyMDM", "Échec de la restauration de la politique.", it)
+        }
+    }
+}
