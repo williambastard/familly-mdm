@@ -187,7 +187,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (admin) unlocking = false;
       });
       refresh?.cancel();
-      if (sharing && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      if (sharing &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         refresh = Timer(const Duration(seconds: 1), load);
       } else if (requests.any((r) => r['status'] == 'installing')) {
         refresh = Timer(const Duration(seconds: 2), load);
@@ -216,7 +217,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (busy) return;
     final started = epoch;
     // Both Android choosers may temporarily cover the activity.
-    bool current() => mounted && (started == epoch || method == 'pick' || method == 'startScreenShare');
+    bool current() =>
+        mounted &&
+        (started == epoch || method == 'pick' || method == 'startScreenShare');
     setState(() => busy = true);
     String? code;
     String? error;
@@ -476,7 +479,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> shareScreen() async {
     if (sharing) return execute('stopScreenShare');
     if (!online) {
-      notify('Demande au parent d’associer ce téléphone et de configurer le relais familial sur les deux appareils.');
+      notify(
+        'Demande au parent d’associer ce téléphone et de configurer le relais familial sur les deux appareils.',
+      );
       return;
     }
     final started = epoch;
@@ -484,13 +489,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       const Prompt(
         'Partager mon écran ?',
         'Les parents associés pourront voir ce que tu affiches pendant deux minutes au maximum, sans le son. '
-        'Choisis une seule application si Android le propose. Évite de montrer des mots de passe ou des messages privés.\n\n'
-        'Pour arrêter, utilise la notification ou reviens ici.',
+            'Choisis une seule application si Android le propose. Évite de montrer des mots de passe ou des messages privés.\n\n'
+            'Pour arrêter, utilise la notification ou reviens ici.',
         [],
         action: 'Continuer',
       ),
     );
-    if (confirmed != null && mounted && started == epoch && online && !admin && !parent) {
+    if (confirmed != null &&
+        mounted &&
+        started == epoch &&
+        online &&
+        !admin &&
+        !parent) {
       await execute('startScreenShare');
     }
   }
@@ -498,7 +508,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> viewScreen(RowData child) async {
     if (!parent || !admin) return;
     if (!online) {
-      notify('Configurez le relais familial dans Réglages sur les deux téléphones.');
+      notify(
+        'Configurez le relais familial dans Réglages sur les deux téléphones.',
+      );
       return;
     }
     await Navigator.of(context).push<void>(
@@ -667,7 +679,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             icon: const Icon(Icons.screen_share_outlined),
             label: const Text('Partager mon écran'),
           ),
-          if (state?['screenFailure'] case final String message when message.isNotEmpty)
+          if (state?['screenFailure'] case final String message
+              when message.isNotEmpty)
             Text(message, style: const TextStyle(color: amber)),
           space,
         ],

@@ -169,7 +169,9 @@ class ScreenShareService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // Android 14+ reports the actual size of the selected app or display via the callback.
-        if (Build.VERSION.SDK_INT < 34 && projection != null && !closed) resizeToScreen()
+        if (Build.VERSION.SDK_INT < 34 && projection != null && !closed) {
+            runCatching { resizeToScreen() }.onFailure { end(CAPTURE_ERROR) }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -189,15 +191,14 @@ class ScreenShareService : Service() {
 
     private fun resize(width: Int, height: Int) {
         if (closed || width <= 0 || height <= 0) return
-        val scale = minOf(1.0, 960.0 / maxOf(width, height))
-        val w = (width * scale).roundToInt().coerceAtLeast(1)
-        val h = (height * scale).roundToInt().coerceAtLeast(1)
+        val (w, h) = ScreenFrame.size(width, height)
         val old = reader
         if (old?.width == w && old.height == h) return
         val dpi = resources.configuration.densityDpi
         try {
             val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
             reader = next
+            if (old != null) worker.execute { old.close() }
             val virtual = display
             if (virtual == null) {
                 display = checkNotNull(projection!!.createVirtualDisplay(
@@ -209,8 +210,6 @@ class ScreenShareService : Service() {
             }
         } catch (_: RuntimeException) {
             end(CAPTURE_ERROR)
-        } finally {
-            if (old != null && old !== reader) worker.execute { old.close() }
         }
     }
 
@@ -227,15 +226,22 @@ class ScreenShareService : Service() {
         if (busy) return // No backlog of old frames if the connection slows down.
         busy = true
         worker.execute {
+            var failureMessage = CAPTURE_ERROR
             try {
-                check(ScreenPublisher.eligible(applicationContext))
-                val frame = source.acquireLatestImage()?.use { jpeg(it) } ?: return@execute
+                if (current !== session || source !== reader) return@execute
+                val frame = source.acquireLatestImage()?.use { jpeg(it) }
+                failureMessage = SEND_ERROR
+                // A static screen may not produce a new image. Still stop on loss of eligibility.
+                if (frame == null) {
+                    check(ScreenPublisher.eligible(applicationContext))
+                    return@execute
+                }
                 if (current !== session || source !== reader || SystemClock.elapsedRealtime() >= session.deadline ||
                     !ScreenTime.interactive(this)) return@execute
                 val sink = publisher ?: ScreenPublisher(applicationContext).also { publisher = it }
                 sink.send(frame)
             } catch (_: Exception) {
-                main.post { end(SEND_ERROR) }
+                main.post { end(failureMessage) }
             } finally {
                 main.post { busy = false }
             }
@@ -245,19 +251,7 @@ class ScreenShareService : Service() {
     private fun jpeg(image: Image): ByteArray {
         val plane = image.planes.single()
         check(plane.pixelStride == 4)
-        val rowBytes = image.width * 4
-        val pixels = plane.buffer
-        val data = if (plane.rowStride == rowBytes) pixels else {
-            // Row padding is device-dependent and may be absent from the last row.
-            val packed = ByteBuffer.allocate(rowBytes * image.height)
-            repeat(image.height) { y ->
-                pixels.limit(y * plane.rowStride + rowBytes)
-                pixels.position(y * plane.rowStride)
-                packed.put(pixels)
-            }
-            packed.rewind()
-            packed
-        }
+        val data = ScreenFrame.rgba(plane.buffer, image.width, image.height, plane.rowStride)
         val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
         try {
             bitmap.copyPixelsFromBuffer(data)
@@ -295,5 +289,27 @@ class ScreenShareService : Service() {
     override fun onDestroy() {
         end()
         super.onDestroy()
+    }
+}
+
+internal object ScreenFrame {
+    fun size(width: Int, height: Int): Pair<Int, Int> {
+        val scale = minOf(1.0, 960.0 / maxOf(width, height))
+        return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
+    }
+
+    fun rgba(pixels: ByteBuffer, width: Int, height: Int, rowStride: Int): ByteBuffer {
+        val rowBytes = width * 4
+        if (rowStride == rowBytes) return pixels
+        // Row padding is device-dependent and may be absent from the last row.
+        val packed = ByteBuffer.allocate(rowBytes * height)
+        val start = pixels.position()
+        repeat(height) { y ->
+            pixels.limit(start + y * rowStride + rowBytes)
+            pixels.position(start + y * rowStride)
+            packed.put(pixels)
+        }
+        packed.rewind()
+        return packed
     }
 }

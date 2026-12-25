@@ -17,7 +17,8 @@ class SharedScreen extends StatefulWidget {
   State<SharedScreen> createState() => _SharedScreenState();
 }
 
-class _SharedScreenState extends State<SharedScreen> with WidgetsBindingObserver {
+class _SharedScreenState extends State<SharedScreen>
+    with WidgetsBindingObserver {
   Timer? next;
   Timer? expiry;
   ui.Image? image;
@@ -105,9 +106,12 @@ class _SharedScreenState extends State<SharedScreen> with WidgetsBindingObserver
           } else {
             lastFrame = timestamp;
             replace(decoded);
-            expiry = Timer(Duration(milliseconds: 5000 - age.clamp(0, 5000)), () {
-              if (!closed) replace(null);
-            });
+            expiry = Timer(
+              Duration(milliseconds: 5000 - age.clamp(0, 5000)),
+              () {
+                if (!closed) replace(null);
+              },
+            );
           }
         }
       }
@@ -115,7 +119,9 @@ class _SharedScreenState extends State<SharedScreen> with WidgetsBindingObserver
       if (!closed) replace(null, problem: e.message ?? 'Partage indisponible.');
       return;
     } catch (_) {
-      if (!closed) replace(null, problem: 'Impossible de lire l’image partagée.');
+      if (!closed) {
+        replace(null, problem: 'Impossible de lire l’image partagée.');
+      }
       return;
     }
     if (!closed) {
@@ -136,12 +142,18 @@ class _SharedScreenState extends State<SharedScreen> with WidgetsBindingObserver
                 padding: const EdgeInsets.all(28),
                 child: Column(
                   children: [
-                    const Icon(Icons.screen_share_outlined, size: 46, color: forest),
-                    SectionTitle(error != null
-                        ? 'Partage indisponible'
-                        : lastFrame == null
-                        ? 'En attente du partage'
-                        : 'Partage interrompu'),
+                    const Icon(
+                      Icons.screen_share_outlined,
+                      size: 46,
+                      color: forest,
+                    ),
+                    SectionTitle(
+                      error != null
+                          ? 'Partage indisponible'
+                          : lastFrame == null
+                          ? 'En attente du partage'
+                          : 'Partage interrompu',
+                    ),
                     Text(
                       error ?? 'Sur le téléphone de l’enfant, touchez « Partager mon écran » puis acceptez la demande Android. Ouvrez ensuite l’application à montrer.',
                       textAlign: TextAlign.center,
