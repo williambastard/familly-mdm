@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only encrypted envelopes go through the optional family relay.
+/// Installation details travel in encrypted envelopes. Push tokens are sent separately.
 struct ParentRelay: Codable {
   let server: String
   private let token: String
@@ -46,7 +46,7 @@ struct ParentRelay: Codable {
     return ParentRelay(server: base, token: secret)
   }
 
-  private static let session: URLSession = {
+  static let session: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
     config.httpCookieStorage = nil
@@ -78,6 +78,15 @@ struct ParentRelay: Codable {
     _ = try await exchange("/v1/\(channel)/answers/\(id)", message: message, session: session)
   }
 
+  func push(channel: String, id: String, registration: String, session: URLSession = ParentRelay.session) async throws {
+    let pattern = #"\Aapns(?:-sandbox)?:(?:[0-9a-f]{2}){16,256}\z"#
+    guard Self.validID(channel), Self.validID(id),
+      registration == "off" || registration.range(of: pattern, options: .regularExpression) != nil else {
+      throw ParentError("Inscription aux notifications invalide.")
+    }
+    _ = try await exchange("/v1/\(channel)/push/\(id)", message: registration, session: session)
+  }
+
   private func exchange(_ route: String, message: String?, session: URLSession) async throws -> [String] {
     guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 7)
@@ -97,6 +106,9 @@ struct ParentRelay: Codable {
       guard let http = response as? HTTPURLResponse else { throw invalid }
       if http.statusCode == 401 || http.statusCode == 403 {
         throw ParentError("Le relais a refusé le jeton.")
+      }
+      if http.statusCode == 503 && route.contains("/push/") {
+        throw ParentError("Les notifications Apple sont indisponibles sur ce relais.")
       }
       guard http.statusCode == (message == nil ? 200 : 204) else {
         throw ParentError("Réponse inattendue du relais (HTTP \(http.statusCode)).")

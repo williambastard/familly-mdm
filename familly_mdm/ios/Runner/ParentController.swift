@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Only one write operation may be in flight. A lock always takes effect immediately,
 /// including while a network request or password derivation is suspended.
@@ -11,12 +12,18 @@ final class ParentController {
   private var expiresAt: TimeInterval = 0
   private var expiry: Task<Void, Never>?
   private let uptime: () -> TimeInterval
+  private let push: PushDevice
+  private let network: URLSession
+  private var pushStatus = ""
 
-  init(store: ParentStore = ParentStore(), uptime: @escaping () -> TimeInterval = {
+  init(store: ParentStore = ParentStore(), push: PushDevice? = nil,
+       network: URLSession = ParentRelay.session, uptime: @escaping () -> TimeInterval = {
     ProcessInfo.processInfo.systemUptime
   }) {
     self.store = store
     self.uptime = uptime
+    self.push = push ?? ParentPush()
+    self.network = network
   }
 
   func lock() {
@@ -24,6 +31,8 @@ final class ParentController {
     expiry?.cancel()
     expiry = nil
     session = nil
+    push.cancel()
+    pushStatus = ""
   }
 
   private func open(_ newSession: ParentStore.Session) {
@@ -54,6 +63,7 @@ final class ParentController {
       "configured": store.configured, "parent": true, "parentOnly": true,
       "admin": data != nil, "owner": false, "guarded": false,
       "relay": data?.relay != nil, "server": data?.relay?.server ?? "",
+      "pushEnabled": data?.push?.enabled == true, "pushStatus": pushStatus,
       "children": data?.inbox.children ?? [], "requests": data?.inbox.requests ?? [],
     ]
   }
@@ -102,9 +112,18 @@ final class ParentController {
     case "addChild":
       try next.data.inbox.addChild(name: string("name"), code: string("code"))
     case "remove":
-      try next.data.inbox.remove(channel: string("channel"))
+      let channel = try string("channel")
+      try next.data.inbox.remove(channel: channel)
+      try await detachPush(from: [channel], started: started)
+      if next.data.inbox.channels.isEmpty { next.data.push = nil }
     case "import":
       try next.data.inbox.receive(string("token"))
+    case "openPlay":
+      guard let url = try ParentInbox.playListing(string("packageName")),
+        await UIApplication.shared.open(url) else {
+        throw ParentError("Impossible d’ouvrir cette fiche Google Play.")
+      }
+      return nil
     case "respond":
       guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
       result = try next.data.inbox.respond(
@@ -112,11 +131,31 @@ final class ParentController {
     case "relay":
       next.data.relay = try ParentRelay.configure(
         server: string("server"), token: string("token"), previous: next.data.relay)
+      if next.data.relay?.server != session?.data.relay?.server {
+        // A new server requires fresh consent before it can receive an APNs token.
+        try await detachPush(from: next.data.inbox.channels, started: started)
+        next.data.push = nil
+      }
+    case "enablePush", "disablePush":
+      guard next.data.relay != nil, !next.data.inbox.channels.isEmpty else {
+        throw ParentError("Associez un téléphone et configurez le relais familial.")
+      }
+      let enable = method == "enablePush"
+      if !enable && next.data.push == nil { return nil }
+      var preference = next.data.push ?? PushPreference()
+      preference.enabled = enable
+      preference.pendingRemoval = !enable
+      next.data.push = preference
+      try save(next)
+      if !enable { push.unregister() }
+      try await syncPush(started: started, ask: enable)
+      return nil
     case "sync":
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
       for channel in next.data.inbox.channels {
         try await sync(channel: channel, relay: relay, started: started)
       }
+      try await syncPush(started: started)
       return nil
     default:
       throw ParentError("Action indisponible sur le téléphone du parent.")
@@ -130,9 +169,46 @@ final class ParentController {
     session = next
   }
 
+  private func syncPush(started: Int, ask: Bool = false) async throws {
+    var next = try requireSession(started)
+    guard let relay = next.data.relay, let preference = next.data.push,
+      preference.enabled || preference.pendingRemoval else { return }
+    do {
+      let registration = preference.enabled ? try await push.registration(ask: ask) : "off"
+      for channel in next.data.inbox.channels {
+        _ = try requireSession(started)
+        try await relay.push(channel: channel, id: preference.id, registration: registration, session: network)
+      }
+      _ = try requireSession(started)
+      if preference.pendingRemoval {
+        next.data.push?.pendingRemoval = false
+        try save(next)
+      }
+      pushStatus = preference.enabled ? "Notifications activées pour les demandes d’installation." : ""
+    } catch let error as ParentError {
+      // Push is optional. A failure must not invalidate encrypted requests or answers.
+      _ = try requireSession(started)
+      pushStatus = error.localizedDescription
+    }
+  }
+
+  private func detachPush(from channels: [String], started: Int) async throws {
+    let data = try requireSession(started).data
+    guard let relay = data.relay, let preference = data.push else { return }
+    if channels == data.inbox.channels {
+      push.unregister()
+      pushStatus = ""
+    }
+    // Keep local unpairing possible even if the old relay is unreachable.
+    for channel in channels where preference.enabled || preference.pendingRemoval {
+      try? await relay.push(channel: channel, id: preference.id, registration: "off", session: network)
+      _ = try requireSession(started)
+    }
+  }
+
   private func sync(channel: String, relay: ParentRelay, started: Int) async throws {
     _ = try requireSession(started)
-    let messages = try await relay.get(channel: channel, direction: "requests")
+    let messages = try await relay.get(channel: channel, direction: "requests", session: network)
     var next = try requireSession(started)
     var requested = Set<String>()
     for message in messages where message.hasPrefix("F1.\(channel).") {
@@ -143,13 +219,13 @@ final class ParentController {
 
     let answers = next.data.inbox.answers(channel: channel)
     guard !answers.isEmpty else { return }
-    let delivered = try await Set(relay.get(channel: channel, direction: "answers"))
+    let delivered = try await Set(relay.get(channel: channel, direction: "answers", session: network))
     for answer in answers.reversed() {
       // Reuse the original answer after a relay restart to preserve the expiry date.
       if answer.sent && (!requested.contains(answer.id) || delivered.contains(answer.message)) { continue }
       _ = try requireSession(started)
       let id = answer.id.replacingOccurrences(of: "-", with: "")
-      try await relay.put(channel: channel, id: id, message: answer.message)
+      try await relay.put(channel: channel, id: id, message: answer.message, session: network)
       _ = try requireSession(started)
       if !answer.sent {
         next.data.inbox.markSent(channel: channel, id: answer.id)

@@ -60,6 +60,37 @@ class FamilyRelayTest {
         assertTrue(connection.closed)
     }
 
+    @Test fun registerRefreshAndUnsubscribeOnlyThisDevice() {
+        relay().configure(base, token)
+        val device = "beef".repeat(8)
+        for (fid in listOf("c" + "X".repeat(21), "f_-" + "0".repeat(19), null)) {
+            relay().push(id, device, fid)
+            assertEquals("$base/v1/$id/push/$device", connection.url.toString())
+            assertEquals("PUT", connection.requestMethod)
+            assertEquals("Bearer $token", connection.getRequestProperty("Authorization"))
+            assertEquals("text/plain", connection.getRequestProperty("Content-Type"))
+            assertEquals(if (fid == null) "off" else "fcm:$fid", connection.sent.toString("US-ASCII"))
+            assertEquals(connection.sent.size(), connection.sentLength)
+            assertFalse(connection.instanceFollowRedirects)
+            assertTrue(connection.closed)
+        }
+    }
+
+    @Test fun pushRejectsBadIdentifiersAndDistinguishesUnavailableProvider() {
+        relay().configure(base, token)
+        assertThrows(IllegalArgumentException::class.java) { relay().push("../$id", id, null) }
+        assertThrows(IllegalArgumentException::class.java) { relay().push(id, id.uppercase(), null) }
+        assertThrows(IllegalArgumentException::class.java) { relay().push(id, id, "off") }
+        assertThrows(IllegalArgumentException::class.java) { relay().push(id, id, "x".repeat(21) + "\n") }
+        assertFalse(::connection.isInitialized)
+        status = 503
+        val fid = "c".repeat(22)
+        val error = assertThrows(FamilyRelay.PushUnavailable::class.java) { relay().push(id, id, fid) }
+        assertFalse(error.message.orEmpty().contains(fid))
+        assertFalse(error.message.orEmpty().contains(token))
+        assertTrue(connection.closed)
+    }
+
     @Test fun rejectInvalidPathsAndMessagesBeforeOpeningConnection() {
         relay().configure(base, token)
         for (invalid in listOf("a", id.uppercase(), "../$id")) {

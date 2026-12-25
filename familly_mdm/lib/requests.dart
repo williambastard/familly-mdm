@@ -21,21 +21,25 @@ class AppRequest extends StatelessWidget {
     super.key,
     this.decide,
     this.share,
+    this.openPlay,
     this.limited = false,
   });
   final RowData item;
   final void Function(bool)? decide;
   final VoidCallback? share;
+  final VoidCallback? openPlay;
   final bool limited;
 
   @override
   Widget build(BuildContext context) {
     final (label, color) = _statuses[item['status']] ?? ('Inconnue', amber);
+    final play = item['source'] == 'play';
+    final unidentified = play && item['packageName'] == '';
     final date = DateTime.fromMillisecondsSinceEpoch(item['createdAt'] as int);
     String two(int value) => value.toString().padLeft(2, '0');
     final time =
         '${two(date.day)}/${two(date.month)} à ${two(date.hour)} h ${two(date.minute)}';
-    final size = ((item['size'] as int) / (1024 * 1024))
+    final size = play ? '' : ((item['size'] as int) / (1024 * 1024))
         .toStringAsFixed(2)
         .replaceAll('.', ',');
     return Panel(
@@ -73,7 +77,7 @@ class AppRequest extends StatelessWidget {
                           fontSize: 17,
                         ),
                       ),
-                      Text(
+                      if (!unidentified) Text(
                         '${item['packageName']}',
                         style: const TextStyle(fontSize: 13),
                       ),
@@ -83,7 +87,24 @@ class AppRequest extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            Text('Version ${item['version']}  ·  $size Mio'),
+            if (unidentified)
+              Text(
+                item['status'] != 'pending'
+                    ? 'Tentative Google Play'
+                    : decide != null
+                    ? 'Clic sur « Installer » dans le Play Store. Pour autoriser l’application, demandez à l’enfant de partager sa fiche avec Familly MDM.'
+                    : 'Dans le Play Store, partage la fiche avec Familly MDM pour demander l’accord.',
+              )
+            else if (play) ...[
+              const Text('Installation à terminer avec un parent sur le téléphone de l’enfant.'),
+              if (openPlay != null)
+                TextButton.icon(
+                  onPressed: openPlay,
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('Voir la fiche Google Play'),
+                ),
+            ] else
+              Text('Version ${item['version']}  ·  $size Mio'),
             const SizedBox(height: 6),
             Wrap(
               spacing: 10,
@@ -101,7 +122,7 @@ class AppRequest extends StatelessWidget {
             if (item['sent'] == true)
               const Text('Réponse transmise au relais.'),
             if (decide != null) ...[
-              ExpansionTile(
+              if (!play) ExpansionTile(
                 title: const Text(
                   'Empreintes SHA-256',
                   style: TextStyle(fontSize: 14),
@@ -128,8 +149,8 @@ class AppRequest extends StatelessWidget {
                       child: const Text('Refuser'),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
+                  if (!unidentified) const SizedBox(width: 10),
+                  if (!unidentified) Expanded(
                     child: FilledButton(
                       onPressed: limited ? null : () => decide!(true),
                       child: const Text('Autoriser'),

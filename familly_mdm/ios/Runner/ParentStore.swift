@@ -10,6 +10,13 @@ struct ParentError: LocalizedError {
 struct ParentData: Codable {
   var inbox = ParentInbox()
   var relay: ParentRelay?
+  var push: PushPreference?
+}
+
+struct PushPreference: Codable {
+  var id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+  var enabled = true
+  var pendingRemoval = false
 }
 
 /// The password opens the encrypted account. No separate password verifier or plaintext

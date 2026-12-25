@@ -77,6 +77,7 @@ class ApkQueue(private val context: Context) {
         value.take(80).replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), "").trim()
 
     fun list(): List<Map<String, Any>> = store.list()
+    fun submitPlay(name: String) = store.submitPlay(name)
     fun verifiedFile(id: String): File = store.verifiedFile(id)
     fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
         store.transition(id, from, to, message)
@@ -89,7 +90,7 @@ private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 internal class ApkStore(private val directory: File) {
     private companion object {
         const val MIB = 1024L * 1024L
-        val terminal = setOf("denied", "failed", "installed")
+        val terminal = setOf("denied", "failed", "installed", "approved")
         val indexLock = Any()
         val importLock = Any()
     }
@@ -114,6 +115,26 @@ internal class ApkStore(private val directory: File) {
             it.fd.sync()
         }
         check(temp.renameTo(index)) { "Impossible d’enregistrer la demande." }
+    }
+
+    fun submitPlay(name: String) = synchronized(importLock) {
+        require(name.isEmpty() || PlayStore.validPackage(name)) { "Fiche Google Play invalide." }
+        check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
+        synchronized(indexLock) {
+            val rows = list()
+            val active = rows.filter { it["status"] !in terminal }
+            require(active.none { it["packageName"] == name }) {
+                "Une demande est déjà en cours pour cette application."
+            }
+            check(active.size < 8) { "Traitez les demandes en attente avant d’en ajouter d’autres." }
+            val request = mapOf(
+                "source" to "play", "id" to UUID.randomUUID().toString(),
+                "packageName" to name, "status" to "pending", "createdAt" to System.currentTimeMillis(),
+                "label" to if (name.isEmpty()) "Application non identifiée" else "Google Play",
+                "sha256" to PlayStore.digest(name), "size" to 0L, "version" to "", "signerSha256" to "",
+            )
+            save(listOf(request) + rows)
+        }
     }
 
     // Serialize imports separately. Slow document providers must not stall installer callbacks.
@@ -180,6 +201,7 @@ internal class ApkStore(private val directory: File) {
         val row = checkNotNull(list().find { it["id"] == id && it["status"] == "pending" }) {
             "Cette demande n’est plus en attente."
         }
+        check(row["source"] != "play") { "Cette demande ne contient aucun APK." }
         val file = File(directory, "$id.apk")
         val size = row["size"] as Long
         check(file.isFile && file.length() == size &&
@@ -190,15 +212,19 @@ internal class ApkStore(private val directory: File) {
 
     fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
         synchronized(indexLock) {
-            val valid = when (from) {
-                "pending" -> to == "installing" || to == "denied" || to == "failed"
-                "installing" -> to == "installed" || to == "failed"
-                else -> false
-            }
-            if (!valid) return false
             val rows = list().toMutableList()
             val position = rows.indexOfFirst { it["id"] == id && it["status"] == from }
             if (position == -1) return false
+            val row = rows[position]
+            val valid = when {
+                row["source"] == "play" -> from == "pending" && (to == "denied" ||
+                    to == "approved" && PlayStore.validPackage(row["packageName"] as String) &&
+                        row["sha256"] == PlayStore.digest(row["packageName"] as String))
+                from == "pending" -> to == "installing" || to == "denied" || to == "failed"
+                from == "installing" -> to == "installed" || to == "failed"
+                else -> false
+            }
+            if (!valid) return false
             rows[position] = rows[position] + mapOf("status" to to, "message" to message.take(240))
             var historyCount = 0
             save(rows.filter { it["status"] !in terminal || ++historyCount <= 50 })

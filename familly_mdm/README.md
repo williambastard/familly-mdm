@@ -20,7 +20,7 @@ Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provis
 ## Utiliser Familly Parent sur iPhone
 
 1. Si l’application est déjà installée, ouvrez **Familly Parent**. Sinon, sur un Mac avec Flutter et Xcode, lancez `flutter pub get` puis `open ios/Runner.xcworkspace`. Dans **Runner → Signing & Capabilities**, sélectionnez votre équipe Apple. Sélectionnez l’iPhone jumelé puis lancez `flutter run --release -d <identifiant>` avec son identifiant fourni par `flutter devices`. Suivez [le guide Flutter pour iOS](https://docs.flutter.dev/platform-integration/ios/setup) si l’iPhone demande une autorisation.
-2. Créez le mot de passe de l’iPhone. Sur l’Android de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur l’iPhone, touchez **Associer un téléphone**, donnez-lui un nom et saisissez le code en privé.
+2. Créez le mot de passe de l’iPhone. Sur l’Android de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur l’iPhone, touchez **Associer un téléphone**, donnez-lui un nom et choisissez **Scanner le QR code** ou saisissez le code. Touchez l’œil pour le vérifier, puis **Associer**.
 3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly Parent. L’application se verrouille en arrière-plan et après deux minutes.
 
 Les demandes, les associations et la configuration du relais sont chiffrées localement et exclues des sauvegardes de l’iPhone. Conservez votre mot de passe. L’APK, le temps d’écran, les exercices et les réglages des appels restent sur l’Android de l’enfant. L’iPhone ne demande aucun profil de gestion MDM.
@@ -30,13 +30,14 @@ Les demandes, les associations et la configuration du relais sont chiffrées loc
 1. **Vérifiez le nettoyage dans Espace parent → Applications.** Il s’exécute une seule fois à la création du compte sur un appareil déjà géré. Il épargne le Play Store, Familly MDM, la téléphonie, l’accueil, les claviers actifs et les services indispensables. Android protège certains paquets. Les applications préinstallées facultatives reconnues sont [masquées](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#setApplicationHidden(android.content.ComponentName,%20java.lang.String,%20boolean)). Les autres composants système restent en place. Les applications approuvées ensuite sont conservées. Aucun nettoyage n’est lancé par une mise à jour ou un redémarrage.
 2. **Ouvrez Espace parent → Réglages → Temps d’écran sur ce même téléphone.** La durée par défaut est de 30 minutes. Le compteur additionne les périodes d’utilisation de tout le téléphone, écran allumé et déverrouillé, hors session administrateur. Après une première utilisation à 9 h, la réserve se renouvelle à 9 h le lendemain, même si les 30 minutes ont été réparties sur plusieurs sessions. Si le téléphone reste en veille jusqu’à 11 h, le cycle suivant commence à 11 h. Le temps inutilisé et les bonus ne se cumulent pas d’une journée à l’autre. Changer la durée conserve le temps déjà consommé. Le suivi est indépendant du contrôle des installations. Le gestionnaire restreint les modifications manuelles de la date, de l’heure et du fuseau horaire.
 3. **Configurez les appels.** Entrez un numéro par ligne, puis choisissez **Activer les appels autorisés** dans les réglages et acceptez le rôle Android de redirection des appels. Cette opération ferme la session administrateur. Gardez le composeur Téléphone préinstallé par défaut. En l’absence du rôle ou si la liste est vide, seuls les appels d’urgence sont prévus pendant la pause. Pour modifier ce rôle lorsque le quota est épuisé, un parent doit d’abord augmenter la durée. L’app ne lance pas de composeur libre. Le [filtre Android](https://developer.android.com/reference/android/telecom/CallRedirectionService) concerne les nouveaux appels sortants classiques. Il ne couvre ni les appels entrants, ni ceux déjà en cours, ni les appels avec passerelle. Les urgences restent gérées par Android. Si le fabricant ne propose pas l’interface d’urgence depuis l’application, utilisez le bouton d’urgence sur l’écran de verrouillage Android.
-4. **Activez éventuellement Gagner du temps.** Choisissez le niveau du CE2 à la 4ᵉ et le nombre de minutes gagnées. À l’épuisement du quota, cinq bonnes réponses donnent un bonus. Une erreur change la question et conserve les réussites. Par défaut, le bonus est accordé une fois par cycle. **Répéter le bonus** permet de gagner de nouveau du temps après cinq autres réussites. Les exercices fonctionnent hors ligne. Les problèmes générés et les questions tirées d’une banque locale alternent entre mathématiques, géographie, SVT, sciences physiques, histoire et anglais. Changer de niveau ou désactiver les exercices remet à zéro la série en cours.
+4. **Activez éventuellement Gagner du temps.** Choisissez le niveau du CE2 à la 4ᵉ et le nombre de minutes gagnées. À l’épuisement du quota, cinq bonnes réponses donnent un bonus. Une erreur change la question et conserve les réussites. Par défaut, le bonus est accordé une fois par cycle. **Répéter le bonus** permet de gagner de nouveau du temps après cinq autres réussites. Changer de niveau ou désactiver les exercices remet à zéro la série en cours.
+5. **Consultez la base d’exercices dans Espace parent → Réglages.** Le téléphone récupère automatiquement sur le MDM les fiches et modèles de calcul pour les mathématiques, la géographie, les SVT, les sciences physiques, l’histoire et l’anglais. Vous pouvez vérifier la version et lancer une actualisation. La question affichée et les bonnes réponses déjà obtenues sont conservées. Sans connexion, le générateur utilise la dernière base valide ou celle fournie avec l’application.
 
 Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Les réglages de temps et d’appels se font localement. L’association à distance sert à valider les APK.
 
 ## Déployer avec Coolify
 
-Le [guide Coolify](docs/coolify.md) explique la publication de l’APK signé sur chaque push vers `main`, la génération du QR d’inscription et la mise à jour automatique du gestionnaire sur les appareils entièrement gérés. Le téléphone du parent reçoit les mises à jour par installation manuelle.
+Le [guide Coolify](docs/coolify.md) explique la publication de l’APK signé sur chaque push vers `main`, la génération du QR d’inscription et la mise à jour automatique du gestionnaire sur les appareils entièrement gérés. Le téléphone du parent reçoit les mises à jour par installation manuelle. Le [guide des exercices](docs/exercices.md) explique comment modifier une matière et diffuser le catalogue indépendamment de l’APK.
 
 ## Essayer le projet
 
@@ -59,7 +60,12 @@ La commande de compilation produit `build/app/outputs/flutter-apk/app-debug.apk`
 
 ## Donner son accord à distance
 
-Sur le téléphone de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur celui du parent, choisissez **Téléphones → Associer un téléphone**. Attribuez un nom à l’appareil et recopiez le code en privé. C’est une clé secrète qui permet de valider des applications. Ne la communiquez jamais à l’enfant. La révocation doit se faire dans les réglages du téléphone de l’enfant. Supprimer un téléphone dans l’application du parent efface seulement sa copie locale.
+Sur le téléphone de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur le téléphone du parent, iPhone ou Android, choisissez **Téléphones → Associer un téléphone** et attribuez un nom à l’appareil.
+
+- **Avec la caméra**, touchez **Scanner le QR code**, autorisez la caméra et cadrez le QR affiché sur l’Android de l’enfant. Utilisez le QR de l’espace parent. Le QR d’inscription disponible sur le site sert uniquement à configurer Android.
+- **Sans caméra**, saisissez le code affiché sous le QR, avec ou sans tirets. Cette méthode fonctionne aussi avec les anciennes versions qui affichent uniquement le code.
+
+Touchez l’œil pour afficher ou masquer le code saisi ou scanné, puis **Associer** pour confirmer. Le QR et le code contiennent la même clé secrète. Toute personne qui la connaît peut valider des applications. Gardez-la hors de portée de l’enfant. Pour la révoquer, ouvrez les réglages du téléphone de l’enfant. Supprimer un téléphone dans l’application du parent efface seulement sa copie locale.
 
 Deux moyens permettent ensuite de transférer les messages.
 
@@ -75,6 +81,18 @@ Le fichier APK reste sur le téléphone de l’enfant. Les métadonnées et déc
 - La restriction Android [DISALLOW_INSTALL_APPS](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS) s’applique au propriétaire lui-même. Après vérification du fichier approuvé, Familly MDM la lève uniquement le temps de [créer une session Android](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/PackageInstallerService.java), puis la rétablit dans un bloc `finally` avant la copie et la validation. Le blocage des sources inconnues reste actif. Cette opération n’est pas atomique. Une autre boutique privilégiée pourrait ouvrir une session simultanément. Un arrêt brutal dans cet intervalle peut laisser la restriction levée jusqu’à la prochaine restauration au lancement ou au redémarrage. Vérifiez l’état avant de rendre le téléphone. Les comportements des fabricants peuvent varier.
 - Le blocage global peut aussi empêcher les mises à jour des boutiques. Les versions publiées avec Coolify disposent d’un circuit dédié pour la mise à jour du gestionnaire. Pour une maintenance manuelle supervisée, désactivez temporairement **Contrôler les installations**, effectuez les mises à jour de confiance et réactivez-le. Le retrait du rôle de propriétaire peut nécessiter une réinitialisation.
 - La version de développement conserve le débogage ADB et utilise une clé de test. Testez la version de diffusion sur les appareils ciblés avant de l’utiliser en famille.
+
+## Version automatique
+
+Après chaque nouveau clonage, activez les hooks Git du projet avec Python 3 disponible. La commande s’exécute depuis la racine du dépôt ou depuis `familly_mdm/`.
+
+```sh
+git config --local core.hooksPath familly_mdm/.githooks
+```
+
+À chaque commit qui modifie le code, les ressources, les dépendances ou les scripts de publication, Git augmente une fois le correctif et le numéro de compilation dans [pubspec.yaml](pubspec.yaml). Par exemple, `0.1.1+2` devient `0.1.2+3`. Les changements limités à la documentation ou aux tests conservent la version. Une version supérieure déjà indexée est conservée. Les modifications non indexées restent hors du commit.
+
+Si deux branches ont la même version, le hook prépare la nouvelle version lors de la fusion et indique quand terminer avec `git merge --continue`. Les commits créés directement sur GitHub ou avec `--no-verify` ne passent pas par ces hooks.
 
 ## Construire et vérifier
 

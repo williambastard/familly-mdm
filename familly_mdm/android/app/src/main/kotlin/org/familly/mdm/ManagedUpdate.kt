@@ -9,21 +9,71 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import java.io.File
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Background worker for the device owner's own signed APK. The receiver gets the final result. */
+/** Both Android roles check the manifest. Only the protected device owner may install the APK. */
 internal class ManagedUpdate(private val context: Context) {
     private val policy = FamilyPolicy(context)
     private val pm = context.packageManager
     private val installer = pm.packageInstaller
+    private val feed = ManagedUpdateFeed(BuildConfig.UPDATE_ORIGIN)
+
+    companion object {
+        private val running = AtomicBoolean()
+        private val checkLock = Any()
+
+        fun available(policy: FamilyPolicy) =
+            BuildConfig.UPDATE_ORIGIN.isNotEmpty() && !BuildConfig.DEBUG && !policy.debug
+
+        private fun status(context: Context) =
+            context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
+
+        fun snapshot(context: Context): Map<String, Any> {
+            val prefs = status(context).all
+            // A result for the old APK is no longer meaningful after an installation.
+            if (prefs["installedCode"] != BuildConfig.VERSION_CODE) return emptyMap()
+            return mapOf(
+                "checkedAt" to (prefs["checkedAt"] ?: 0L),
+                "failed" to (prefs["failed"] == true),
+                "availableVersion" to (prefs["availableVersion"] ?: ""),
+            )
+        }
+    }
+
+    fun checkForUpdate() {
+        check(available(policy)) { "Vérification indisponible sur cette version." }
+        checkManifest(installed())
+    }
+
+    // Serialize only the manifest requests. A manual check never waits for an APK download.
+    private fun checkManifest(current: ManagedPackage): ManagedRelease? = synchronized(checkLock) {
+        val result = status(context).edit().putInt("installedCode", BuildConfig.VERSION_CODE)
+        try {
+            val release = feed.check(current)
+            val version = release?.target?.let { "${it.versionName} (${it.versionCode})" }
+            result.putBoolean("failed", false).putString("availableVersion", version)
+            release
+        } catch (e: Exception) {
+            Log.w("FamillyUpdate", "Vérification impossible (${e.javaClass.simpleName}).")
+            result.putBoolean("failed", true).remove("availableVersion")
+            null
+        } finally {
+            result.putLong("checkedAt", System.currentTimeMillis()).apply()
+        }
+    }
 
     @Suppress("DEPRECATION")
-    fun run(baseUrl: String) {
-        if (policy.debug || !policy.guarded || !running.compareAndSet(false, true)) return
+    fun run() {
+        if (!available(policy) || !running.compareAndSet(false, true)) return
         try {
+            val current = installed()
+            val release = checkManifest(current) ?: return
+            if (Thread.currentThread().isInterrupted || !policy.guarded) return
+
             // Only our own package can be the target of an update session. Leave approvals alone.
             for (info in installer.mySessions) {
                 if (info.appPackageName != context.packageName) continue
@@ -31,10 +81,9 @@ internal class ManagedUpdate(private val context: Context) {
                 installer.abandonSession(info.sessionId)
             }
 
-            val current = installed()
             val apk = File(context.cacheDir, "familly-mdm-update.apk")
             try {
-                val release = ManagedUpdateFeed(baseUrl).fetch(current, apk) ?: return
+                feed.download(release, apk)
                 val archive = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES))
                 require(archive.splitNames.isNullOrEmpty())
                 release.verifyArchive(archive.identity())
@@ -98,7 +147,4 @@ internal class ManagedUpdate(private val context: Context) {
         }
     }
 
-    private companion object {
-        val running = AtomicBoolean()
-    }
 }

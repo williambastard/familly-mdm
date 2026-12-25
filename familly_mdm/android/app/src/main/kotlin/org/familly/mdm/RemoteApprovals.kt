@@ -7,6 +7,7 @@ import org.json.JSONObject
 internal class RemoteApprovals(private val context: Context) {
     private val prefs = context.getSharedPreferences("family_links", Context.MODE_PRIVATE)
     val relay = FamilyRelay(context)
+    val push by lazy { ParentPush(context) }
     val linked get() = prefs.contains("local")
     private val queue = ApkQueue(context)
 
@@ -42,6 +43,7 @@ internal class RemoteApprovals(private val context: Context) {
                 .forEach { editor.remove(it) }
         }
         check(editor.commit())
+        if (channel != "local") push.remove(channel)
     }
 
     fun children() = channels().map { mapOf("channel" to it, "name" to name(it)) }
@@ -93,14 +95,15 @@ internal class RemoteApprovals(private val context: Context) {
         ApprovedInstaller(context).decide(id, approve)
     }
 
-    fun syncChild() {
+    fun syncChild(playOnly: Boolean = false) {
+        fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
         val link = local()
         for (answer in relay.get(link.channel, "answers")) {
             // Ignore old, forged and already-applied envelopes individually.
-            val decision = runCatching { link.readAnswer(answer, queue.list()) }.getOrNull() ?: continue
+            val decision = runCatching { link.readAnswer(answer, rows()) }.getOrNull() ?: continue
             ApprovedInstaller(context).decide(decision.first, decision.second)
         }
-        for (row in queue.list().filter { it["status"] == "pending" }) {
+        for (row in rows().filter { it["status"] == "pending" }) {
             val id = (row["id"] as String).replace("-", "")
             relay.put(link.channel, "requests", id, link.request(row))
         }
@@ -129,5 +132,6 @@ internal class RemoteApprovals(private val context: Context) {
                 prefs.edit().putString(key, item.put("sent", true).toString()).apply()
             }
         }
+        push.sync()
     }
 }

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
+import publish_exercises as exercises
 from publish_apk import CERTIFICATE, PACKAGE, verify_apk
 
 HOST = "mdm.corevault.fr"
@@ -33,6 +34,25 @@ def resource(folder: Optional[Path], filename: str):
             yield response
     finally:
         connection.close()
+
+
+def verify_exercises(folder: Optional[Path]) -> int:
+    with resource(folder, f"{exercises.ROUTE}/manifest.json") as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("Le manifeste des exercices dépasse 16 Kio.")
+    manifest = exercises.decode(raw)
+    if (manifest.keys() != {"schema", "version", "sizeBytes", "sha256"} or
+            any(type(manifest[key]) is not int for key in ("schema", "version", "sizeBytes")) or
+            manifest["schema"] != 1 or not 1 <= manifest["version"] < 2**63 or
+            not 0 < manifest["sizeBytes"] <= exercises.MAX_BYTES or
+            not isinstance(manifest["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", manifest["sha256"])):
+        raise ValueError("Manifeste des exercices invalide.")
+    with resource(folder, f"{exercises.ROUTE}/catalog.json") as stream:
+        catalog = stream.read(manifest["sizeBytes"] + 1)
+    if len(catalog) != manifest["sizeBytes"] or exercises.catalog_manifest(catalog) != manifest:
+        raise ValueError("Version, taille ou empreinte du catalogue d’exercices incorrecte.")
+    return manifest["version"]
 
 
 def verify(folder: Optional[Path]) -> None:
@@ -62,6 +82,7 @@ def verify(folder: Optional[Path]) -> None:
     with resource(folder, "provision.png") as stream:
         if stream.read(8) != b"\x89PNG\r\n\x1a\n":
             raise ValueError("Image PNG d’inscription absente ou invalide.")
+    catalog_version = verify_exercises(folder)
 
     with tempfile.TemporaryDirectory() as tmp:
         apk = Path(tmp) / filename
@@ -77,16 +98,20 @@ def verify(folder: Optional[Path]) -> None:
                 raise ValueError(f"Taille ou empreinte incorrecte pour {route}.")
         if verify_apk(apk, code, tools) != name:
             raise ValueError("Nom de version différent de celui de l’APK.")
-    print(f"Publication vérifiée — {PACKAGE} {name} ({code}) · SHA-256 {digest}")
+    print(f"Publication vérifiée — {PACKAGE} {name} ({code}) · SHA-256 {digest} · Exercices v{catalog_version}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dossier", type=Path, nargs="?", help=f"Sans dossier, contrôle https://{HOST}/")
+    parser.add_argument("--exercises-only", action="store_true", help="Contrôler uniquement les exercices, sans SDK")
     args = parser.parse_args()
-    if not os.environ.get("ANDROID_HOME"):
+    if not args.exercises_only and not os.environ.get("ANDROID_HOME"):
         parser.error("Définissez ANDROID_HOME pour accéder au SDK Android.")
     try:
-        verify(args.dossier)
-    except (ValueError, OSError, http.client.HTTPException, subprocess.CalledProcessError) as error:
+        if args.exercises_only:
+            print(f"Catalogue d’exercices vérifié · v{verify_exercises(args.dossier)}")
+        else:
+            verify(args.dossier)
+    except (ValueError, OSError, RecursionError, http.client.HTTPException, subprocess.CalledProcessError) as error:
         parser.error(str(error))

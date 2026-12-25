@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 const forest = Color(0xff143e37);
 const mint = Color(0xffc7f4ce);
@@ -402,32 +403,58 @@ Future<void> showCode(
   context: context,
   builder: (context) => AlertDialog(
     scrollable: true,
+    insetPadding: secret ? const EdgeInsets.all(16) : null,
     title: Text(secret ? 'Code d’association' : 'Message chiffré'),
     content: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          secret
-              ? 'Saisissez ce code sur votre téléphone de parent. Toute personne qui le connaît peut autoriser des installations. Conservez-le hors de portée de l’enfant.'
-              : 'Copiez ce message et transmettez-le à l’autre téléphone par votre messagerie habituelle.',
-        ),
-        space,
-        if (secret)
-          Text(
-            code,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 19,
-              color: forest,
+        if (secret) ...[
+          Center(
+            child: SizedBox.square(
+              dimension: (MediaQuery.sizeOf(context).width - 80)
+                  .clamp(0, 246)
+                  .toDouble(),
+              child: QrImageView(
+                data: code,
+                errorCorrectionLevel: QrErrorCorrectLevel.M,
+                backgroundColor: Colors.white,
+                padding: const EdgeInsets.all(24),
+                semanticsLabel: 'QR code d’association',
+              ),
             ),
-          )
-        else
+          ),
+          const Text(
+            'Sur le téléphone du parent, choisissez « Associer un téléphone ». Scannez le QR code ou saisissez le code ci-dessous.',
+          ),
+          space,
+          Center(
+            child: Text(
+              code,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 19,
+                color: forest,
+              ),
+            ),
+          ),
+          space,
+          const Text(
+            'Gardez ce code secret. Toute personne qui le connaît peut autoriser des installations.',
+            style: TextStyle(color: amber, fontWeight: FontWeight.w600),
+          ),
+        ] else ...[
+          const Text(
+            'Copiez ce message et transmettez-le à l’autre téléphone par votre messagerie habituelle.',
+          ),
+          space,
           Text(
             code,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontFamily: 'monospace'),
           ),
+        ],
       ],
     ),
     actions: [

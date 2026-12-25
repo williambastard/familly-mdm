@@ -29,7 +29,8 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(control.state()["admin"] as? Bool, false)
     XCTAssertEqual(control.state()["server"] as? String, "")
     XCTAssertEqual(control.state()["children"] as? [[String: String]], [])
-    for method in ["addChild", "import", "remove", "sync", "respond", "relay", "change", "create"] {
+    for method in ["addChild", "import", "remove", "sync", "respond", "relay", "change", "create",
+                   "enablePush", "disablePush", "openPlay"] {
       do {
         _ = try await control.handle(method, ["password": password])
         XCTFail("Unexpected access to \(method)")

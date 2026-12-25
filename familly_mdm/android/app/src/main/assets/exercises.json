@@ -1,0 +1,303 @@
+{
+  "schema": 1,
+  "version": 1,
+  "subjects": {
+    "maths": {
+      "CE2": {
+        "templates": [
+          {"type": "add", "a": [2, 9], "b": [11, 50]},
+          {"type": "subtract", "a": [2, 9], "b": [11, 50]}
+        ]
+      },
+      "CM1": {
+        "templates": [
+          {"type": "multiply", "a": [2, 9], "b": [11, 50]},
+          {"type": "divide", "a": [2, 9], "b": [11, 50]}
+        ]
+      },
+      "CM2": {
+        "templates": [
+          {"type": "fraction", "a": [2, 9], "b": [11, 50]}
+        ]
+      },
+      "6e": {
+        "templates": [
+          {"type": "percent", "a": [2, 15], "b": [11, 50]}
+        ]
+      },
+      "5e": {
+        "templates": [
+          {"type": "priority", "a": [2, 9], "b": [11, 50]}
+        ]
+      },
+      "4e": {
+        "templates": [
+          {"type": "equation", "a": [2, 9], "b": [11, 50]}
+        ]
+      }
+    },
+    "geography": {
+      "CE2": {
+        "cards": [
+          {"question": "Comment appelle-t-on une terre entièrement entourée d’eau ?", "answer": "Une île"},
+          {"question": "Comment appelle-t-on un cours d’eau qui se jette dans la mer ?", "answer": "Un fleuve"},
+          {"question": "Comment appelle-t-on une zone basse entre deux montagnes ?", "answer": "Une vallée"},
+          {"question": "Comment appelle-t-on une grande étendue d’eau entourée de terres ?", "answer": "Un lac"},
+          {"question": "Comment appelle-t-on la zone où la terre rencontre la mer ?", "answer": "Le littoral"}
+        ]
+      },
+      "CM1": {
+        "cards": [
+          {"question": "Quel fleuve traverse Paris ?", "answer": "La Seine"},
+          {"question": "Quel fleuve traverse Nantes ?", "answer": "La Loire"},
+          {"question": "Quel fleuve traverse Bordeaux ?", "answer": "La Garonne"},
+          {"question": "Quel fleuve se jette dans la Méditerranée en Camargue ?", "answer": "Le Rhône"},
+          {"question": "Quel fleuve marque une partie de la frontière entre la France et l’Allemagne ?", "answer": "Le Rhin"}
+        ]
+      },
+      "CM2": {
+        "cards": [
+          {"question": "Quelle est la capitale de l’Italie ?", "answer": "Rome"},
+          {"question": "Quelle est la capitale de l’Espagne ?", "answer": "Madrid"},
+          {"question": "Quelle est la capitale de l’Allemagne ?", "answer": "Berlin"},
+          {"question": "Quelle est la capitale du Portugal ?", "answer": "Lisbonne"},
+          {"question": "Quelle est la capitale de la Belgique ?", "answer": "Bruxelles"}
+        ]
+      },
+      "6e": {
+        "cards": [
+          {"question": "Quelle ligne imaginaire sépare les hémisphères Nord et Sud ?", "answer": "L’équateur"},
+          {"question": "Quel méridien sert de référence pour la longitude 0° ?", "answer": "Le méridien de Greenwich"},
+          {"question": "Quel tropique traverse le Sahara ?", "answer": "Le tropique du Cancer"},
+          {"question": "Quel tropique traverse l’Australie ?", "answer": "Le tropique du Capricorne"},
+          {"question": "Quel cercle polaire traverse la Norvège continentale ?", "answer": "Le cercle polaire arctique"}
+        ]
+      },
+      "5e": {
+        "cards": [
+          {"question": "Comment nomme-t-on le nombre moyen d’habitants par km² ?", "answer": "La densité de population"},
+          {"question": "Comment appelle-t-on le départ des campagnes vers les villes ?", "answer": "L’exode rural"},
+          {"question": "Quel terme désigne l’augmentation de la part de la population vivant en ville ?", "answer": "L’urbanisation"},
+          {"question": "Quelle différence obtient-on en retirant les décès des naissances ?", "answer": "Le solde naturel"},
+          {"question": "Quelle différence obtient-on en retirant les départs des arrivées sur un territoire ?", "answer": "Le solde migratoire"}
+        ]
+      },
+      "4e": {
+        "cards": [
+          {"question": "Quel canal relie l’océan Atlantique à l’océan Pacifique en Amérique centrale ?", "answer": "Le canal de Panama"},
+          {"question": "Quel canal relie la Méditerranée à la mer Rouge ?", "answer": "Le canal de Suez"},
+          {"question": "Quel détroit sépare l’Espagne du Maroc ?", "answer": "Le détroit de Gibraltar"},
+          {"question": "Quel détroit sépare la Russie de l’Alaska ?", "answer": "Le détroit de Béring"},
+          {"question": "Quel détroit sépare l’île de Sumatra de la péninsule Malaise ?", "answer": "Le détroit de Malacca"}
+        ]
+      }
+    },
+    "svt": {
+      "CE2": {
+        "cards": [
+          {"question": "Quelle partie de la plante absorbe l’eau du sol ?", "answer": "Les racines"},
+          {"question": "Quelle partie du pommier contient les pépins ?", "answer": "Le fruit"},
+          {"question": "Quelle partie colorée d’une fleur entoure souvent son cœur ?", "answer": "Les pétales"},
+          {"question": "Quelle partie de la plante porte les feuilles et les fleurs ?", "answer": "La tige"},
+          {"question": "Quelles parties plates et vertes du marronnier captent la lumière du soleil ?", "answer": "Les feuilles"}
+        ]
+      },
+      "CM1": {
+        "cards": [
+          {"question": "Quel organe propulse le sang dans le corps ?", "answer": "Le cœur"},
+          {"question": "Dans quels organes l’air apporte-t-il du dioxygène au sang ?", "answer": "Les poumons"},
+          {"question": "Quel organe commande nos mouvements volontaires ?", "answer": "Le cerveau"},
+          {"question": "Quels organes filtrent le sang pour produire l’urine ?", "answer": "Les reins"},
+          {"question": "Quel organe brasse les aliments après leur passage dans l’œsophage ?", "answer": "L’estomac"}
+        ]
+      },
+      "CM2": {
+        "cards": [
+          {"question": "Comment appelle-t-on le passage d’une graine à une jeune plante ?", "answer": "La germination"},
+          {"question": "Comment appelle-t-on le transport du pollen jusqu’au pistil ?", "answer": "La pollinisation"},
+          {"question": "Comment s’appelle la transformation d’une chenille en papillon ?", "answer": "La métamorphose"},
+          {"question": "Comment s’appelle la sortie du poussin de sa coquille ?", "answer": "L’éclosion"},
+          {"question": "Comment s’appelle le déplacement saisonnier des hirondelles ?", "answer": "La migration"}
+        ]
+      },
+      "6e": {
+        "cards": [
+          {"question": "Quel instrument permet de voir les cellules d’un oignon ?", "answer": "Le microscope"},
+          {"question": "Quelle est l’unité de base du vivant ?", "answer": "La cellule"},
+          {"question": "Quelle enveloppe entoure le cytoplasme d’une cellule animale ?", "answer": "La membrane plasmique"},
+          {"question": "Quelle partie de la cellule végétale contient la majorité de son ADN ?", "answer": "Le noyau"},
+          {"question": "Quel compartiment vert permet la photosynthèse dans une cellule de feuille ?", "answer": "Le chloroplaste"}
+        ]
+      },
+      "5e": {
+        "cards": [
+          {"question": "Quels vaisseaux conduisent le sang du cœur vers les organes ?", "answer": "Les artères"},
+          {"question": "Quels vaisseaux ramènent le sang des organes vers le cœur ?", "answer": "Les veines"},
+          {"question": "Dans quels minuscules vaisseaux se font les échanges avec les muscles ?", "answer": "Les capillaires"},
+          {"question": "Dans quels petits sacs des poumons ont lieu les échanges gazeux ?", "answer": "Les alvéoles"},
+          {"question": "Quelles cellules sanguines transportent l’essentiel du dioxygène ?", "answer": "Les globules rouges"}
+        ]
+      },
+      "4e": {
+        "cards": [
+          {"question": "Comment s’appelle le point en profondeur où commence la rupture lors d’un séisme ?", "answer": "Le foyer"},
+          {"question": "Quel point à la surface se situe à la verticale du foyer sismique ?", "answer": "L’épicentre"},
+          {"question": "Quelle fracture sépare deux blocs rocheux qui se sont déplacés l’un par rapport à l’autre ?", "answer": "Une faille"},
+          {"question": "Quel relief sous-marin marque une zone de création de lithosphère océanique ?", "answer": "Une dorsale"},
+          {"question": "Comment appelle-t-on la plongée d’une plaque sous une autre ?", "answer": "La subduction"}
+        ]
+      }
+    },
+    "physics": {
+      "CE2": {
+        "cards": [
+          {"question": "Quel instrument mesure la température de l’air ?", "answer": "Un thermomètre"},
+          {"question": "Quel instrument mesure la masse d’une pomme ?", "answer": "Une balance"},
+          {"question": "Quel instrument mesure la durée d’une course ?", "answer": "Un chronomètre"},
+          {"question": "Quel instrument mesure la longueur d’un crayon ?", "answer": "Une règle graduée"},
+          {"question": "Quel objet permet de mesurer le volume d’eau d’une recette ?", "answer": "Un verre doseur"}
+        ]
+      },
+      "CM1": {
+        "cards": [
+          {"question": "Un glaçon devient liquide. Quel est ce changement d’état ?", "answer": "La fusion"},
+          {"question": "L’eau liquide devient de la glace. Quel est ce changement d’état ?", "answer": "La solidification"},
+          {"question": "L’eau d’une flaque devient peu à peu de la vapeur. Que se passe-t-il ?", "answer": "L’évaporation"},
+          {"question": "La vapeur d’eau forme des gouttes sur une vitre froide. Que se passe-t-il ?", "answer": "La liquéfaction"}
+        ]
+      },
+      "CM2": {
+        "templates": [
+          {"type": "conversion", "a": [2, 9], "b": [12, 50]}
+        ]
+      },
+      "6e": {
+        "templates": [
+          {"type": "mass", "a": [2, 9], "b": [12, 50]}
+        ]
+      },
+      "5e": {
+        "templates": [
+          {"type": "speed", "a": [2, 9], "b": [12, 50]}
+        ]
+      },
+      "4e": {
+        "templates": [
+          {"type": "voltage", "a": [2, 9], "b": [12, 50]}
+        ]
+      }
+    },
+    "history": {
+      "CE2": {
+        "cards": [
+          {"question": "À quelle période les humains ont-ils peint la grotte de Lascaux ?", "answer": "La Préhistoire"},
+          {"question": "À quelle période les Romains ont-ils conquis la Gaule ?", "answer": "L’Antiquité"},
+          {"question": "À quelle période Charlemagne a-t-il été couronné empereur ?", "answer": "Le Moyen Âge"},
+          {"question": "À quelle période Louis XIV a-t-il régné ?", "answer": "Les Temps modernes"},
+          {"question": "À quelle période les premiers avions ont-ils volé ?", "answer": "L’époque contemporaine"}
+        ]
+      },
+      "CM1": {
+        "cards": [
+          {"question": "Quel roi des Francs a été baptisé à Reims par saint Remi ?", "answer": "Clovis"},
+          {"question": "Quel souverain a été couronné empereur en l’an 800 ?", "answer": "Charlemagne"},
+          {"question": "Quel roi a invité Léonard de Vinci à vivre en France ?", "answer": "François Ier"},
+          {"question": "Quel roi a signé l’édit de Nantes en 1598 ?", "answer": "Henri IV"},
+          {"question": "Quel roi surnommait-on le Roi-Soleil ?", "answer": "Louis XIV"}
+        ]
+      },
+      "CM2": {
+        "cards": [
+          {"question": "En quelle année a eu lieu la prise de la Bastille ?", "answer": "1789"},
+          {"question": "En quelle année a débuté la Première Guerre mondiale ?", "answer": "1914"},
+          {"question": "En quelle année a été signé l’armistice du 11 novembre ?", "answer": "1918"},
+          {"question": "En quelle année l’Allemagne nazie a-t-elle envahi la Pologne ?", "answer": "1939"},
+          {"question": "En quelle année la Seconde Guerre mondiale a-t-elle pris fin ?", "answer": "1945"}
+        ]
+      },
+      "6e": {
+        "cards": [
+          {"question": "Dans quelle cité grecque les citoyens votaient-ils sur la Pnyx ?", "answer": "Athènes"},
+          {"question": "Selon la légende, quelle ville Romulus a-t-il fondée ?", "answer": "Rome"},
+          {"question": "Quelle cité d’Afrique du Nord fut la rivale de Rome pendant les guerres puniques ?", "answer": "Carthage"},
+          {"question": "Dans quelle ville égyptienne se trouvait le célèbre phare de l’île de Pharos ?", "answer": "Alexandrie"},
+          {"question": "Dans quel sanctuaire grec se tenaient les Jeux olympiques antiques ?", "answer": "Olympie"}
+        ]
+      },
+      "5e": {
+        "cards": [
+          {"question": "En quelle année l’Hégire marque-t-elle le début du calendrier musulman ?", "answer": "622"},
+          {"question": "En quelle année le traité de Verdun a-t-il partagé l’Empire carolingien ?", "answer": "843"},
+          {"question": "En quelle année Guillaume le Conquérant a-t-il remporté la bataille d’Hastings ?", "answer": "1066"},
+          {"question": "En quelle année les Ottomans ont-ils pris Constantinople ?", "answer": "1453"},
+          {"question": "En quelle année Christophe Colomb a-t-il atteint les Antilles pour la première fois ?", "answer": "1492"}
+        ]
+      },
+      "4e": {
+        "cards": [
+          {"question": "En quelle année la Déclaration des droits de l’homme et du citoyen a-t-elle été adoptée ?", "answer": "1789"},
+          {"question": "En quelle année la Première République française a-t-elle été proclamée ?", "answer": "1792"},
+          {"question": "En quelle année Napoléon Ier a-t-il été sacré empereur ?", "answer": "1804"},
+          {"question": "En quelle année a eu lieu la bataille de Waterloo ?", "answer": "1815"},
+          {"question": "En quelle année l’esclavage a-t-il été définitivement aboli dans les colonies françaises ?", "answer": "1848"}
+        ]
+      }
+    },
+    "english": {
+      "CE2": {
+        "cards": [
+          {"question": "cat", "answer": "chat"},
+          {"question": "dog", "answer": "chien"},
+          {"question": "bird", "answer": "oiseau"},
+          {"question": "horse", "answer": "cheval"},
+          {"question": "fish", "answer": "poisson"}
+        ]
+      },
+      "CM1": {
+        "cards": [
+          {"question": "pencil", "answer": "crayon"},
+          {"question": "book", "answer": "livre"},
+          {"question": "school", "answer": "école"},
+          {"question": "ruler", "answer": "règle"},
+          {"question": "chair", "answer": "chaise"}
+        ]
+      },
+      "CM2": {
+        "cards": [
+          {"question": "It is raining", "answer": "Il pleut"},
+          {"question": "It is snowing", "answer": "Il neige"},
+          {"question": "It is windy", "answer": "Il y a du vent"},
+          {"question": "It is sunny", "answer": "Il y a du soleil"},
+          {"question": "It is cold", "answer": "Il fait froid"}
+        ]
+      },
+      "6e": {
+        "cards": [
+          {"question": "Where do you live?", "answer": "Où habites-tu ?"},
+          {"question": "How old are you?", "answer": "Quel âge as-tu ?"},
+          {"question": "What time is it?", "answer": "Quelle heure est-il ?"},
+          {"question": "What is your name?", "answer": "Comment t’appelles-tu ?"},
+          {"question": "When is your birthday?", "answer": "Quand est ton anniversaire ?"}
+        ]
+      },
+      "5e": {
+        "cards": [
+          {"question": "I went to school", "answer": "Je suis allé à l’école"},
+          {"question": "I saw a film", "answer": "J’ai vu un film"},
+          {"question": "I took the bus", "answer": "J’ai pris le bus"},
+          {"question": "I bought some bread", "answer": "J’ai acheté du pain"},
+          {"question": "I wrote a letter", "answer": "J’ai écrit une lettre"}
+        ]
+      },
+      "4e": {
+        "cards": [
+          {"question": "She has just left", "answer": "Elle vient de partir"},
+          {"question": "She used to leave early", "answer": "Elle partait tôt autrefois"},
+          {"question": "She is about to leave", "answer": "Elle est sur le point de partir"},
+          {"question": "She might leave", "answer": "Elle pourrait partir"},
+          {"question": "She has already left", "answer": "Elle est déjà partie"}
+        ]
+      }
+    }
+  }
+}

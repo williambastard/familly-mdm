@@ -1,18 +1,26 @@
 package org.familly.mdm
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private val worker = Executors.newSingleThreadExecutor()
+        internal val worker = Executors.newSingleThreadExecutor()
+        private val updateWorker = Executors.newSingleThreadExecutor()
         private const val PICK_APK = 51
+        private const val PARENT_PERMISSION = 52
         @Volatile internal var foreground: MainActivity? = null
             private set
     }
@@ -27,30 +35,74 @@ class MainActivity : FlutterActivity() {
     private val config by lazy { getSharedPreferences("device", MODE_PRIVATE) }
     private val parent get() = !policy.owner && config.getBoolean("parent", false)
     private var picker: MethodChannel.Result? = null
+    @Volatile private var sharedPackage = ""
+    private class ParentPermission(val permission: String, val result: MethodChannel.Result) {
+        var expectingPause = true
+        var granted: Boolean? = null
+    }
+    private var permissionRequest: ParentPermission? = null
     @Volatile private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) readShare(intent)
         worker.execute {
-            if (policy.owner) runCatching { policy.restore() }
+            runCatching { policy.restore() }
             runCatching { installer.recover() }
         }
+    }
+
+    private fun readShare(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        // Intents are untrusted. Only prefill a proposal, never send a request from an Intent.
+        sharedPackage = PlayStore.packageFromLink(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()).orEmpty()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        readShare(intent)
+        if (intent.action == Intent.ACTION_SEND) requestsChanged()
+        if (parent && intent.getStringExtra("kind") == "install_request" && ::control.isInitialized) {
+            control.invokeMethod("openRequests", null)
+        }
+    }
+
+    internal fun requestsChanged() {
+        if (::control.isInitialized) control.invokeMethod("requestsChanged", null)
     }
 
     override fun onResume() {
         super.onResume()
         foreground = this
+        permissionRequest?.granted?.let { finishPermission(it) }
         ScreenTimeService.refresh(this)
+        ExerciseUpdates.refreshIfDue(this)
     }
 
     override fun onPause() {
         if (foreground === this) foreground = null
         val resumeMeter = auth.unlocked
-        generation++
-        auth.lock()
+        val request = permissionRequest
+        // Only the first pause for our own permission dialog may keep the parent session.
+        if (request != null && request.expectingPause && resumeMeter && parent) {
+            request.expectingPause = false
+        } else {
+            lockSession()
+        }
         super.onPause()
         if (resumeMeter) ScreenTimeService.refresh(this)
+    }
+
+    override fun onStop() {
+        if (permissionRequest != null) lockSession()
+        super.onStop()
+    }
+
+    private fun lockSession() {
+        generation++
+        auth.lock()
+        finishPermission(false)
     }
 
     internal fun timeChanged() {
@@ -65,10 +117,58 @@ class MainActivity : FlutterActivity() {
         control.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pick" -> pick(result)
+                "requestPairCamera" -> requestParentPermission(Manifest.permission.CAMERA, result)
+                "requestPushPermission" -> requestParentPermission(Manifest.permission.POST_NOTIFICATIONS, result)
+                "openPlay" -> {
+                    val name = call.argument<String>("packageName").orEmpty()
+                    if (foreground !== this || !auth.unlocked || !PlayStore.validPackage(name)) {
+                        result.error("mdm", "Fiche indisponible.", null)
+                    } else {
+                        val view = Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://play.google.com/store/apps/details?id=$name"))
+                        try {
+                            if (view.setPackage(PlayStore.STORE).resolveActivity(packageManager) == null) {
+                                view.setPackage(null)
+                            }
+                            startActivity(view)
+                            result.success(null)
+                        } catch (_: RuntimeException) {
+                            result.error("mdm", "Impossible d’ouvrir Google Play.", null)
+                        }
+                    }
+                }
+                "playClicks" -> {
+                    if (foreground !== this || !auth.unlocked || !policy.owner) {
+                        result.error("mdm", "Session indisponible.", null)
+                    } else {
+                        val active = call.argument<Boolean>("active") == true
+                        try {
+                            PlayAttemptService.consent(this, active)
+                            if (active) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            result.success(null)
+                        } catch (_: RuntimeException) {
+                            result.error("mdm", "Vérifiez les réglages d’accessibilité Android.", null)
+                        }
+                    }
+                }
                 "emergency", "callFilter" -> phoneAction(call, result)
+                "refreshCatalog", "checkAppUpdate" -> {
+                    // A slow connection must not block calls or answers after leaving settings.
+                    val started = generation
+                    val catalog = call.method == "refreshCatalog"
+                    run(result, if (catalog) ExerciseUpdates.worker else updateWorker) {
+                        check(started == generation) { "Session indisponible." }
+                        auth.requireUnlocked()
+                        if (catalog) {
+                            check(policy.owner) { "Téléphone non géré." }
+                            ExerciseUpdates.checkForUpdates(applicationContext, manual = true)
+                        } else {
+                            ManagedUpdate(applicationContext).checkForUpdate()
+                        }
+                    }
+                }
                 "lock" -> {
-                    generation++
-                    auth.lock()
+                    lockSession()
                     ScreenTimeService.refresh(this)
                     result.success(null)
                 }
@@ -86,6 +186,43 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun requestParentPermission(permission: String, result: MethodChannel.Result) {
+        if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null) {
+            result.success(false)
+            return
+        }
+        if ((permission == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < 33) ||
+            checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            result.success(true)
+            return
+        }
+        permissionRequest = ParentPermission(permission, result)
+        try {
+            requestPermissions(arrayOf(permission), PARENT_PERMISSION)
+        } catch (_: RuntimeException) {
+            finishPermission(false)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PARENT_PERMISSION) return
+        val request = permissionRequest ?: return
+        val granted = permissions.singleOrNull() == request.permission &&
+            grantResults.singleOrNull() == PackageManager.PERMISSION_GRANTED
+        // Android may deliver the result before onResume. Wait until the activity is active.
+        if (foreground === this) finishPermission(granted) else request.granted = granted
+    }
+
+    private fun finishPermission(granted: Boolean) {
+        val request = permissionRequest ?: return
+        permissionRequest = null
+        request.result.success(granted && foreground === this && parent && auth.unlocked &&
+            checkSelfPermission(request.permission) == PackageManager.PERMISSION_GRANTED)
     }
 
     // Keep emergency access independent from the APK and relay worker.
@@ -108,8 +245,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun run(result: MethodChannel.Result, block: () -> Any?) {
-        worker.execute {
+    private fun run(result: MethodChannel.Result, executor: Executor = worker, block: () -> Any?) {
+        executor.execute {
             try {
                 val value = block()
                 runOnUiThread { result.success(if (value is Unit) null else value) }
@@ -157,14 +294,22 @@ class MainActivity : FlutterActivity() {
 
     private fun snapshot(): Map<String, Any> {
         val admin = auth.unlocked
+        val updates = admin && ManagedUpdate.available(policy)
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
-            "managedUpdates" to (policy.owner && !policy.debug && BuildConfig.UPDATE_ORIGIN.isNotEmpty()),
+            "managedUpdates" to updates,
+            "appUpdate" to if (updates) ManagedUpdate.snapshot(this) else emptyMap<String, Any>(),
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
             "server" to if (admin) remote.relay.server else "",
+            "pushEnabled" to (admin && parent && remote.push.enabled),
+            "pushStatus" to if (admin && parent) remote.push.status else "",
+            "playClicks" to (admin && policy.owner && PlayAttemptService.enabled(this)),
+            "playConsent" to (admin && policy.owner && PlayAttemptService.consented(this)),
+            "playShare" to if (!admin && policy.guarded) sharedPackage else "",
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
+            "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
             "cleanup" to if (admin && policy.owner) InitialCleanup(applicationContext).summary() else "",
             "children" to if (admin && parent) remote.children() else emptyList<Any>(),
             "requests" to when {
@@ -185,6 +330,7 @@ class MainActivity : FlutterActivity() {
                 auth.create(string("password"))
                 check(config.edit().putBoolean("parent", !policy.owner && bool("parent")).commit())
                 ScreenTimeService.refresh(this)
+                ExerciseUpdates.refreshIfDue(this)
                 if (policy.owner && call.argument<Boolean>("cleanup") != false) {
                     InitialCleanup(applicationContext).run()
                 }
@@ -215,6 +361,22 @@ class MainActivity : FlutterActivity() {
                 error("Le temps d’écran est épuisé.")
             }
             when (call.method) {
+                "dismissPlay" -> {
+                    sharedPackage = ""
+                    return Unit
+                }
+                "requestPlay" -> {
+                    check(policy.guarded && !auth.unlocked && foreground === this) {
+                        "Demande indisponible. Vérifiez le contrôle des installations."
+                    }
+                    val name = requireNotNull(PlayStore.packageFromLink(string("link"))) {
+                        "Utilise le lien d’une fiche Google Play."
+                    }
+                    queue.submitPlay(name)
+                    sharedPackage = ""
+                    PlaySyncJob.refresh(applicationContext)
+                    return Unit
+                }
                 "request" -> return remote.request(string("id"))
                 "applyAnswer" -> return remote.receiveAnswer(string("token").trim())
                 "sync" -> return remote.syncChild()
@@ -224,11 +386,19 @@ class MainActivity : FlutterActivity() {
         auth.requireUnlocked()
         when (call.method) {
             "change" -> return auth.changePassword(string("current"), string("password"))
-            "relay" -> return remote.relay.configure(string("server"), string("token"))
+            "relay" -> {
+                val server = string("server")
+                if (parent && server.trim().trimEnd('/') != remote.relay.server) remote.push.disconnect()
+                remote.relay.configure(server, string("token"))
+                if (!parent) PlaySyncJob.refresh(applicationContext)
+                return Unit
+            }
             "remove" -> return remote.remove(string("channel"))
         }
         if (parent) {
             return when (call.method) {
+                "enablePush" -> remote.push.enable()
+                "disablePush" -> remote.push.disable()
                 "sync" -> remote.syncParent()
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())

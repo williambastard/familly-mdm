@@ -4,8 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'pairing.dart';
 import 'requests.dart';
 import 'screen_time.dart';
+import 'updates.dart';
 
 void main() => runApp(const FamilyApp());
 
@@ -33,6 +35,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   String? failure;
   bool unlocking = false;
   bool busy = false;
+  final pendingChecks = <String>{};
   int tab = 0;
   int epoch = 0;
   Timer? refresh;
@@ -45,6 +48,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool get guarded => state?['guarded'] == true;
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
+  bool get canCheckUpdates =>
+      admin && !parentOnly && state?['managedUpdates'] == true;
   RowData? get time {
     final value = state?['time'] as RowData?;
     return owner && configured && value?.isNotEmpty == true ? value : null;
@@ -64,6 +69,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     channel.setMethodCallHandler((call) async {
+      if (!mounted) return;
+      if (call.method == 'requestsChanged') {
+        await load();
+        return;
+      }
+      if (call.method == 'openRequests') {
+        if (parent && admin) {
+          setState(() => tab = 0);
+          if (online) await execute('sync');
+        }
+        return;
+      }
       if (call.method != 'timeChanged' || !mounted || state == null) return;
       final before = timedOut;
       setState(() {
@@ -78,6 +95,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     sync = Timer.periodic(const Duration(minutes: 1), (_) {
       if (online &&
           !busy &&
+          ModalRoute.isCurrentOf(context) == true &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         execute('sync');
       }
@@ -110,13 +128,23 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     session?.cancel();
     refresh?.cancel();
     Navigator.of(context).popUntil((route) => route.isFirst);
+    if (admin) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..removeCurrentSnackBar();
+    }
     setState(() {
+      if (admin) failure = null;
       if (state != null) {
         state = {
           ...state!,
           'admin': false,
           'server': '',
+          'pushEnabled': false,
+          'pushStatus': '',
           'cleanup': '',
+          'catalog': const {},
+          'appUpdate': const {},
           'children': [],
           if (parent) 'requests': [],
         };
@@ -197,10 +225,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'change') notify('Mot de passe modifié.');
       if (method == 'setTime') notify('Temps d’écran enregistré.');
       if (method == 'answerExercise') notify(result as String);
-      if (method == 'pick' && result == true) {
+      if (method == 'requestPlay' || method == 'pick' && result == true) {
         notify('Demande enregistrée sur ce téléphone.');
       }
-      if (['unlock', 'respond', 'relay', 'addChild'].contains(method) ||
+      if (['unlock', 'respond', 'relay', 'addChild', 'requestPlay'].contains(method) ||
           method == 'pick' && result == true) {
         await load();
         if (current() && online) await channel.invokeMethod<void>('sync');
@@ -211,13 +239,31 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (current()) await load();
       if (mounted) setState(() => busy = false);
     }
-    if (!mounted) return;
+    if (!mounted || !current()) return;
     if (error != null) notify(error);
     if (code != null &&
         !timedOut &&
         started == epoch &&
         (method == 'request' || admin)) {
       await showCode(context, code, secret: method == 'pairCode');
+    }
+  }
+
+  Future<void> checkUpdates(String method) async {
+    if (!admin || busy || pendingChecks.contains(method)) return;
+    final started = epoch;
+    setState(() => pendingChecks.add(method));
+    try {
+      final message = await channel.invokeMethod<String>(method);
+      if (!mounted || epoch != started || !admin) return;
+      if (message != null) notify(message);
+      await load();
+    } on PlatformException catch (e) {
+      if (mounted && epoch == started && admin) {
+        notify(e.message ?? 'Vérification impossible.');
+      }
+    } finally {
+      if (mounted) setState(() => pendingChecks.remove(method));
     }
   }
 
@@ -244,10 +290,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       showDialog<List<String>>(context: context, builder: (context) => content);
 
   Future<void> decide(RowData item, bool approve) async {
+    final play = item['source'] == 'play';
     final choice = await prompt(
       Prompt(
-        approve ? 'Autoriser cette version ?' : 'Refuser la demande ?',
-        '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
+        !approve ? 'Refuser la demande ?' : play ? 'Autoriser cette application ?' : 'Autoriser cette version ?',
+        play
+        ? "${item['label']}\n${item['packageName']}\n\n"
+            "${approve ? 'Un parent devra terminer l’installation sur le téléphone de l’enfant. Les autres installations restent bloquées.' : 'La demande sera clôturée sans installation.'}"
+        : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
         '${approve ? 'Vérifiez la source de l’APK avant de donner votre accord. Le nom seul ne garantit pas son origine.' : 'Cette demande sera clôturée sans installation.'}',
         const [],
         action: approve ? 'Autoriser' : 'Refuser',
@@ -266,7 +316,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await prompt(
       Prompt(
         parent ? 'Recevoir une demande' : 'Recevoir une réponse',
-        parent ? 'Collez le message chiffré envoyé par l’enfant.' : 'Collez la réponse du parent. En cas d’accord, l’installation démarrera sur ce téléphone.',
+        parent ? 'Collez le message chiffré envoyé par l’enfant.' : 'Collez la réponse du parent. Seul un APK approuvé s’installe automatiquement.',
         const ['Message chiffré'],
         allowPaste: true,
         action: 'Importer',
@@ -292,17 +342,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   Future<void> addChild() async {
-    final values = await prompt(
-      const Prompt(
-        'Associer un téléphone',
-        'Sur le téléphone Android de l’enfant, ouvrez Espace parent → Réglages → Code d’association. Recopiez le code ici, avec ou sans tirets.',
-        ['Nom du téléphone', 'Code d’association'],
-        action: 'Associer',
-        hidden: {1},
+    final started = epoch;
+    final values = await showDialog<({String name, String code})>(
+      context: context,
+      builder: (_) => PairChildDialog(
+        requestCamera: parentOnly
+            ? null
+            : () async =>
+                await channel.invokeMethod<bool>('requestPairCamera') == true,
       ),
     );
-    if (values != null) {
-      await execute('addChild', {'name': values[0], 'code': values[1]});
+    if (values != null && mounted && admin && started == epoch) {
+      await execute('addChild', {'name': values.name, 'code': values.code});
     }
   }
 
@@ -313,12 +364,55 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'Utilisez le même serveur privé et le même jeton sur les deux appareils. Effacez l’adresse pour désactiver le relais.',
         const ['Adresse HTTPS', 'Jeton du relais'],
         hidden: const {1},
-        initial: state?['server'] as String?,
+        initial: state?['relay'] == true ? state?['server'] as String? : 'https://mdm.corevault.fr',
       ),
     );
     if (values != null) {
       await execute('relay', {'server': values[0], 'token': values[1]});
     }
+  }
+
+  Future<void> requestPlay() async {
+    final values = await prompt(
+      const Prompt(
+        'Demander sur Google Play',
+        'Dans le Play Store, ouvre la fiche de l’application, puis choisis Partager et copie le lien.',
+        ['Lien de la fiche Google Play'],
+        allowPaste: true,
+        action: 'Demander',
+      ),
+    );
+    if (values != null && mounted && !admin && !timedOut) {
+      await execute('requestPlay', {'link': values.first});
+    }
+  }
+
+  Future<void> push(bool active) async {
+    final started = epoch;
+    if (active && !parentOnly) {
+      await channel.invokeMethod<bool>('requestPushPermission');
+    }
+    if (mounted && admin && started == epoch) {
+      await execute(active ? 'enablePush' : 'disablePush');
+    }
+  }
+
+  Future<void> configurePlayClicks(bool active) async {
+    if (active && await prompt(
+      const Prompt(
+        'Signaler les tentatives Google Play',
+        'Le service d’accessibilité de Familly MDM lit les libellés des clics du Play Store pour repérer « Installer ». Il enregistre la tentative et, si disponible, l’identifiant de l’application. Le relais transmet la demande chiffrée au parent associé. Le service ne lit pas les fenêtres et ne clique pas à votre place.\n\n'
+        'Pour accepter, activez « Familly MDM · Demandes Play Store » dans les réglages Android. Vous pourrez désactiver le service au même endroit.',
+        [],
+        action: 'Accepter et continuer',
+      ),
+    ) == null) return;
+    if (mounted && admin) await execute('playClicks', {'active': active});
+  }
+
+  VoidCallback? playListing(RowData item) {
+    if (!admin || item['source'] != 'play' || item['packageName'] == '') return null;
+    return () => execute('openPlay', {'packageName': item['packageName']});
   }
 
   Future<void> changePassword() async {
@@ -384,7 +478,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           children.isEmpty
               ? 'Associez le téléphone de votre enfant pour recevoir ses demandes.'
               : online
-              ? 'Le relais synchronise les demandes chaque minute quand cette application est ouverte.'
+              ? state?['pushEnabled'] == true
+                  ? state!['pushStatus'] as String
+                  : 'Activez les notifications dans Réglages pour recevoir les demandes en arrière-plan.'
               : 'Importez une demande reçue par message pour y répondre.',
           icon: Icons.family_restroom_rounded,
         )
@@ -401,6 +497,38 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           label: const Text('Associer un téléphone'),
         ),
       if (!parent && !admin) ...[
+        if (guarded) ...[
+          if (state?['playShare'] case final String name when name.isNotEmpty)
+            Panel(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('Fiche Google Play partagée', style: TextStyle(fontWeight: FontWeight.bold)),
+                    Text(name),
+                    space,
+                    FilledButton(
+                      onPressed: () => execute('requestPlay', {
+                        'link': 'https://play.google.com/store/apps/details?id=$name',
+                      }),
+                      child: const Text('Demander cette application'),
+                    ),
+                    TextButton(onPressed: () => execute('dismissPlay'), child: const Text('Annuler')),
+                  ],
+                ),
+              ),
+            )
+          else
+            OutlinedButton.icon(
+              onPressed: requestPlay,
+              icon: const Icon(Icons.shop_outlined),
+              label: const Text('Demander sur Google Play'),
+            ),
+          const SizedBox(height: 8),
+          const Text('Tu peux aussi partager la fiche du Play Store avec Familly MDM.', textAlign: TextAlign.center),
+          space,
+        ],
         FilledButton.icon(
           onPressed: () => execute('pick'),
           icon: const Icon(Icons.add_rounded),
@@ -444,6 +572,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           item,
           key: ValueKey(item['id']),
           limited: !parent && !guarded,
+          openPlay: playListing(item),
           decide: admin ? (approve) => decide(item, approve) : null,
           share: !parent && linked
               ? () => execute('request', {'id': item['id']})
@@ -454,6 +583,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         AppRequest(
           item,
           key: ValueKey(item['id']),
+          openPlay: playListing(item),
           share: parent && item['answer'] != null
               ? () => showCode(context, item['answer'] as String)
               : null,
@@ -540,8 +670,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   );
 
   List<Widget> get settings => [
-    if (!parent) ...[
+    if (!parent || canCheckUpdates)
       const SectionTitle('Ce téléphone'),
+    if (!parent) ...[
       if (time != null) ...[
         option(
           'Temps d’écran',
@@ -549,6 +680,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           configureTime,
           '${time!['minutes']} min par jour · Appels et exercices',
         ),
+        if (state?['catalog'] case final RowData catalog
+            when admin && catalog.isNotEmpty)
+          ExerciseCatalog(
+            catalog,
+            onRefresh: busy || pendingChecks.contains('refreshCatalog')
+                ? null
+                : () => checkUpdates('refreshCatalog'),
+          ),
         if (time!['filter'] != true)
           option(
             'Activer les appels autorisés',
@@ -582,29 +721,42 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         )
       else
         status,
-      if (state?['managedUpdates'] == true)
+      if (owner && (guarded || state?['playConsent'] == true))
         Panel(
-          child: ListTile(
-            leading: const Icon(Icons.system_update),
-            title: Text('Familly MDM ${state?['appVersion']}'),
+          child: SwitchListTile(
+            title: const Text('Tentatives Google Play'),
             subtitle: Text(
-              guarded
-                  ? 'Les mises à jour signées de Familly MDM s’installent automatiquement avec une connexion Internet.'
-                  : 'Mises à jour en pause tant que le contrôle des installations est désactivé.',
+              state?['playClicks'] == true
+                  ? 'Les clics « Installer » reconnus sont signalés au parent quand le contrôle est actif.'
+                  : state?['playConsent'] == true
+                  ? 'Service Android inactif. Désactivez puis réactivez ce réglage pour ouvrir Accessibilité.'
+                  : 'Signaler les clics « Installer » reconnus dans le Play Store via l’accessibilité Android.',
             ),
+            value: state?['playConsent'] == true,
+            onChanged: configurePlayClicks,
           ),
         ),
-      const SectionTitle('Validation à distance'),
+    ],
+    if (canCheckUpdates)
+      AppUpdatePanel(
+        version: state!['appVersion'] as String,
+        status: state?['appUpdate'] as RowData? ?? const {},
+        owner: owner,
+        guarded: guarded,
+        checking: pendingChecks.contains('checkAppUpdate'),
+        onCheck: () => checkUpdates('checkAppUpdate'),
+      ),
+    const SectionTitle('Validation à distance'),
+    if (!parent) ...[
       option(
         'Code d’association',
         Icons.phonelink_lock,
         () => execute('pairCode'),
-        'À saisir sur le téléphone du parent.',
+        'QR code à scanner ou code à saisir sur le téléphone du parent.',
       ),
       if (linked)
         option('Révoquer le code', Icons.link_off, () => remove('local')),
     ],
-    if (parent) const SectionTitle('Validation à distance'),
     option(
       'Relais familial',
       Icons.cloud_outlined,
@@ -613,6 +765,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ? state!['server'] as String
           : 'Facultatif · échange manuel par défaut',
     ),
+    if (parent)
+      Panel(
+        child: SwitchListTile(
+          title: const Text('Notifications des demandes'),
+          subtitle: Text(
+            !online
+                ? 'Associez un téléphone et configurez le relais familial.'
+                : state?['pushStatus'] as String? ?? 'Une alerte signale chaque nouvelle demande.',
+          ),
+          value: state?['pushEnabled'] == true,
+          onChanged: online || state?['pushEnabled'] == true ? push : null,
+        ),
+      ),
     const SectionTitle('Administration'),
     option('Changer le mot de passe', Icons.password_rounded, changePassword),
     if (!parent)
@@ -767,6 +932,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   if (busy) return;
                   setState(() => tab = i);
                   if (i == 1 && !parent && owner) execute('apps');
+                  if (i == 2 && (owner || canCheckUpdates)) load();
                 },
                 destinations: [
                   const NavigationDestination(

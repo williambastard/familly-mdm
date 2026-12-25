@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
 import 'requests.dart';
+import 'updates.dart';
 
 const _grades = ['CE2', 'CM1', 'CM2', '6ᵉ', '5ᵉ', '4ᵉ'];
 
@@ -186,6 +187,46 @@ class TimeOut extends StatelessWidget {
           const Text('Tu as déjà utilisé ton bonus pour cette journée.'),
         ],
       ],
+    );
+  }
+}
+
+class ExerciseCatalog extends StatelessWidget {
+  const ExerciseCatalog(this.catalog, {super.key, required this.onRefresh});
+  final RowData catalog;
+  final VoidCallback? onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final available = catalog['available'] == true;
+    final source = catalog['downloaded'] == true
+        ? 'Serveur MDM'
+        : 'Intégrée à l’application';
+    return Panel(
+      child: ListTile(
+        leading: const Icon(Icons.menu_book_outlined, color: forest),
+        title: const Text('Base d’exercices'),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('$source · version ${catalog['version']}'),
+            LastCheck(catalog),
+            Text(
+              available
+                  ? 'Mise à jour automatique avec Internet.'
+                  : 'Aucun serveur MDM configuré.',
+            ),
+          ],
+        ),
+        trailing: available
+            ? IconButton(
+                tooltip: 'Actualiser la base d’exercices',
+                onPressed: onRefresh,
+                icon: const Icon(Icons.refresh_rounded, color: forest),
+              )
+            : null,
+      ),
     );
   }
 }

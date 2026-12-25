@@ -1,12 +1,12 @@
-# Relais familial facultatif
+# Relais familial et notifications push
 
-Ce petit service relaie les demandes et les décisions chiffrées par les téléphones. Le fichier APK reste sur le téléphone de l’enfant. Les deux téléphones doivent pouvoir joindre le même relais HTTPS. Une décision locale reste possible sans relais.
+Le relais transmet les demandes d’installation et les réponses chiffrées. À la première écriture d’une demande, il envoie une alerte générique aux parents inscrits sur ce canal. Le parent ouvre l’application, la déverrouille et consulte la demande pour accepter ou refuser. Les notifications ne contiennent ni le nom de l’enfant, ni le nom de l’application demandée, ni un lien de validation.
 
-Le service conserve les messages en mémoire. Un redémarrage les efface. Chaque téléphone doit garder sa propre file et renvoyer les messages utiles en cas de perte. Le relais ne vérifie ni le contenu ni l’identité du parent. L’application doit authentifier chaque décision et la rattacher à la demande avant toute installation.
+Les deux téléphones doivent utiliser la même adresse HTTPS et le même jeton de relais, puis être associés par leur code familial. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications. Le fichier APK reste sur le téléphone de l’enfant.
 
 ## Essai local
 
-Depuis le dossier `relay/`, avec Python 3 et sa bibliothèque standard, exécutez les tests puis démarrez le serveur.
+Depuis le dossier `relay/`, avec Python 3.13, lancez les tests puis démarrez le serveur. Les tests simulent les appels aux services de notification.
 
 ```sh
 python3 -B -m unittest discover -v
@@ -14,34 +14,60 @@ export FAMILLY_RELAY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_he
 python3 -B server.py
 ```
 
-Le serveur écoute sur `127.0.0.1:8080`. La variable `FAMILLY_RELAY_TOKEN` doit contenir au moins 32 caractères ASCII visibles sans espace. Pour conserver le même jeton entre plusieurs démarrages, enregistrez-le dans un gestionnaire de secrets et injectez-le au lancement. Utilisez un secret aléatoire distinct du mot de passe administrateur.
+Le serveur écoute sur `127.0.0.1:8080`. La variable `FAMILLY_RELAY_TOKEN` doit contenir au moins 32 caractères ASCII visibles sans espace. Utilisez un secret aléatoire distinct du mot de passe administrateur. Conservez-le dans un gestionnaire de secrets pour le réutiliser lors des prochains démarrages.
 
-## Hébergement privé avec Docker
+Sans `FAMILLY_RELAY_DB`, les messages, les inscriptions et la file de notifications restent en mémoire. Un redémarrage les efface. Les deux téléphones doivent alors se synchroniser de nouveau, en commençant par le parent. Pour conserver les données, indiquez le chemin d’un fichier SQLite dans un répertoire privé accessible en écriture. Utilisez une seule instance du relais.
 
-Placez un proxy inverse HTTPS sur le même hôte. Définissez `FAMILLY_RELAY_TOKEN` dans le terminal qui lance Docker. Le jeton ne doit apparaître ni dans le dépôt, ni dans l’image, ni dans une URL.
+## Activer les notifications
+
+L’image Docker inclut les bibliothèques nécessaires. Hors Docker, installez-les avec `python3 -m pip install -r requirements.txt` dans un environnement virtuel. Configurez les variables utiles au lancement du relais. Montez les fichiers de clés en lecture seule. Gardez-les hors du dépôt, de l’image, du serveur de fichiers et des applications mobiles.
+
+| Variable du relais | Utilisation |
+| --- | --- |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Chemin du JSON du compte de service du projet Firebase de l’APK parent. Active [Firebase Cloud Messaging HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api). |
+| `FAMILLY_APNS_TEAM_ID` | Identifiant de l’équipe Apple qui signe Familly Parent. |
+| `FAMILLY_APNS_SANDBOX_KEY_FILE` et `FAMILLY_APNS_SANDBOX_KEY_ID` | Chemin du fichier `.p8` et identifiant de la clé APNs de développement, pour un profil Apple Development. |
+| `FAMILLY_APNS_KEY_FILE` et `FAMILLY_APNS_KEY_ID` | Chemin du fichier `.p8` et identifiant de la clé APNs de production. |
+
+Pour Android, activez l’API **Firebase Cloud Messaging** et accordez au compte de service le droit d’envoyer des messages au projet. L’APK du parent doit être compilé avec la configuration publique du même projet. Le relais utilise un [identifiant d’installation Firebase](https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages) ou un ancien jeton FCM.
+
+Pour iPhone, activez les notifications pour `org.familly.mdm.parent` et créez une [clé APNs](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns) correspondant à l’environnement du profil. Le relais envoie les [alertes Apple par HTTPS et HTTP/2](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns). L’environnement dépend de la signature de l’application. Une compilation Release exportée pour le développement utilise le serveur de développement.
+
+Chaque fournisseur est facultatif. En cas d’absence ou d’échec de chargement des clés, son inscription renvoie HTTP 503. Une inscription réussie atteste uniquement l’enregistrement sur le relais. Testez la réception sur un téléphone réel après chaque changement de configuration.
+
+## Hébergement privé avec Docker ou Coolify
+
+Déployez ce dossier comme service indépendant avec son propre Dockerfile. Configurez un proxy inverse HTTPS pour acheminer `/v1/*` de `https://mdm.corevault.fr` vers le port 8080 du relais sans retirer le préfixe. L’adresse de base à indiquer sur les deux téléphones est `https://mdm.corevault.fr`. Pour un essai sur une machine hébergeant le proxy, la commande suivante lance le relais avec FCM et un volume persistant. Le fichier source doit être lisible par l’UID 65534 du conteneur. Ajoutez les montages et les variables APNs si nécessaire.
 
 ```sh
 docker build -t familly-relay .
 docker run --rm --name familly-relay --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges -p 127.0.0.1:8080:8080 \
-  -e FAMILLY_RELAY_TOKEN familly-relay
+  -e FAMILLY_RELAY_TOKEN -e FAMILLY_RELAY_DB=/data/push.sqlite3 \
+  -v familly-relay-data:/data \
+  -v "$GOOGLE_APPLICATION_CREDENTIALS:/run/secrets/firebase.json:ro" \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase.json familly-relay
 ```
 
-- Configurez le proxy pour transmettre les requêtes `GET` et `PUT` de `/v1/` à `http://127.0.0.1:8080`, avec le chemin d’origine, le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones.
+- Transmettez les requêtes `GET` et `PUT` avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image.
 - Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées, le temps de lecture et les corps à 8 192 octets. Limitez l’accès au réseau familial ou à un VPN si possible.
-- Configurez les téléphones avec la même URL de base HTTPS et le même jeton. Gardez une seule instance du relais, car sa mémoire est locale au processus.
-
-Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server.html), que Python déconseille en production. Réservez ce prototype à un usage privé derrière le proxy. Évitez toute exposition directe du port 8080. Le relais voit les adresses réseau, identifiants de canal et de message, sens, tailles et horaires des échanges. Toute personne possédant le jeton et un identifiant de canal peut lire ou remplacer les messages chiffrés du canal. En cas de fuite, remplacez le jeton côté serveur et sur les téléphones.
+- Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server), que Python déconseille en production. Réservez ce service à un usage familial privé derrière le proxy. Évitez toute exposition directe du port 8080.
+- Protégez le volume et ses sauvegardes. Le relais voit les adresses réseau, identifiants de canal et de message, sens, tailles et horaires des échanges. Il conserve en clair les identifiants de notification nécessaires à l’envoi. Toute personne possédant le jeton et un identifiant de canal peut lire ou remplacer les enveloppes chiffrées et inscrire un autre téléphone aux alertes. Le relais ne vérifie pas l’identité du parent. L’application authentifie chaque décision et la rattache à la demande. En cas de fuite, remplacez le jeton côté serveur et sur les téléphones, puis supprimez les inscriptions inconnues.
 
 ## Contrat HTTP
 
-Chaque appel comporte l’en-tête `Authorization: Bearer <jeton>`. Les paramètres `channel` et `id` comportent chacun exactement 32 chiffres hexadécimaux minuscules. Le segment `direction` vaut `requests` ou `answers`.
+Chaque appel comporte l’en-tête `Authorization: Bearer <jeton>`. Les paramètres `channel`, `id` et `device` comportent chacun exactement 32 chiffres hexadécimaux minuscules. Le segment `direction` vaut `requests` ou `answers`. Les envois exigent un corps `text/plain` de 1 à 8 192 octets ASCII et un `Content-Length` explicite.
 
 | Méthode et chemin | Résultat |
 | --- | --- |
-| `PUT /v1/{channel}/{direction}/{id}` | Écrit ou remplace un message et renvoie le statut 204. Le corps `text/plain` de 1 à 8 192 octets ASCII exige un `Content-Length` explicite. |
+| `PUT /v1/{channel}/{direction}/{id}` | Écrit ou remplace un message et renvoie le statut 204. |
 | `GET /v1/{channel}/{direction}` | Renvoie le statut 200 et un tableau JSON de chaînes, de la dernière écriture à la plus ancienne. Une file vide renvoie `[]`. La lecture conserve les messages. |
+| `PUT /v1/{channel}/push/{device}` | Inscrit ou actualise un appareil avec `fcm:<identifiant>`, `apns:<jeton hexadécimal>` ou `apns-sandbox:<jeton hexadécimal>`. Le corps `off` désinscrit cet appareil. Renvoie le statut 204. |
 
-La réécriture du même identifiant dans le même canal et le même sens remplace le contenu et fait repartir son délai de sept jours. La file conserve les 32 dernières écritures distinctes par canal et par sens, avec une limite de 2 048 messages sur l’ensemble du serveur. Quand une limite est atteinte, le message le plus ancien est évincé.
+L’identifiant `device` est aléatoire et stable sur le téléphone du parent. Aucune route ne permet de lire les inscriptions. Elles expirent après 90 jours sans renouvellement. Le relais accepte huit appareils par canal et 1 024 inscriptions au total.
 
-Un jeton absent ou incorrect donne le statut 401. Un chemin invalide donne 404. Pour un envoi refusé, les statuts 400, 411, 413 et 415 indiquent respectivement un corps ou un en-tête invalide, une longueur manquante, un message trop volumineux et un type de contenu incorrect.
+La réécriture du même identifiant de message dans le même canal et le même sens remplace le contenu et relance son délai de sept jours. La file conserve les 32 dernières écritures distinctes par canal et par sens, avec une limite de 2 048 messages sur l’ensemble du serveur. Quand une limite est atteinte, le message le plus ancien est évincé.
+
+Une nouvelle demande déclenche un envoi en arrière-plan par appareil déjà inscrit. Les synchronisations répétées de la même demande n’ajoutent aucune alerte tant que la demande est conservée. Une réponse annule les envois encore en attente. En cas d’erreur temporaire, le relais réessaie à intervalles croissants, jusqu’à six tentatives dans l’heure. Les jetons déclarés invalides sont supprimés. Les fournisseurs peuvent regrouper ou perdre une alerte. Un arrêt après l’envoi et avant l’enregistrement du succès peut entraîner un doublon.
+
+Un jeton de relais absent ou incorrect donne le statut 401. Un chemin invalide donne 404. Pour un envoi refusé, les statuts 400, 411, 413 et 415 indiquent respectivement un corps ou un en-tête invalide, une longueur manquante, un message trop volumineux et un type de contenu incorrect. Le statut 429 signale la limite d’inscriptions et 503 un fournisseur désactivé.

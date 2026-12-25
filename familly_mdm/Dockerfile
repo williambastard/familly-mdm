@@ -2,10 +2,16 @@
 FROM ghcr.io/cirruslabs/android-sdk:36@sha256:f9b3ea9ed2b5fc9522adae82c7b4622ab7aa54207ef532c8e615a347dca08f31 AS android
 ENV FAMILLY_UPDATE_ORIGIN=https://mdm.corevault.fr
 # Coolify complète les RUN sans montage explicite avec tous les secrets.
-# Avant la signature, n’autoriser que le nom de commit facultatif et public.
+# Avant la signature, seules les valeurs publiques du commit et du client Firebase sont admises.
 RUN --mount=type=secret,id=SOURCE_COMMIT apt-get update && \
     apt-get install -y --no-install-recommends python3-qrcode python3-pil xz-utils
 WORKDIR /work
+
+FROM android AS exercises
+COPY tool/publish_exercises.py tool/
+COPY android/app/src/main/assets/exercises.json android/app/src/main/assets/
+RUN --mount=type=secret,id=SOURCE_COMMIT --network=none \
+    python3 -B tool/publish_exercises.py /public
 
 FROM android AS compile
 ENV CI=true PATH="/opt/flutter/bin:${PATH}"
@@ -21,7 +27,12 @@ COPY android/app/src/ android/app/src/
 COPY lib/ lib/
 COPY test/ test/
 COPY deploy/apk/build.sh deploy/apk/
-RUN --mount=type=secret,id=SOURCE_COMMIT --mount=type=cache,target=/root/.gradle,sharing=locked \
+RUN --mount=type=secret,id=SOURCE_COMMIT \
+    --mount=type=secret,id=FAMILLY_FIREBASE_APP_ID \
+    --mount=type=secret,id=FAMILLY_FIREBASE_API_KEY \
+    --mount=type=secret,id=FAMILLY_FIREBASE_PROJECT_ID \
+    --mount=type=secret,id=FAMILLY_FIREBASE_SENDER_ID \
+    --mount=type=cache,target=/root/.gradle,sharing=locked \
     --mount=type=cache,target=/root/.pub-cache,sharing=locked bash deploy/apk/build.sh
 
 FROM android AS sign
@@ -38,6 +49,7 @@ RUN --mount=type=secret,id=FAMILLY_KEYSTORE_B64,required=true \
 FROM caddy:2-alpine
 COPY deploy/apk/Caddyfile /etc/caddy/Caddyfile
 COPY --from=sign /public/ /srv/release/
+COPY --from=exercises /public/exercises/ /srv/release/exercises/
 USER 65534:65534
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:8080/version.json >/dev/null || exit 1

@@ -22,6 +22,15 @@ class ApprovedInstaller(private val context: Context) {
         check(policy.guarded) { "Le blocage des installations doit être actif sur ce téléphone." }
         val request = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
             ?: error("Demande déjà traitée.")
+        if (request["source"] == "play") {
+            // A Play URL does not identify a signed APK. A remote decision must
+            // never clear DISALLOW_INSTALL_APPS for the entire store.
+            check(queue.transition(id, "pending", "approved",
+                "Accord reçu. Un parent doit terminer l’installation sur ce téléphone.")) {
+                "Partagez la fiche Google Play avant de donner votre accord."
+            }
+            return
+        }
         val apk = try {
             queue.verifiedFile(id)
         } catch (e: Exception) {

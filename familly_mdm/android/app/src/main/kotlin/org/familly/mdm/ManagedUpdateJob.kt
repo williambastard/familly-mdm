@@ -21,12 +21,13 @@ class ManagedUpdateJob : JobService() {
         private const val JOB_ID = 7101
         private val interval = TimeUnit.HOURS.toMillis(1)
 
-        fun configure(context: Context, active: Boolean) {
+        fun configure(context: Context) {
             // Une indisponibilité du planificateur ne doit pas annuler la protection.
             try {
                 val jobs = context.getSystemService(JobScheduler::class.java)
                 val existing = jobs.getPendingJob(JOB_ID)
-                if (!active || BuildConfig.UPDATE_ORIGIN.isEmpty()) {
+                // Debug builds can only refresh exercises on managed devices.
+                if (BuildConfig.UPDATE_ORIGIN.isEmpty() || (BuildConfig.DEBUG && !FamilyPolicy(context).owner)) {
                     if (existing != null) jobs.cancel(JOB_ID)
                     return
                 }
@@ -50,11 +51,14 @@ class ManagedUpdateJob : JobService() {
     private var worker: Thread? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (BuildConfig.UPDATE_ORIGIN.isEmpty() || BuildConfig.DEBUG) return false
+        if (BuildConfig.UPDATE_ORIGIN.isEmpty()) return false
         val task = Thread({
             val current = Thread.currentThread()
             try {
-                ManagedUpdate(applicationContext).run(BuildConfig.UPDATE_ORIGIN)
+                ExerciseUpdates.checkForUpdates(applicationContext)
+                if (!current.isInterrupted && !BuildConfig.DEBUG) {
+                    ManagedUpdate(applicationContext).run()
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Mise à jour différée (${e.javaClass.simpleName}).")
             } finally {

@@ -18,11 +18,27 @@ require(updateOrigin.isEmpty() || updateOrigin.matches(Regex("https://[a-zA-Z0-9
     "FAMILLY_UPDATE_ORIGIN doit être une origine HTTPS sans chemin."
 }
 
+// Public Android client identifiers only. FirebaseInitProvider reads these same
+// resources when the Google Services plugin processes google-services.json.
+val firebaseResources = mapOf(
+    "google_app_id" to "APP_ID",
+    "google_api_key" to "API_KEY",
+    "project_id" to "PROJECT_ID",
+    "gcm_defaultSenderId" to "SENDER_ID",
+).mapValues { (_, key) -> providers.environmentVariable("FAMILLY_FIREBASE_$key").orElse("").get() }
+val firebaseConfigured = firebaseResources.values.any { it.isNotEmpty() }
+require(!firebaseConfigured || firebaseResources.values.all { it.matches(Regex("[A-Za-z0-9_:.-]+")) }) {
+    "Renseignez ensemble les identifiants FAMILLY_FIREBASE_APP_ID, API_KEY, PROJECT_ID et SENDER_ID."
+}
+
 android {
     namespace = "org.familly.mdm"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
-    buildFeatures { buildConfig = true }
+    buildFeatures {
+        buildConfig = true
+        resValues = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -34,6 +50,10 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         buildConfigField("String", "UPDATE_ORIGIN", "\"$updateOrigin\"")
+        buildConfigField("boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString())
+        if (firebaseConfigured) {
+            firebaseResources.forEach { (name, value) -> resValue("string", name, value) }
+        }
     }
     signingConfigs {
         if (!isolatedBuild) {
@@ -91,6 +111,7 @@ if (!isolatedBuild) {
 }
 
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:26.0.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

@@ -13,6 +13,7 @@ import java.time.ZoneId
 /** The activity, service and phone filter share one serialized ledger in this process. */
 internal object ScreenTime {
     private val random = SecureRandom()
+    private var displayed: ExerciseTurn? = null
 
     fun managed(context: Context) =
         context.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName) &&
@@ -91,8 +92,9 @@ internal object ScreenTime {
     fun answer(context: Context, id: String, choice: Int): String {
         check(managed(context))
         val before = sample(context)
-        val after = before.answer(id, choice)
+        val after = before.answer(id, choice, displayed)
         save(context, after, sync = true)
+        displayed = null
         return when {
             after.earned > before.earned -> "Bravo ! Tu as gagné ${after.rules.bonusMinutes} min."
             after.successes > before.successes -> "Bonne réponse !"
@@ -103,6 +105,7 @@ internal object ScreenTime {
     fun allowedDuringTimeout(context: Context): List<String>? =
         if (managed(context)) sample(context).takeIf { it.locked }?.rules?.numbers else null
 
+    @Synchronized
     fun snapshot(context: Context, admin: Boolean): Map<String, Any> {
         val b = sample(context)
         return buildMap {
@@ -120,10 +123,14 @@ internal object ScreenTime {
                 put("numbers", b.rules.numbers)
                 put("filter", TimeoutCalls.hasFilter(context))
             }
-            if (!admin) b.exercise?.let {
+            if (!admin && b.canEarn) {
+                val turn = checkNotNull(b.turn(ExerciseUpdates.catalog(context), displayed))
+                if (turn !== displayed) ExerciseUpdates.refreshIfDue(context)
+                displayed = turn
+                val question = turn.exercise
                 put("exercise", mapOf(
-                    "id" to b.exerciseId, "subject" to it.subject,
-                    "question" to it.question, "choices" to it.choices,
+                    "id" to turn.id, "subject" to question.subject,
+                    "question" to question.question, "choices" to question.choices,
                 ))
             }
         }

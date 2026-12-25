@@ -8,6 +8,19 @@ import 'package:material_ui/material_ui.dart';
 const _channel = MethodChannel('org.familly.mdm/control');
 const _password = 'une phrase familiale';
 const _child = {'channel': 'abcdef0123456789abcdef0123456789', 'name': 'Alice'};
+const _checkUpdates = 'Vérifier les mises à jour';
+const _updates = {
+  'managedUpdates': true,
+  'appVersion': '0.1.0 (10)',
+  'appUpdate': {'checkedAt': 0, 'failed': false, 'availableVersion': ''},
+};
+const _catalog = {
+  'version': 1,
+  'downloaded': false,
+  'available': true,
+  'checkedAt': 0,
+  'failed': false,
+};
 const _time = {
   'minutes': 30,
   'remaining': 1800000,
@@ -80,6 +93,8 @@ class _Phone {
 
   final Map<String, Object> state;
   final actions = <MethodCall>[];
+  String availableVersion = '';
+  Future<void>? pendingCheck;
 
   Future<Object?> handle(MethodCall call) async {
     if (call.method == 'state') return state;
@@ -101,6 +116,21 @@ class _Phone {
         state['admin'] = false;
       case 'setTime':
         state['time'] = {..._time, ...call.arguments as Map};
+      case 'checkAppUpdate':
+        await pendingCheck;
+        state['appUpdate'] = {
+          'checkedAt': DateTime(2026, 12, 25, 9, 5).millisecondsSinceEpoch,
+          'failed': false,
+          'availableVersion': availableVersion,
+        };
+      case 'refreshCatalog':
+        state['catalog'] = {
+          ..._catalog,
+          'version': 2,
+          'downloaded': true,
+          'checkedAt': DateTime(2026, 12, 25, 9, 5).millisecondsSinceEpoch,
+        };
+        return 'Exercices mis à jour.';
       case 'call':
       case 'emergency':
       case 'callFilter':
@@ -316,6 +346,156 @@ void main() {
     },
   );
 
+  testWidgets('Le parent vérifie la version de Familly MDM sur Android géré', (
+    tester,
+  ) async {
+    final phone = _Phone()..availableVersion = '0.1.0 (11)';
+    phone.state.addAll(_updates);
+    await phone.start(tester);
+    expect(find.text(_checkUpdates), findsNothing);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    expect(find.textContaining('0.1.0 (10)'), findsOneWidget);
+    expect(find.text('Familly MDM est à jour.'), findsNothing);
+    await _tap(tester, _checkUpdates);
+    expect(phone.actions.last.method, 'checkAppUpdate');
+    expect(phone.actions.last.arguments, isNull);
+    expect(find.text('Mise à jour disponible · 0.1.0 (11)'), findsOneWidget);
+  });
+
+  testWidgets('Le téléphone Android du parent peut réessayer après un échec', (
+    tester,
+  ) async {
+    final phone = _Phone(owner: false, parent: true);
+    phone.state.addAll(_updates);
+    phone.state['appUpdate'] = {
+      'checkedAt': DateTime(2026, 12, 24, 21, 30).millisecondsSinceEpoch,
+      'failed': true,
+      'availableVersion': '',
+    };
+    await phone.start(tester);
+    await _unlock(tester, parent: true);
+    await _tap(tester, 'Réglages');
+    expect(
+      find.text('Échec de la vérification le 24/12/2026 à 21 h 30.'),
+      findsOneWidget,
+    );
+    await _tap(tester, _checkUpdates);
+    expect(phone.actions.last.method, 'checkAppUpdate');
+    expect(find.text('Familly MDM est à jour.'), findsOneWidget);
+    expect(find.textContaining('Échec de la vérification'), findsNothing);
+  });
+
+  testWidgets('La vérification ignore un double appui et le résultat tardif', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    final phone = _Phone()
+      ..pendingCheck = pending.future
+      ..availableVersion = '0.1.0 (11)';
+    phone.state.addAll(_updates);
+    phone.state['guarded'] = false;
+    await phone.start(tester);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    final button = find.text(_checkUpdates);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.tapAt(tester.getCenter(find.text('Vérification en cours…')));
+    await tester.pump();
+    expect(
+      phone.actions.where((a) => a.method == 'checkAppUpdate'),
+      hasLength(1),
+    );
+    _backgroundAndResume(tester, phone);
+    await tester.pump();
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(_checkUpdates), findsNothing);
+    expect(find.textContaining('0.1.0 (11)'), findsNothing);
+    expect(find.text('Demander une application'), findsOneWidget);
+  });
+
+  testWidgets('Le parent voit la base active et relance une vérification', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = _time;
+    phone.state['catalog'] = {
+      ..._catalog,
+      'failed': true,
+      'checkedAt': DateTime(2026, 12, 24, 21, 30).millisecondsSinceEpoch,
+    };
+    await phone.start(tester);
+    expect(find.text('Base d’exercices'), findsNothing);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    expect(find.text('Base d’exercices'), findsOneWidget);
+    expect(find.text('Intégrée à l’application · version 1'), findsOneWidget);
+    expect(
+      find.text('Échec de la vérification le 24/12/2026 à 21 h 30.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Actualiser la base d’exercices'));
+    await tester.pumpAndSettle();
+    expect(phone.actions.last.method, 'refreshCatalog');
+    expect(phone.actions.last.arguments, isNull);
+    expect(find.text('Exercices mis à jour.'), findsOneWidget);
+    expect(find.text('Serveur MDM · version 2'), findsOneWidget);
+    expect(
+      find.text('Dernière vérification le 25/12/2026 à 9 h 05.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Échec de la vérification'), findsNothing);
+    await tester.tap(find.byTooltip('Verrouiller'));
+    await tester.pumpAndSettle();
+    expect(find.text('Serveur MDM · version 2'), findsNothing);
+    expect(find.text('Exercices mis à jour.'), findsNothing);
+  });
+
+  testWidgets('La base intégrée reste visible sans serveur MDM', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = _time;
+    phone.state['catalog'] = {..._catalog, 'available': false};
+    await phone.start(tester);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    expect(find.text('Intégrée à l’application · version 1'), findsOneWidget);
+    expect(find.text('Jamais vérifiée.'), findsOneWidget);
+    expect(find.text('Aucun serveur MDM configuré.'), findsOneWidget);
+    expect(find.byTooltip('Actualiser la base d’exercices'), findsNothing);
+    expect(find.text(_checkUpdates), findsNothing);
+  });
+
+  testWidgets('Une actualisation tardive reste invisible après verrouillage', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = _time;
+    phone.state['catalog'] = _catalog;
+    await phone.start(tester);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    final pending = Completer<String>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      _channel,
+      (call) =>
+          call.method == 'refreshCatalog' ? pending.future : phone.handle(call),
+    );
+    await tester.tap(find.byTooltip('Actualiser la base d’exercices'));
+    await tester.pump();
+    _backgroundAndResume(tester, phone);
+    await tester.pump();
+    pending.complete('Exercices mis à jour.');
+    await tester.pumpAndSettle();
+    expect(find.text('Base d’exercices'), findsNothing);
+    expect(find.text('Exercices mis à jour.'), findsNothing);
+    expect(find.text('Demander une application'), findsOneWidget);
+  });
+
   testWidgets('Le mode parent est accessible sur un téléphone non géré', (
     tester,
   ) async {
@@ -377,6 +557,7 @@ void main() {
     expect(find.text('Temps d’écran'), findsNothing);
     expect(find.text('Contrôler les installations'), findsNothing);
     expect(find.text('Code d’association'), findsNothing);
+    expect(find.text(_checkUpdates), findsNothing);
   });
 
   testWidgets('L’iPhone importe et refuse une demande après déverrouillage', (

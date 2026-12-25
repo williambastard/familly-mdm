@@ -4,6 +4,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit.MINUTES
 
+/** An update must not change the choices or the correction of a question already on screen. */
+internal data class ExerciseTurn(val key: String, val version: Long, val exercise: Exercise) {
+    val id get() = "$key/$version"
+}
+
 internal data class TimeRules(
     val minutes: Int = 30,
     val numbers: List<String> = emptyList(),
@@ -35,8 +40,13 @@ internal data class TimeBudget(
     val remaining get() = baseRemaining + earned - bonusUsed
     val locked get() = remaining == 0L
     val canEarn get() = locked && rules.bonusMinutes > 0 && (rules.repeatBonus || earned == 0L)
-    val exerciseId get() = "$renewAt/$index"
-    val exercise get() = if (canEarn) Exercises.generate(rules.level, seed, index) else null
+    private val exerciseKey get() = "$renewAt/${rules.level}/$index"
+
+    fun turn(catalog: ExerciseCatalog, previous: ExerciseTurn? = null): ExerciseTurn? {
+        if (!canEarn) return null
+        if (previous?.key == exerciseKey) return previous
+        return ExerciseTurn(exerciseKey, catalog.version, catalog.generate(rules.level, seed, index))
+    }
 
     fun tick(
         now: Long, elapsed: Long, bootCount: Int, active: Boolean, zone: ZoneId, newSeed: () -> Long,
@@ -75,10 +85,12 @@ internal data class TimeBudget(
         )
     }
 
-    fun answer(id: String, choice: Int): TimeBudget {
-        val challenge = checkNotNull(exercise) { "Aucun exercice disponible." }
-        require(id == exerciseId && choice in challenge.choices.indices) { "Exercice expiré." }
-        val count = successes + if (choice == challenge.correct) 1 else 0
+    fun answer(id: String, choice: Int, turn: ExerciseTurn?): TimeBudget {
+        check(canEarn && turn != null) { "Aucun exercice disponible." }
+        require(turn.key == exerciseKey && id == turn.id && choice in turn.exercise.choices.indices) {
+            "Exercice expiré."
+        }
+        val count = successes + if (choice == turn.exercise.correct) 1 else 0
         return if (count < 5) copy(index = index + 1, successes = count)
         else copy(index = index + 1, successes = 0, earned = earned + MINUTES.toMillis(rules.bonusMinutes.toLong()))
     }

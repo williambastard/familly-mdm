@@ -64,15 +64,24 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     fun readRequest(token: String): JSONObject {
         val request = open("request", token)
         require(request.getString("status") == "pending") { invalid }
+        if (request.has("source")) {
+            val name = request.optString("packageName")
+            require(request.optString("source") == "play" &&
+                (name.isEmpty() || PlayStore.validPackage(name)) &&
+                request.optString("sha256") == PlayStore.digest(name)) { invalid }
+        }
         return request
     }
 
-    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis()): String =
-        seal("answer", JSONObject()
+    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis()): String {
+        require(!approve || request.optString("source") != "play" ||
+            PlayStore.validPackage(request.optString("packageName"))) { "Application non identifiée." }
+        return seal("answer", JSONObject()
             .put("id", request.getString("id"))
             .put("sha256", request.getString("sha256"))
             .put("approve", approve)
             .put("issued", now))
+    }
 
     fun readAnswer(token: String, rows: List<Map<String, Any>>, now: Long = System.currentTimeMillis()): Pair<String, Boolean> {
         val response = open("answer", token)
@@ -81,9 +90,11 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             "Réponse expirée. Vérifiez la date des deux appareils."
         }
         val id = response.getString("id")
+        val approve = response.getBoolean("approve")
         require(rows.any {
-            it["id"] == id && it["status"] == "pending" && it["sha256"] == response.getString("sha256")
+            it["id"] == id && it["status"] == "pending" && it["sha256"] == response.getString("sha256") &&
+                (!approve || it["source"] != "play" || PlayStore.validPackage(it["packageName"] as String))
         }) { "La demande correspondante a déjà été traitée ou est inconnue." }
-        return id to response.getBoolean("approve")
+        return id to approve
     }
 }

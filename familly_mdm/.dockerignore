@@ -27,6 +27,7 @@ android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 tool/**
 !tool/provision.py
 !tool/publish_apk.py
+!tool/publish_exercises.py
 !deploy/
 deploy/**
 !deploy/apk/

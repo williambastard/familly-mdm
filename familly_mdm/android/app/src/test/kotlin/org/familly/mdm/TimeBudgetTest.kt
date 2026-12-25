@@ -19,7 +19,8 @@ class TimeBudgetTest {
     ) = tick(nine + offset, elapsed, bootId, active, zone) { newSeed }
 
     private fun TimeBudget.solve(count: Int) = (1..count).fold(this) { budget, _ ->
-        budget.answer(budget.exerciseId, checkNotNull(budget.exercise).correct)
+        val turn = checkNotNull(budget.turn(testCatalog))
+        budget.answer(turn.id, turn.exercise.correct, turn)
     }
 
     private fun expired(rules: TimeRules = withBonus) =
@@ -31,8 +32,8 @@ class TimeBudgetTest {
         val locked = expired(TimeRules())
         assertTrue(locked.locked)
         assertFalse(locked.canEarn)
-        assertNull(locked.exercise)
-        assertThrows(IllegalStateException::class.java) { locked.answer(locked.exerciseId, 0) }
+        assertNull(locked.turn(testCatalog))
+        assertThrows(IllegalStateException::class.java) { locked.answer("unavailable", 0, null) }
         for (invalid in listOf(0, 1441)) {
             assertThrows(IllegalArgumentException::class.java) { TimeRules(minutes = invalid) }
         }
@@ -140,28 +141,30 @@ class TimeBudgetTest {
 
     @Test fun rejectsAnswersBeforeLockOutInvalidIndicesAndReplays() {
         val started = TimeBudget(withBonus).at(0)
-        assertNull(started.exercise)
-        assertThrows(IllegalStateException::class.java) { started.answer(started.exerciseId, 0) }
+        assertNull(started.turn(testCatalog))
+        assertThrows(IllegalStateException::class.java) { started.answer("too-early", 0, null) }
         val locked = expired()
-        val question = checkNotNull(locked.exercise)
+        val shown = checkNotNull(locked.turn(testCatalog))
+        val question = shown.exercise
         for (invalid in listOf(-1, question.choices.size)) {
-            assertThrows(IllegalArgumentException::class.java) { locked.answer(locked.exerciseId, invalid) }
+            assertThrows(IllegalArgumentException::class.java) { locked.answer(shown.id, invalid, shown) }
         }
         val answered = locked.solve(1)
         assertThrows(IllegalArgumentException::class.java) {
-            answered.answer(locked.exerciseId, question.correct)
+            answered.answer(shown.id, question.correct, shown)
         }
         val tomorrow = locked.at(day).at(day + 30 * minute)
         assertThrows(IllegalArgumentException::class.java) {
-            tomorrow.answer(locked.exerciseId, question.correct)
+            tomorrow.answer(shown.id, question.correct, shown)
         }
     }
 
     @Test fun fiveCorrectAnswersUnlockExactlyOneConfiguredBonusDespiteWrongAttempts() {
         val first = expired().solve(3)
-        val question = checkNotNull(first.exercise)
-        val wrong = first.answer(first.exerciseId, (question.correct + 1) % question.choices.size)
-        assertNotEquals(first.exerciseId, wrong.exerciseId)
+        val shown = checkNotNull(first.turn(testCatalog))
+        val question = shown.exercise
+        val wrong = first.answer(shown.id, (question.correct + 1) % question.choices.size, shown)
+        assertNotEquals(shown.id, wrong.turn(testCatalog)?.id)
         assertEquals(3, wrong.successes)
         val fourth = wrong.solve(1)
         assertTrue(fourth.locked)
@@ -170,8 +173,8 @@ class TimeBudgetTest {
         assertFalse(reward.locked)
         assertEquals(7 * minute, reward.remaining)
         assertEquals(0, reward.successes)
-        assertNull(reward.exercise)
-        assertThrows(IllegalStateException::class.java) { reward.answer(fourth.exerciseId, 0) }
+        assertNull(reward.turn(testCatalog))
+        assertThrows(IllegalStateException::class.java) { reward.answer(shown.id, 0, shown) }
         val spent = reward.at(hour).at(hour + 7 * minute)
         assertTrue(spent.locked)
         assertFalse(spent.canEarn)
@@ -200,13 +203,13 @@ class TimeBudgetTest {
         val before = expired().solve(4)
         val changed = before.configure(withBonus.copy(level = 5))
         assertEquals(0, changed.successes)
-        assertEquals(Exercises.generate(5, changed.seed, changed.index), changed.exercise)
-        assertThrows(IllegalArgumentException::class.java) { changed.answer(before.exerciseId, 0) }
+        assertEquals(testCatalog.generate(5, changed.seed, changed.index), changed.turn(testCatalog)?.exercise)
+        assertThrows(IllegalArgumentException::class.java) { changed.answer(checkNotNull(before.turn(testCatalog)).id, 0, before.turn(testCatalog)) }
         val disabled = before.configure(withBonus.copy(bonusMinutes = 0))
-        assertNull(disabled.exercise)
+        assertNull(disabled.turn(testCatalog))
         val enabled = disabled.configure(withBonus)
         assertEquals(0, enabled.successes)
-        assertNotEquals(before.exerciseId, enabled.exerciseId)
+        assertNotEquals(before.turn(testCatalog)?.id, enabled.turn(testCatalog)?.id)
         val updated = before.configure(withBonus.copy(bonusMinutes = 3))
         assertEquals(3 * minute, updated.solve(1).remaining)
     }

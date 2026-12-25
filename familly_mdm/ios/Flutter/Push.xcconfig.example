@@ -1,0 +1,5 @@
+// Copy to Push.xcconfig only with a Push Notifications provisioning profile.
+// Match the signed profile. Apple Development uses development even in Release.
+// TestFlight and App Store distribution use production.
+CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements
+FAMILLY_APNS_ENVIRONMENT = development

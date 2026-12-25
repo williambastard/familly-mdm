@@ -45,7 +45,13 @@ class FamilyPolicy(private val context: Context) {
         "Android doit désigner Familly MDM comme propriétaire de l’appareil."
     }
 
-    fun restore() = synchronized(FamilyPolicy::class.java) {
+    fun restore() {
+        // Checking the app version is independent of device ownership and installation rights.
+        ManagedUpdateJob.configure(context)
+        if (owner) applyRestrictions()
+    }
+
+    private fun applyRestrictions() = synchronized(FamilyPolicy::class.java) {
         requireOwner()
         val active = enabled
         val current = dpm.getUserRestrictions(admin)
@@ -55,13 +61,12 @@ class FamilyPolicy(private val context: Context) {
             else dpm.clearUserRestriction(admin, rule)
         }
         check(!active || guarded) { "Android n’a pas activé le blocage des installations." }
-        ManagedUpdateJob.configure(context, active && !debug)
     }
 
     fun setProtection(active: Boolean) {
         requireOwner()
         check(settings.edit().putBoolean("enabled", active).commit())
-        restore()
+        applyRestrictions()
     }
 
     // Android also rejects the owner's createSession() under DISALLOW_INSTALL_APPS.
@@ -108,7 +113,7 @@ class PolicyRestoreReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val policy = FamilyPolicy(context)
         ScreenTimeService.refresh(context)
-        if (policy.owner) runCatching { policy.restore() }.onFailure {
+        runCatching { policy.restore() }.onFailure {
             Log.e("FamillyMDM", "Échec de la restauration de la politique.", it)
         }
     }

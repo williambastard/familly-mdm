@@ -3,25 +3,39 @@ import Foundation
 
 /// Only `children` and `requests` cross the Flutter channel. Pairing keys remain local.
 struct ParentInbox: Codable {
+  static func playListing(_ packageName: String) -> URL? {
+    let pattern = #"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+\z"#
+    guard (3...255).contains(packageName.utf8.count), packageName != "org.familly.mdm",
+      packageName.range(of: pattern, options: .regularExpression) != nil else { return nil }
+    return URL(string: "https://play.google.com/store/apps/details?id=\(packageName)")
+  }
+
   private struct Phone: Codable {
     var name: String
     let key: Data
     var items: [Item] = []
   }
 
-  // Decode only the Android APK metadata. A request cannot set a local decision or sent flag.
+  // Decode only request metadata. A request cannot set a local decision or sent flag.
   private struct Request: Codable {
     let id, packageName, label, version, status, sha256, signerSha256: String
+    let source: String?
     let createdAt, size: Int64
 
     var valid: Bool {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      return status == "pending" && UUID(uuidString: id)?.uuidString.lowercased() == id
-        && digest(sha256) && digest(signerSha256)
-        && (1...209_715_200).contains(size) && (0...8_640_000_000_000_000).contains(createdAt)
-        && !packageName.isEmpty && !label.isEmpty && !version.isEmpty
+      guard status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
+        (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
+      if source == "play" {
+        let binding = SHA256.hash(data: Data("play:\(packageName)".utf8))
+          .map { String(format: "%02x", $0) }.joined()
+        return (packageName.isEmpty || ParentInbox.playListing(packageName) != nil)
+          && binding == sha256 && size == 0 && signerSha256.isEmpty && version.isEmpty
+      }
+      return (source == nil || source == "apk") && digest(sha256) && digest(signerSha256)
+        && (1...209_715_200).contains(size) && !packageName.isEmpty && !version.isEmpty
     }
   }
 
@@ -40,6 +54,7 @@ struct ParentInbox: Codable {
         "status": approved.map { $0 ? "approved" : "denied" } ?? "pending", "sent": sent,
       ]
       result["answer"] = answer
+      result["source"] = request.source
       return result
     }
   }
@@ -138,6 +153,9 @@ struct ParentInbox: Codable {
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
     guard phone.items[index].answer == nil else { throw ParentError("Décision déjà enregistrée.") }
+    if approve && phone.items[index].request.packageName.isEmpty {
+      throw ParentError("Impossible d’autoriser une application non identifiée.")
+    }
     let body = try JSONSerialization.data(withJSONObject: [
       "id": id, "sha256": phone.items[index].request.sha256, "approve": approve,
       "issued": Int64(Date().timeIntervalSince1970 * 1000),

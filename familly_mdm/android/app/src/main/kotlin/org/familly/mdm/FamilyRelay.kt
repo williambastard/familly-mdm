@@ -14,7 +14,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import javax.net.ssl.HttpsURLConnection
 
-/** Call from the background worker. Only opaque, encrypted messages enter the relay. */
+/** Call from the background worker. Requests and decisions stay encrypted. */
 class FamilyRelay internal constructor(
     private val file: File,
     private val open: (URL) -> HttpsURLConnection,
@@ -62,6 +62,13 @@ class FamilyRelay internal constructor(
 
     fun get(channel: String, direction: String): List<String> =
         exchange(route(channel, direction), null)
+
+    /** A null installation ID removes just this parent's subscription. */
+    internal fun push(channel: String, device: String, installation: String?) {
+        require(ID.matches(channel) && ID.matches(device))
+        require(installation == null || Regex("[A-Za-z0-9_-]{22}").matches(installation))
+        exchange("/v1/$channel/push/$device", installation?.let { "fcm:$it" } ?: "off")
+    }
 
     private fun route(channel: String, direction: String): String {
         require(ID.matches(channel) && (direction == "requests" || direction == "answers")) {
@@ -116,6 +123,7 @@ class FamilyRelay internal constructor(
                 }
                 val status = connection.responseCode
                 if (status == 401 || status == 403) throw RelayError("Le relais a refusé le jeton.")
+                if (status == 503 && "/push/" in path) throw PushUnavailable()
                 if (message != null && status == 204) return emptyList()
                 if (message == null && status == 200) return readMessages(connection)
                 throw RelayError("Réponse inattendue du relais (HTTP $status).")
@@ -161,7 +169,9 @@ class FamilyRelay internal constructor(
         return messages
     }
 
-    private class RelayError(message: String = "Réponse du relais invalide ou trop volumineuse.") :
+    internal class PushUnavailable : RelayError("Notifications Android indisponibles sur ce relais.")
+
+    internal open class RelayError(message: String = "Réponse du relais invalide ou trop volumineuse.") :
         IllegalStateException(message)
 
     private companion object {

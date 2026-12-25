@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import publish_exercises as exercises
 import verify_release as release
 
 
@@ -28,6 +29,7 @@ class ReleaseTest(unittest.TestCase):
             (self.folder / name).write_bytes(content)
         (self.folder / "index.html").write_text(f"/familly-mdm.apk /provision.png {digest} 42")
         (self.folder / "provision.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        exercises.publish(self.folder)
         env = patch.dict(os.environ, {"ANDROID_HOME": str(self.folder)})
         env.start()
         self.addCleanup(env.stop)
@@ -74,6 +76,12 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "empreinte"):
                 self.verify()
             path.write_bytes(content)
+
+    def test_release_requires_matching_exercise_catalog(self):
+        catalog = self.folder / "exercises/v1/catalog.json"
+        catalog.write_bytes(catalog.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "catalogue"):
+            self.verify()
 
     @patch("verify_release.http.client.HTTPSConnection")
     def test_rejects_access_login_redirect(self, connect):

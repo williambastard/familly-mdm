@@ -73,6 +73,48 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertTrue(inbox.requests.isEmpty)
   }
 
+  func testPlayRequestsBindDecisionsToThePackageAndRequireAnIdentityForApproval() throws {
+    let key = SymmetricKey(data: Data(0...15))
+    func envelope(_ package: String, bindTo other: String? = nil) throws -> String {
+      let digest = SHA256.hash(data: Data("play:\(other ?? package)".utf8))
+        .map { String(format: "%02x", $0) }.joined()
+      let body = try JSONSerialization.data(withJSONObject: [
+        "id": id, "source": "play", "status": "pending", "label": "Google Play",
+        "createdAt": 1_800_000_000_000, "packageName": package, "size": 0,
+        "sha256": digest, "signerSha256": "", "version": "",
+      ])
+      let box = try AES.GCM.seal(
+        body, using: key, authenticating: Data("familly/1/\(channel)/request".utf8))
+      return "F1.\(channel)." + (try XCTUnwrap(box.combined)).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    }
+
+    for package in ["org.example.game", ""] {
+      var inbox = ParentInbox()
+      try inbox.addChild(name: "École", code: code)
+      XCTAssertThrowsError(try inbox.receive(envelope("app.example&redirect=other")))
+      XCTAssertThrowsError(try inbox.receive(envelope(package, bindTo: "com.example.other")))
+      try inbox.receive(envelope(package))
+      XCTAssertEqual(inbox.requests.first?["source"] as? String, "play")
+      XCTAssertEqual(inbox.requests.first?["packageName"] as? String, package)
+      if package.isEmpty {
+        XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true))
+      }
+      _ = try inbox.respond(channel: channel, id: id, approve: !package.isEmpty)
+      XCTAssertEqual(inbox.requests.first?["status"] as? String, package.isEmpty ? "denied" : "approved")
+    }
+  }
+
+  func testPlayListingUsesOnlyValidPackages() {
+    XCTAssertEqual(ParentInbox.playListing("org.example.Game_2")?.absoluteString,
+                   "https://play.google.com/store/apps/details?id=org.example.Game_2")
+    for package in ["org.familly.mdm", "", "a", "org.1app", "com.foo\n", "com.game#url",
+                    "app.test?x", "com.app&x=3", "org." + String(repeating: "a", count: 252)] {
+      XCTAssertNil(ParentInbox.playListing(package))
+    }
+  }
+
   func testRejectsWrongCodeAndInvalidMessages() throws {
     var inbox = ParentInbox()
     XCTAssertThrowsError(try inbox.addChild(name: "Enfant", code: String(code.dropLast()) + "0"))

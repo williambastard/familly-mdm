@@ -24,8 +24,12 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>FamillyAPNsEnvironment</key>
+	<string>$(FAMILLY_APNS_ENVIRONMENT)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Scannez le QR code affiché par Familly MDM pour associer le téléphone de votre enfant.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Familly Parent se connecte au relais familial si vous avez configuré son adresse sur le réseau local.</string>
 	<key>UIApplicationSceneManifest</key>
