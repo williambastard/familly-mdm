@@ -87,20 +87,55 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     }
 
     fun appInventory(apps: List<Map<String, Any>>): String = seal("app-inventory", JSONObject()
-        .put("apps", JSONArray(apps.map { JSONObject().put("packageName", it["packageName"])
-            .put("label", it["label"]).put("blocked", it["blocked"]) })))
+        .put("apps", JSONArray(apps.take(50).map { JSONObject().put("packageName", it["packageName"])
+            .put("label", (it["label"] as? String).orEmpty().take(60)).put("blocked", it["blocked"]) })))
 
     fun readAppInventory(token: String): List<Map<String, Any>> {
         val rows = open("app-inventory", token).getJSONArray("apps")
-        require(rows.length() <= 300)
+        require(rows.length() <= 50)
         return (0 until rows.length()).map { index ->
             val row = rows.getJSONObject(index)
             val name = row.getString("packageName")
             require(PlayStore.validPackage(name) && name != "org.familly.mdm")
-            val label = row.getString("label").take(100)
+            val label = row.getString("label").take(60)
             mapOf("packageName" to name, "label" to label,
                 "blocked" to row.getBoolean("blocked"))
         }
+    }
+
+    fun deviceState(state: Map<String, Any>): String = seal("device-state", JSONObject(state))
+
+    fun readDeviceState(token: String): Map<String, Any> {
+        val body = open("device-state", token)
+        val time = body.getJSONObject("time")
+        val numbers = time.getJSONArray("numbers")
+        require(numbers.length() <= 20)
+        val cleanNumbers = (0 until numbers.length()).map { numbers.getString(it) }
+        return mapOf("protected" to body.getBoolean("protected"), "time" to mapOf(
+            "minutes" to time.getInt("minutes"), "numbers" to cleanNumbers,
+            "level" to time.getInt("level"), "bonus" to time.getInt("bonus"),
+            "repeat" to time.getBoolean("repeat"), "filter" to time.optBoolean("filter", false),
+        ))
+    }
+
+    fun deviceSettings(settings: Map<String, Any>, version: Long): String =
+        seal("device-settings", JSONObject().put("version", version).put("settings", JSONObject(settings)))
+
+    fun readDeviceSettings(token: String): Pair<Long, Map<String, Any>> {
+        val body = open("device-settings", token)
+        val settings = readDeviceStateSettings(body.getJSONObject("settings"))
+        return body.getLong("version") to settings
+    }
+
+    private fun readDeviceStateSettings(time: JSONObject): Map<String, Any> {
+        val minutes = time.getInt("minutes")
+        val level = time.getInt("level")
+        val bonus = time.getInt("bonus")
+        val numbers = time.getJSONArray("numbers")
+        require(minutes in 1..1440 && level in 0..5 && bonus in 0..1440 && numbers.length() <= 20)
+        return mapOf("protected" to time.getBoolean("protected"), "minutes" to minutes,
+            "numbers" to (0 until numbers.length()).map { numbers.getString(it) }, "level" to level,
+            "bonus" to bonus, "repeat" to time.getBoolean("repeat"))
     }
 
     fun uninstallCommand(id: String, packageName: String, now: Long = System.currentTimeMillis()): String =
@@ -112,7 +147,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val name = body.getString("packageName")
         val issued = body.getLong("issued")
         require(Regex("[0-9a-f]{32}").matches(id) && PlayStore.validPackage(name) &&
-            issued in (now - 10 * 60_000L)..(now + 60_000L))
+            issued in (now - 7 * 86_400_000L)..(now + 60_000L))
         return id to name
     }
 

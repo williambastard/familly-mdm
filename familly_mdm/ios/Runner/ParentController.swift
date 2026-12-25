@@ -163,6 +163,17 @@ final class ParentController {
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
+    case "setChildSettings":
+      guard let channels = arguments["channels"] as? [String],
+        let settings = arguments["settings"] as? [String: Any],
+        let relay = next.data.relay else { throw ParentError("Réglages incomplets.") }
+      try next.data.inbox.setDeviceSettings(channels: channels, values: settings)
+      for channel in Set(channels) {
+        guard let command = try next.data.inbox.deviceSettingsCommand(channel: channel) else { continue }
+        let auth = try next.data.inbox.relayCredential(channel: channel)
+        try await relay.put(channel: channel, id: command.id, message: command.message, auth: auth, session: network)
+        _ = try requireSession(started)
+      }
     case "relay":
       next.data.relay = try ParentRelay.configure(
         server: string("server"), token: string("token"), previous: next.data.relay)
@@ -277,6 +288,10 @@ final class ParentController {
         inventoryChanged = true
         continue
       }
+      if (try? next.data.inbox.receiveDeviceState(message)) == true {
+        inventoryChanged = true
+        continue
+      }
       if let id = try? next.data.inbox.receive(message) { requested.insert(id) }
     }
     if !requested.isEmpty || inventoryChanged { try save(next) }
@@ -289,9 +304,14 @@ final class ParentController {
       _ = try requireSession(started)
     }
 
-    let policy = try next.data.inbox.appPolicy(channel: channel)
-    try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
-    _ = try requireSession(started)
+    if let settings = try next.data.inbox.deviceSettingsCommand(channel: channel) {
+      let deliveredSettings = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
+      if !deliveredSettings.contains(where: { next.data.inbox.deviceSettingsVersion($0, channel: channel) == settings.version }) {
+        try await relay.put(channel: channel, id: settings.id, message: settings.message, auth: auth, session: network)
+        _ = try requireSession(started)
+      }
+    }
+
     let answers = next.data.inbox.answers(channel: channel)
     guard !answers.isEmpty else { return }
     let delivered = try await Set(relay.get(channel: channel, direction: "answers", auth: auth, session: network))

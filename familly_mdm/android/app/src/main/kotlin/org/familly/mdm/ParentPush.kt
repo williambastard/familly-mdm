@@ -23,7 +23,7 @@ internal class ParentPush(private val context: Context) {
     private val prefs = context.getSharedPreferences("parent_push", Context.MODE_PRIVATE)
     private val notifications get() = context.getSystemService(NotificationManager::class.java)
     private val relay = FamilyRelay(context)
-    private val subscribed get() = prefs.getStringSet("channels", emptySet()).orEmpty()
+    private val subscribed get() = prefs.getStringSet("channels", emptySet<String>()).orEmpty()
     private val device get() = prefs.getString("device", null) ?: UUID.randomUUID().toString()
         .replace("-", "").also { check(prefs.edit().putString("device", it).commit()) }
 
@@ -91,8 +91,8 @@ internal class ParentPush(private val context: Context) {
     fun sync(): Boolean {
         synchronized(lock) {
             if (!enabled && subscribed.isEmpty()) return true
-            val channels = if (enabled) RemoteApprovals(context).children()
-                .mapNotNull { it["channel"] }.toSet() else emptySet()
+            val channels: MutableSet<String> = if (enabled) RemoteApprovals(context).children()
+                .mapNotNull { it["channel"] as? String }.toMutableSet() else mutableSetOf()
             for (removed in subscribed - channels) remove(removed)
             if ((subscribed - channels).isNotEmpty()) return false
             if (!enabled) {

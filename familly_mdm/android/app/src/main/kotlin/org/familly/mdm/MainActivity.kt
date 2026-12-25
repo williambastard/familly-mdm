@@ -413,7 +413,7 @@ class MainActivity : FlutterActivity() {
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
             "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
             "cleanup" to if (admin && policy.owner) InitialCleanup(applicationContext).summary() else "",
-            "children" to if (admin && parent) remote.childrenWithApps() else emptyList<Any>(),
+            "children" to if (admin && parent) remote.children() else emptyList<Any>(),
             "requests" to when {
                 !auth.configured -> emptyList()
                 !parent -> queue.list()
@@ -513,6 +513,12 @@ class MainActivity : FlutterActivity() {
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
+                "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
+                "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
+                "setChildSettings" -> remote.setChildSettings(
+                    call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
+                    call.argument<Map<String, Any>>("settings") ?: error("Réglages manquants."),
+                )
                 else -> error("Action indisponible sur le téléphone du parent.")
             }
         }
@@ -532,9 +538,7 @@ class MainActivity : FlutterActivity() {
             "decide" -> installer.decide(string("id"), bool("approve"))
             "protection" -> policy.setProtection(bool("active"))
             "apps" -> policy.apps()
-            "suspend" -> remote.setAppBlocked(string("packageName"), bool("blocked"))
-            "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
-            "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
+            "suspend" -> policy.suspendApp(string("packageName"), bool("blocked"))
             "clear" -> queue.clearHistory()
             else -> error("Action inconnue.")
         }

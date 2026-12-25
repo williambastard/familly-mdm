@@ -18,12 +18,22 @@ struct ParentInbox: Codable {
     var uninstall: [String] = []
     var policyVersion: Int64 = 0
     var rules: [String: Bool] = [:]
+    var reportedSettings: DeviceSettings?
+    var desiredSettings: DeviceSettings?
+    var settingsVersion: Int64 = 0
 
-    private enum CodingKeys: String, CodingKey { case name, key, items, apps, uninstall, policyVersion, rules }
+    private enum CodingKeys: String, CodingKey {
+      case name, key, items, apps, uninstall, policyVersion, rules
+      case reportedSettings, desiredSettings, settingsVersion
+    }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
-         uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:]) {
+         uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
+         reportedSettings: DeviceSettings? = nil, desiredSettings: DeviceSettings? = nil,
+         settingsVersion: Int64 = 0) {
       self.name = name; self.key = key; self.items = items; self.apps = apps
       self.uninstall = uninstall; self.policyVersion = policyVersion; self.rules = rules
+      self.reportedSettings = reportedSettings; self.desiredSettings = desiredSettings
+      self.settingsVersion = settingsVersion
     }
     init(from decoder: Decoder) throws {
       let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -34,6 +44,36 @@ struct ParentInbox: Codable {
       uninstall = try values.decodeIfPresent([String].self, forKey: .uninstall) ?? []
       policyVersion = try values.decodeIfPresent(Int64.self, forKey: .policyVersion) ?? 0
       rules = try values.decodeIfPresent([String: Bool].self, forKey: .rules) ?? [:]
+      reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
+      desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
+      settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
+    }
+  }
+
+  private struct DeviceSettings: Codable, Equatable {
+    let minutes: Int
+    let numbers: [String]
+    let level: Int
+    let bonus: Int
+    let repeatBonus: Bool
+    let protected: Bool
+    let filter: Bool
+
+    var command: [String: Any] {
+      ["minutes": minutes, "numbers": numbers, "level": level, "bonus": bonus,
+       "repeat": repeatBonus, "protected": protected]
+    }
+    var row: [String: Any] {
+      ["protected": protected, "time": ["minutes": minutes, "numbers": numbers,
+        "level": level, "bonus": bonus, "repeat": repeatBonus, "filter": filter]]
+    }
+
+    init(minutes: Int, numbers: [String], level: Int, bonus: Int, repeatBonus: Bool,
+         protected: Bool, filter: Bool = false) throws {
+      guard (1...1440).contains(minutes), (0...5).contains(level), (0...1440).contains(bonus),
+        numbers.count <= 20 else { throw ParentError("Réglages de temps d’écran invalides.") }
+      self.minutes = minutes; self.numbers = numbers; self.level = level; self.bonus = bonus
+      self.repeatBonus = repeatBonus; self.protected = protected; self.filter = filter
     }
   }
 
@@ -103,7 +143,8 @@ struct ParentInbox: Codable {
 
   var children: [[String: Any]] {
     phones.sorted { $0.value.name < $1.value.name }
-      .map { ["channel": $0.key, "name": $0.value.name, "apps": $0.value.apps.map(\.row)] }
+      .map { ["channel": $0.key, "name": $0.value.name, "apps": $0.value.apps.map(\.row),
+        "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
   }
 
   private func open(_ token: String, channel: String, key: Data, purpose: String) throws -> [String: Any] {
@@ -175,6 +216,56 @@ struct ParentInbox: Codable {
     phone.rules[packageName] = blocked
     phone.policyVersion = max(Int64(Date().timeIntervalSince1970 * 1000), phone.policyVersion + 1)
     phones[channel] = phone
+  }
+
+  @discardableResult
+  mutating func receiveDeviceState(_ token: String) throws -> Bool {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0] == "F1", let channel = parts.dropFirst().first.map(String.init),
+      var phone = phones[channel] else { throw Self.invalid }
+    let body = try open(token, channel: channel, key: phone.key, purpose: "device-state")
+    guard let time = body["time"] as? [String: Any], let minutes = time["minutes"] as? Int,
+      let numbers = time["numbers"] as? [String], let level = time["level"] as? Int,
+      let bonus = time["bonus"] as? Int, let repeatBonus = time["repeat"] as? Bool,
+      let protected = body["protected"] as? Bool else { throw Self.invalid }
+    let settings = try DeviceSettings(minutes: minutes, numbers: numbers, level: level,
+      bonus: bonus, repeatBonus: repeatBonus, protected: protected, filter: time["filter"] as? Bool ?? false)
+    let changed = phone.reportedSettings != settings
+    phone.reportedSettings = settings
+    phones[channel] = phone
+    return changed
+  }
+
+  mutating func setDeviceSettings(channels: [String], values: [String: Any]) throws {
+    guard !channels.isEmpty, channels.count <= 10, let minutes = values["minutes"] as? Int,
+      let numbers = values["numbers"] as? [String], let level = values["level"] as? Int,
+      let bonus = values["bonus"] as? Int, let repeatBonus = values["repeat"] as? Bool,
+      let protected = values["protected"] as? Bool else { throw ParentError("Réglages incomplets.") }
+    let settings = try DeviceSettings(minutes: minutes, numbers: numbers, level: level,
+      bonus: bonus, repeatBonus: repeatBonus, protected: protected)
+    for channel in Set(channels) {
+      guard var phone = phones[channel] else { throw Self.invalid }
+      phone.desiredSettings = settings
+      phone.settingsVersion = max(Int64(Date().timeIntervalSince1970 * 1000), phone.settingsVersion + 1)
+      phones[channel] = phone
+    }
+  }
+
+  func deviceSettingsCommand(channel: String) throws -> (version: Int64, id: String, message: String)? {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    guard phone.settingsVersion > 0, let settings = phone.desiredSettings else { return nil }
+    let hex = String(phone.settingsVersion, radix: 16)
+    let id = "d" + String(repeating: "0", count: max(0, 31 - hex.count)) + String(hex.suffix(31))
+    let message = try seal(["version": phone.settingsVersion, "settings": settings.command],
+      channel: channel, key: phone.key, purpose: "device-settings")
+    return (phone.settingsVersion, id, message)
+  }
+
+  func deviceSettingsVersion(_ token: String, channel: String) -> Int64? {
+    guard let phone = phones[channel],
+      let body = try? open(token, channel: channel, key: phone.key, purpose: "device-settings"),
+      let version = body["version"] as? Int64 else { return nil }
+    return version
   }
 
   func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {

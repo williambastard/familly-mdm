@@ -258,6 +258,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             'requestPlay',
             'setChildApp',
             'uninstallChildApp',
+            'setChildSettings',
           ].contains(method) ||
           method == 'pick' && result == true) {
         await load();
@@ -396,6 +397,93 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'packageName': app['packageName'],
     });
     if (mounted) notify('Commande de désinstallation envoyée.');
+  }
+
+  Future<void> manageChildTime(RowData child) async {
+    final settings = child['settings'] as RowData?;
+    final time = settings?['time'] as RowData?;
+    if (time == null || time.isEmpty) {
+      notify('Synchronisez d’abord ce téléphone enfant pour charger ses réglages.');
+      return;
+    }
+    final values = await showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (context) => TimeSettings(time),
+    );
+    if (values == null || !mounted || !admin) return;
+    final targets = await showDialog<List<String>>(
+      context: context,
+      builder: (context) {
+        final selected = <String>{child['channel'] as String};
+        return StatefulBuilder(builder: (context, update) => AlertDialog(
+          title: const Text('Appliquer à quels téléphones ?'),
+          content: SizedBox(
+            width: 360,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final device in children)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(device['name'] as String),
+                  value: selected.contains(device['channel']),
+                  onChanged: (value) => update(() {
+                    final channel = device['channel'] as String;
+                    if (value == true) { selected.add(channel); } else { selected.remove(channel); }
+                  }),
+                ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+            FilledButton(
+              onPressed: selected.isEmpty ? null : () => Navigator.pop(context, selected.toList()),
+              child: const Text('Appliquer'),
+            ),
+          ],
+        ));
+      },
+    );
+    if (targets == null || !mounted || !admin) return;
+    final copyProtection = settings?['protected'] == true;
+    final disablesAny = !copyProtection && children.any((device) =>
+        targets.contains(device['channel']) && (device['settings'] as RowData?)?['protected'] == true);
+    if (disablesAny && await prompt(const Prompt(
+      'Désactiver la protection sur plusieurs téléphones ?',
+      'Les boutiques et les installations directes seront accessibles sans accord sur chaque téléphone sélectionné.',
+      [], action: 'Continuer',
+    )) == null) return;
+    await execute('setChildSettings', {
+      'channels': targets,
+      'settings': {...values, 'protected': copyProtection},
+    });
+  }
+
+  Future<void> setChildProtection(RowData child, bool active) async {
+    final settings = child['settings'] as RowData?;
+    final time = settings?['time'] as RowData?;
+    if (time == null || time.isEmpty) {
+      notify('Synchronisez d’abord ce téléphone enfant pour charger ses réglages.');
+      return;
+    }
+    if (!active && await prompt(const Prompt(
+      'Désactiver la protection ?',
+      'Les boutiques et les installations directes seront accessibles sans accord sur ce téléphone.',
+      [], action: 'Désactiver',
+    )) == null) return;
+    await execute('setChildSettings', {
+      'channels': [child['channel']],
+      'settings': {
+        'minutes': time['minutes'], 'numbers': time['numbers'], 'level': time['level'],
+        'bonus': time['bonus'], 'repeat': time['repeat'], 'protected': active,
+      },
+    });
+  }
+
+  String childTimeLabel(RowData child) {
+    final settings = child['settings'];
+    final time = settings is Map ? settings['time'] : null;
+    return time is Map && time['minutes'] is int
+        ? '${time['minutes']} min par jour'
+        : 'Synchronisez pour charger les réglages';
   }
 
   Future<void> addChild() async {
@@ -783,6 +871,24 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 onPressed: () => viewScreen(child),
                 icon: const Icon(Icons.screen_share_outlined),
                 label: const Text('Voir l’écran'),
+              ),
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Temps d’écran'),
+                subtitle: Text(childTimeLabel(child)),
+                trailing: IconButton(
+                  tooltip: 'Modifier et appliquer à plusieurs téléphones',
+                  onPressed: () => manageChildTime(child),
+                  icon: const Icon(Icons.tune_rounded, color: forest),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Contrôler les installations'),
+                subtitle: const Text('Exiger l’accord d’un parent'),
+                value: (child['settings'] as RowData?)?['protected'] == true,
+                onChanged: (value) => setChildProtection(child, value),
               ),
               const Divider(),
               const Text('Applications installées'),

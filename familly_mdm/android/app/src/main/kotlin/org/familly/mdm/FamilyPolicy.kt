@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.content.pm.VersionedPackage
 import android.net.Uri
 import android.os.Build
@@ -129,7 +130,7 @@ class FamilyPolicy(private val context: Context) {
         val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val callback = PendingIntent.getBroadcast(context, name.hashCode(), callbackIntent,
             mutable or PendingIntent.FLAG_ONE_SHOT)
-        pm.packageInstaller.uninstall(VersionedPackage(name, PackageInstaller.VERSION_CODE_HIGHEST),
+        pm.packageInstaller.uninstall(VersionedPackage(name, PackageManager.VERSION_CODE_HIGHEST),
             callback.intentSender)
     }
 }

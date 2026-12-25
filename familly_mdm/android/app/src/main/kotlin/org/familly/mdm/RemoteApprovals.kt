@@ -13,6 +13,19 @@ internal class RemoteApprovals(private val context: Context) {
     private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
     private val handledUninstalls = context.getSharedPreferences("remote_uninstalls", Context.MODE_PRIVATE)
 
+    private fun JSONObject.toMap(): Map<String, Any> = keys().asSequence().associateWith { key ->
+        when (val value = get(key)) {
+            is JSONObject -> value.toMap()
+            is org.json.JSONArray -> (0 until value.length()).map { index ->
+                when (val item = value.get(index)) {
+                    is JSONObject -> item.toMap()
+                    else -> item
+                }
+            }
+            else -> value
+        }
+    }
+
     internal fun local() = FamilyLink.parse(prefs.getString("local", null)
         ?: error("Associez d’abord le téléphone du parent."))
     private fun peer(channel: String) = FamilyLink.parse(prefs.getString("key:$channel", null)
@@ -63,7 +76,9 @@ internal class RemoteApprovals(private val context: Context) {
                 val row = rows.getJSONObject(i)
                 mapOf("packageName" to row.getString("packageName"), "label" to row.getString("label"), "blocked" to row.getBoolean("blocked"))
             } } ?: emptyList()
-        mapOf("channel" to channel, "name" to name(channel), "apps" to apps)
+        val settings = runCatching { JSONObject(appRules.getString("device-state:$channel", "{}")!!).toMap() }
+            .getOrDefault(emptyMap())
+        mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings)
     }
     fun relayCredential(channel: String) = peer(channel).relayCredential
 
@@ -118,15 +133,37 @@ internal class RemoteApprovals(private val context: Context) {
         fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
         val link = local()
         if (!playOnly) {
-            val inventory = FamilyPolicy(context).apps()
-            relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
-            for (token in relay.get(link.channel, "answers", link.relayCredential)) {
-                if (!token.startsWith("F1.${link.channel}.")) continue
-                val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
-                val previous = appRules.getLong("version", 0L)
-                if (policy.first >= previous) {
-                    FamilyPolicy(context).applySyncedApps(policy.second)
-                    if (policy.first > previous) appRules.edit().putLong("version", policy.first).commit()
+            val familyPolicy = FamilyPolicy(context)
+            if (familyPolicy.owner) {
+                val inventory = familyPolicy.apps()
+                relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
+                val time = ScreenTime.snapshot(context, true)
+                relay.put(link.channel, "requests", "00000000000000000000000000000002",
+                    link.deviceState(mapOf("protected" to familyPolicy.guarded, "time" to time)), link.relayCredential)
+                for (token in relay.get(link.channel, "answers", link.relayCredential)) {
+                    if (!token.startsWith("F1.${link.channel}.")) continue
+                    val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
+                    val previous = appRules.getLong("version", 0L)
+                    if (policy.first >= previous) {
+                        familyPolicy.applySyncedApps(policy.second)
+                        if (policy.first > previous) appRules.edit().putLong("version", policy.first).commit()
+                    }
+                }
+                for (token in relay.get(link.channel, "answers", link.relayCredential)) {
+                    val (version, settings) = runCatching { link.readDeviceSettings(token) }.getOrNull() ?: continue
+                    val previous = appRules.getLong("deviceVersion", 0L)
+                    if (version <= previous) continue
+                    val rules = TimeRules(
+                        minutes = settings["minutes"] as Int,
+                        numbers = settings["numbers"] as List<String>,
+                        level = settings["level"] as Int,
+                        bonusMinutes = settings["bonus"] as Int,
+                        repeatBonus = settings["repeat"] as Boolean,
+                    )
+                    ScreenTime.configure(context, rules)
+                    familyPolicy.setProtection(settings["protected"] as Boolean)
+                    ScreenTimeService.refresh(context)
+                    appRules.edit().putLong("deviceVersion", version).commit()
                 }
             }
         }
@@ -138,8 +175,9 @@ internal class RemoteApprovals(private val context: Context) {
         for (command in relay.get(link.channel, "answers", link.relayCredential)) {
             val (id, packageName) = runCatching { link.readUninstallCommand(command) }.getOrNull() ?: continue
             if (handledUninstalls.getBoolean(id, false)) continue
-            if (FamilyPolicy(context).apps().any { it["packageName"] == packageName }) {
-                FamilyPolicy(context).uninstallApp(packageName)
+            val familyPolicy = FamilyPolicy(context)
+            if (familyPolicy.owner && familyPolicy.apps().any { it["packageName"] == packageName }) {
+                familyPolicy.uninstallApp(packageName)
             }
             handledUninstalls.edit().putBoolean(id, true).apply()
         }
@@ -157,6 +195,10 @@ internal class RemoteApprovals(private val context: Context) {
                 val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull() ?: continue
                 appRules.edit().putString("inventory:$channel", JSONObject().put("apps", org.json.JSONArray(inventory.map { JSONObject(it) })).getJSONArray("apps").toString()).apply()
             }
+            for (token in requests) {
+                val report = runCatching { peer(channel).readDeviceState(token) }.getOrNull() ?: continue
+                appRules.edit().putString("device-state:$channel", JSONObject(report).toString()).apply()
+            }
             val stored = JSONObject(appRules.getString("rules:$channel", "{}")!!)
             val allRules = stored.keys().asSequence().associateWith { stored.getBoolean(it) }
             val version = appRules.getLong("version:$channel", 0L).coerceAtLeast(1L)
@@ -164,6 +206,17 @@ internal class RemoteApprovals(private val context: Context) {
             val delivered = relay.get(channel, "answers", credential)
             if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
                 relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version), credential)
+            }
+            val settingsJson = appRules.getString("profile:$channel", null)
+            if (settingsJson != null) {
+                val settingsVersion = appRules.getLong("profile-version:$channel", 0L)
+                val settingsId = "e${settingsVersion.toString(16).padStart(31, '0').takeLast(31)}"
+                val settingsDelivered = relay.get(channel, "answers", credential)
+                if (settingsDelivered.none { runCatching { peer(channel).readDeviceSettings(it).first == settingsVersion }.getOrDefault(false) }) {
+                    val json = JSONObject(settingsJson)
+                    val settings = json.keys().asSequence().associateWith { key -> json.get(key) }
+                    relay.put(channel, "answers", settingsId, peer(channel).deviceSettings(settings, settingsVersion), credential)
+                }
             }
             val requested = mutableSetOf<String>()
             for (token in requests) {
@@ -178,11 +231,11 @@ internal class RemoteApprovals(private val context: Context) {
             // Re-send the original envelope, preserving its original expiration.
             val answers = inbox().filter { it["channel"] == channel && it.containsKey("answer") }
             if (answers.isEmpty()) continue
-            val delivered = relay.get(channel, "answers", credential).toSet()
+            val deliveredAnswers = relay.get(channel, "answers", credential).toSet()
             for (row in answers) {
                 val id = row["id"] as String
                 val answer = row["answer"] as String
-                if (row["sent"] == true && (id !in requested || answer in delivered)) continue
+                if (row["sent"] == true && (id !in requested || answer in deliveredAnswers)) continue
                 relay.put(channel, "answers", id.replace("-", ""), answer, credential)
                 val key = "item:$channel:$id"
                 val item = JSONObject(prefs.getString(key, null)!!)
@@ -202,6 +255,27 @@ internal class RemoteApprovals(private val context: Context) {
         val rules = JSONObject(appRules.getString(key, "{}")!!).put(packageName, blocked)
         val version = nextVersion(channel)
         check(appRules.edit().putLong("version:$channel", version).putString(key, rules.toString()).commit())
+    }
+
+    fun setChildSettings(channels: List<String>, settings: Map<String, Any>) {
+        require(channels.isNotEmpty() && channels.size <= 10 && channels.all { it in channels() })
+        val minutes = settings["minutes"] as? Int ?: error("Durée de temps d’écran invalide.")
+        val level = settings["level"] as? Int ?: error("Niveau invalide.")
+        val bonus = settings["bonus"] as? Int ?: error("Bonus invalide.")
+        val numbers = settings["numbers"] as? List<*> ?: error("Numéros invalides.")
+        val normalized = mapOf(
+            "protected" to (settings["protected"] as? Boolean ?: false),
+            "minutes" to minutes,
+            "numbers" to numbers.map { it as? String ?: error("Numéro invalide.") },
+            "level" to level, "bonus" to bonus,
+            "repeat" to (settings["repeat"] as? Boolean ?: false),
+        )
+        require(minutes in 1..1440 && level in 0..5 && bonus in 0..1440 && numbers.size <= 20)
+        for (channel in channels.distinct()) {
+            val version = maxOf(System.currentTimeMillis(), appRules.getLong("profile-version:$channel", 0L) + 1L)
+            check(appRules.edit().putLong("profile-version:$channel", version)
+                .putString("profile:$channel", JSONObject(normalized).toString()).commit())
+        }
     }
 
     fun uninstallChildApp(channel: String, packageName: String) {
