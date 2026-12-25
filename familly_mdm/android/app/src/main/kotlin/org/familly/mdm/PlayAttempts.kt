@@ -37,8 +37,23 @@ class PlayAttemptService : AccessibilityService() {
             (event.text + listOfNotNull(event.contentDescription)).map { it.toString() }) ?: return
         val context = applicationContext
         MainActivity.worker.execute {
-            if (!consented(context) || !ScreenTime.managed(context) || !FamilyPolicy(context).guarded ||
+            if (!consented(context) || !ScreenTime.managed(context) ||
                 ScreenTime.allowedDuringTimeout(context) != null) return@execute
+            val policy = FamilyPolicy(context)
+            if (name.isNotEmpty() && ApkQueue(context).list().any {
+                    it["source"] == "play" && it["packageName"] == name && it["status"] == "approved"
+                }) {
+                if (!policy.guarded) return@execute
+                val message = runCatching {
+                    policy.allowApprovedPlayInstall(name)
+                    "Accord reçu. Touchez encore « Installer » dans Google Play sous 5 minutes."
+                }.getOrElse { it.message ?: "Impossible d’ouvrir l’installation Google Play." }
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+                return@execute
+            }
+            if (!policy.guarded) return@execute
             val message = try {
                 ApkQueue(context).submitPlay(name)
                 if (name.isEmpty()) "Tentative enregistrée. Partage la fiche avec Familly MDM pour demander l’accord."

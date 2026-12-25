@@ -63,6 +63,16 @@
             </intent-filter>
         </activity>
         <receiver android:name=".InstallResultReceiver" android:exported="false"/>
+        <receiver android:name=".PlayInstallGateReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="org.familly.mdm.EXPIRE_PLAY_INSTALL" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".CleanupResultReceiver" android:exported="false"/>
         <service android:name=".ScreenTimeService" android:exported="false"
             android:foregroundServiceType="systemExempted"/>

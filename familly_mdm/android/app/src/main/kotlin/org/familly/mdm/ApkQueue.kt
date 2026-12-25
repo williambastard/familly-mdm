@@ -217,9 +217,13 @@ internal class ApkStore(private val directory: File) {
             if (position == -1) return false
             val row = rows[position]
             val valid = when {
-                row["source"] == "play" -> from == "pending" && (to == "denied" ||
-                    to == "approved" && PlayStore.validPackage(row["packageName"] as String) &&
-                        row["sha256"] == PlayStore.digest(row["packageName"] as String))
+                row["source"] == "play" -> when {
+                    from == "pending" -> to == "denied" ||
+                        to == "approved" && PlayStore.validPackage(row["packageName"] as String) &&
+                            row["sha256"] == PlayStore.digest(row["packageName"] as String)
+                    from == "approved" -> to == "installed"
+                    else -> false
+                }
                 from == "pending" -> to == "installing" || to == "denied" || to == "failed"
                 from == "installing" -> to == "installed" || to == "failed"
                 else -> false
@@ -231,6 +235,13 @@ internal class ApkStore(private val directory: File) {
             if (to in terminal) File(directory, "$id.apk").delete()
             true
         }
+
+    fun markPlayInstalled(packageName: String): Boolean {
+        val request = list().firstOrNull {
+            it["source"] == "play" && it["packageName"] == packageName && it["status"] == "approved"
+        } ?: return false
+        return transition(request["id"] as String, "approved", "installed", "Installée depuis Google Play.")
+    }
 
     fun clearHistory() = synchronized(indexLock) {
         if (index.exists()) save(list().filter { it["status"] !in terminal })

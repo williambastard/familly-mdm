@@ -450,7 +450,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'Désactiver la protection sur plusieurs téléphones ?',
       'Les boutiques et les installations directes seront accessibles sans accord sur chaque téléphone sélectionné.',
       [], action: 'Continuer',
-    )) == null) return;
+    )) == null) {
+      return;
+    }
     await execute('setChildSettings', {
       'channels': targets,
       'settings': {...values, 'protected': copyProtection},
@@ -468,7 +470,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'Désactiver la protection ?',
       'Les boutiques et les installations directes seront accessibles sans accord sur ce téléphone.',
       [], action: 'Désactiver',
-    )) == null) return;
+    )) == null) {
+      return;
+    }
     await execute('setChildSettings', {
       'channels': [child['channel']],
       'settings': {

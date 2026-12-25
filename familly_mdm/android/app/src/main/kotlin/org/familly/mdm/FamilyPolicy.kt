@@ -14,12 +14,14 @@ import android.content.pm.VersionedPackage
 import android.net.Uri
 import android.os.Build
 import android.os.UserManager
-import android.os.SystemClock
 import android.util.Log
 
 /** This policy never targets the user's personal profile from a work profile. */
 class FamilyPolicy(private val context: Context) {
     companion object {
+        private const val PLAY_INSTALL_WINDOW_MS = 5 * 60_000L
+        private const val EXPIRE_PLAY_INSTALL = "org.familly.mdm.EXPIRE_PLAY_INSTALL"
+
         fun onProvisioned(context: Context) = FamilyPolicy(context).restore()
     }
 
@@ -29,11 +31,6 @@ class FamilyPolicy(private val context: Context) {
     private val pm = context.packageManager
     private val settings = context.getSharedPreferences("policy", Context.MODE_PRIVATE)
     private val playInstall = context.getSharedPreferences("play_install", Context.MODE_PRIVATE)
-
-    private companion object {
-        const val PLAY_INSTALL_WINDOW_MS = 5 * 60_000L
-        const val EXPIRE_PLAY_INSTALL = "org.familly.mdm.EXPIRE_PLAY_INSTALL"
-    }
 
     val owner get() = dpm.isDeviceOwnerApp(context.packageName)
     val debug get() = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -232,6 +229,17 @@ class PolicyRestoreReceiver : BroadcastReceiver() {
         ScreenTimeService.refresh(context)
         runCatching { policy.restore() }.onFailure {
             Log.e("FamillyMDM", "Échec de la restauration de la politique.", it)
+        }
+    }
+}
+
+class PlayInstallGateReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val policy = FamilyPolicy(context)
+        when (intent.action) {
+            "org.familly.mdm.EXPIRE_PLAY_INSTALL" -> policy.expirePlayInstallWindow()
+            Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REPLACED ->
+                intent.data?.schemeSpecificPart?.let(policy::completeApprovedPlayInstall)
         }
     }
 }
