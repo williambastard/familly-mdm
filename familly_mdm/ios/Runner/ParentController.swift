@@ -144,6 +144,14 @@ final class ParentController {
       guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
       result = try next.data.inbox.respond(
         channel: string("channel"), id: string("id"), approve: approve)
+    case "uninstallChildApp":
+      let channel = try string("channel")
+      let packageName = try string("packageName")
+      guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      let (id, message) = try next.data.inbox.uninstallCommand(channel: channel, packageName: packageName)
+      let auth = try next.data.inbox.relayCredential(channel: channel)
+      try await relay.put(channel: channel, id: id, message: message, auth: auth, session: network)
+      _ = try requireSession(started)
     case "relay":
       next.data.relay = try ParentRelay.configure(
         server: string("server"), token: string("token"), previous: next.data.relay)
@@ -251,11 +259,16 @@ final class ParentController {
     let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
     var next = try requireSession(started)
     var requested = Set<String>()
+    var inventoryChanged = false
     for message in messages where message.hasPrefix("F1.\(channel).") {
       // A stale or invalid envelope must not block other requests.
+      if (try? next.data.inbox.receiveInventory(message)) == true {
+        inventoryChanged = true
+        continue
+      }
       if let id = try? next.data.inbox.receive(message) { requested.insert(id) }
     }
-    if !requested.isEmpty { try save(next) }
+    if !requested.isEmpty || inventoryChanged { try save(next) }
 
     let answers = next.data.inbox.answers(channel: channel)
     guard !answers.isEmpty else { return }

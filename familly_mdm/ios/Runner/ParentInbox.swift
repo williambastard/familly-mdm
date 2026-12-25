@@ -14,6 +14,16 @@ struct ParentInbox: Codable {
     var name: String
     let key: Data
     var items: [Item] = []
+    var apps: [RemoteApp] = []
+  }
+
+  private struct RemoteApp: Codable {
+    let packageName: String
+    let label: String
+    let blocked: Bool
+    var row: [String: Any] {
+      ["packageName": packageName, "label": label, "blocked": blocked]
+    }
   }
 
   // Decode only request metadata. A request cannot set a local decision or sent flag.
@@ -71,9 +81,62 @@ struct ParentInbox: Codable {
     return proof.map { String(format: "%02x", $0) }.joined()
   }
 
-  var children: [[String: String]] {
+  var children: [[String: Any]] {
     phones.sorted { $0.value.name < $1.value.name }
-      .map { ["channel": $0.key, "name": $0.value.name] }
+      .map { ["channel": $0.key, "name": $0.value.name, "apps": $0.value.apps.map(\.row)] }
+  }
+
+  private func open(_ token: String, channel: String, key: Data, purpose: String) throws -> [String: Any] {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0] == "F1", parts[1] == channel else { throw Self.invalid }
+    let encoded = parts[2].replacingOccurrences(of: "-", with: "+")
+      .replacingOccurrences(of: "_", with: "/")
+    let padding = String(repeating: "=", count: (4 - encoded.utf8.count % 4) % 4)
+    guard let bytes = Data(base64Encoded: encoded + padding),
+      let box = try? AES.GCM.SealedBox(combined: bytes),
+      let body = try? AES.GCM.open(box, using: SymmetricKey(data: key),
+        authenticating: Data("familly/1/\(channel)/\(purpose)".utf8)),
+      let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    else { throw Self.invalid }
+    return json
+  }
+
+  private func seal(_ object: [String: Any], channel: String, key: Data, purpose: String) throws -> String {
+    let body = try JSONSerialization.data(withJSONObject: object)
+    let box = try AES.GCM.seal(body, using: SymmetricKey(data: key),
+      authenticating: Data("familly/1/\(channel)/\(purpose)".utf8))
+    guard let bytes = box.combined else { throw ParentError("Chiffrement impossible.") }
+    let encoded = bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    return "F1.\(channel).\(encoded)"
+  }
+
+  @discardableResult
+  mutating func receiveInventory(_ token: String) throws -> Bool {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0] == "F1", let channel = parts.dropFirst().first.map(String.init),
+      var phone = phones[channel] else { throw Self.invalid }
+    let body = try open(token, channel: channel, key: phone.key, purpose: "app-inventory")
+    guard let rows = body["apps"] as? [[String: Any]], rows.count <= 300 else { throw Self.invalid }
+    let apps = try rows.map { row -> RemoteApp in
+      guard let name = row["packageName"] as? String, Self.playListing(name) != nil,
+        let label = row["label"] as? String, !label.isEmpty,
+        let blocked = row["blocked"] as? Bool else { throw Self.invalid }
+      return RemoteApp(packageName: name, label: String(label.prefix(100)), blocked: blocked)
+    }
+    phone.apps = apps
+    phones[channel] = phone
+    return true
+  }
+
+  func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {
+    guard let phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
+      throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")
+    }
+    let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+    let message = try seal(["id": id, "packageName": packageName,
+      "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: channel, key: phone.key, purpose: "uninstall")
+    return (id, message)
   }
 
   func answers(channel: String) -> [(id: String, message: String, sent: Bool)] {

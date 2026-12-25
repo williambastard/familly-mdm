@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.app.PendingIntent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.VersionedPackage
@@ -111,18 +110,6 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
-    fun uninstallApp(name: String) {
-        requireOwner()
-        require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
-        val callbackIntent = Intent(context, RemoteUninstallReceiver::class.java)
-            .setData(Uri.fromParts("package", name, null))
-        val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-        val callback = PendingIntent.getBroadcast(context, name.hashCode(), callbackIntent,
-            mutable or PendingIntent.FLAG_ONE_SHOT)
-        pm.packageInstaller.uninstall(VersionedPackage(name, PackageInstaller.VERSION_CODE_HIGHEST),
-            callback.intentSender)
-    }
-
     fun applySyncedApps(rules: Map<String, Boolean>) {
         requireOwner()
         val installed = apps().associateBy { it["packageName"] as String }
@@ -135,16 +122,16 @@ class FamilyPolicy(private val context: Context) {
     }
 
     fun uninstallApp(name: String) {
+        requireOwner()
         require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
-        val callback = Intent(context, UninstallResultReceiver::class.java).setAction("org.familly.mdm.UNINSTALL_RESULT")
-        val pending = PendingIntent.getBroadcast(context, name.hashCode(), callback,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        pm.packageInstaller.uninstall(name, pending.intentSender)
+        val callbackIntent = Intent(context, RemoteUninstallReceiver::class.java)
+            .setData(Uri.fromParts("package", name, null))
+        val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val callback = PendingIntent.getBroadcast(context, name.hashCode(), callbackIntent,
+            mutable or PendingIntent.FLAG_ONE_SHOT)
+        pm.packageInstaller.uninstall(VersionedPackage(name, PackageInstaller.VERSION_CODE_HIGHEST),
+            callback.intentSender)
     }
-}
-
-class UninstallResultReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = Unit
 }
 
 class RemoteUninstallReceiver : BroadcastReceiver() {
