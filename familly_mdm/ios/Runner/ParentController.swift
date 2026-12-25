@@ -148,7 +148,17 @@ final class ParentController {
       let channel = try string("channel")
       let packageName = try string("packageName")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
-      try next.data.inbox.queueUninstall(channel: channel, packageName: packageName)
+      let (id, message) = try next.data.inbox.uninstallCommand(channel: channel, packageName: packageName)
+      let auth = try next.data.inbox.relayCredential(channel: channel)
+      try await relay.put(channel: channel, id: id, message: message, auth: auth, session: network)
+      _ = try requireSession(started)
+    case "setChildApp":
+      let channel = try string("channel")
+      let packageName = try string("packageName")
+      guard let blocked = arguments["blocked"] as? Bool, let relay = next.data.relay else {
+        throw ParentError("Action indisponible.")
+      }
+      try next.data.inbox.setAppBlocked(channel: channel, packageName: packageName, blocked: blocked)
       let policy = try next.data.inbox.appPolicy(channel: channel)
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
@@ -279,6 +289,9 @@ final class ParentController {
       _ = try requireSession(started)
     }
 
+    let policy = try next.data.inbox.appPolicy(channel: channel)
+    try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
+    _ = try requireSession(started)
     let answers = next.data.inbox.answers(channel: channel)
     guard !answers.isEmpty else { return }
     let delivered = try await Set(relay.get(channel: channel, direction: "answers", auth: auth, session: network))

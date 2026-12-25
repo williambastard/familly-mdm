@@ -17,6 +17,24 @@ struct ParentInbox: Codable {
     var apps: [RemoteApp] = []
     var uninstall: [String] = []
     var policyVersion: Int64 = 0
+    var rules: [String: Bool] = [:]
+
+    private enum CodingKeys: String, CodingKey { case name, key, items, apps, uninstall, policyVersion, rules }
+    init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
+         uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:]) {
+      self.name = name; self.key = key; self.items = items; self.apps = apps
+      self.uninstall = uninstall; self.policyVersion = policyVersion; self.rules = rules
+    }
+    init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      name = try values.decode(String.self, forKey: .name)
+      key = try values.decode(Data.self, forKey: .key)
+      items = try values.decodeIfPresent([Item].self, forKey: .items) ?? []
+      apps = try values.decodeIfPresent([RemoteApp].self, forKey: .apps) ?? []
+      uninstall = try values.decodeIfPresent([String].self, forKey: .uninstall) ?? []
+      policyVersion = try values.decodeIfPresent(Int64.self, forKey: .policyVersion) ?? 0
+      rules = try values.decodeIfPresent([String: Bool].self, forKey: .rules) ?? [:]
+    }
   }
 
   private struct RemoteApp: Codable, Equatable {
@@ -150,12 +168,31 @@ struct ParentInbox: Codable {
     }
   }
 
+  mutating func setAppBlocked(channel: String, packageName: String, blocked: Bool) throws {
+    guard var phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
+      throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")
+    }
+    phone.rules[packageName] = blocked
+    phone.policyVersion = max(Int64(Date().timeIntervalSince1970 * 1000), phone.policyVersion + 1)
+    phones[channel] = phone
+  }
+
+  func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {
+    guard let phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
+      throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")
+    }
+    let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+    let message = try seal(["id": id, "packageName": packageName,
+      "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: channel, key: phone.key, purpose: "uninstall")
+    return (id, message)
+  }
+
   func appPolicy(channel: String) throws -> (version: Int64, id: String, message: String) {
     guard let phone = phones[channel] else { throw Self.invalid }
     let version = max(phone.policyVersion, 1)
     let hex = String(version, radix: 16)
     let id = String(repeating: "0", count: max(0, 32 - hex.count)) + String(hex.suffix(32))
-    let message = try seal(["version": version, "packages": [String: Bool](),
+    let message = try seal(["version": version, "packages": phone.rules,
       "uninstall": phone.uninstall], channel: channel, key: phone.key, purpose: "app-policy")
     return (version, id, message)
   }
