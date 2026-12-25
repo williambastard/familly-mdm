@@ -33,7 +33,11 @@ class ParentMessagingService : FirebaseMessagingService() {
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .build()
-        getSystemService(NotificationManager::class.java).notify(7102, notification)
+        try {
+            getSystemService(NotificationManager::class.java).notify(7102, notification)
+        } catch (_: SecurityException) {
+            // Permission was revoked. The request remains available in the inbox.
+        }
     }
 }
 
@@ -48,7 +52,7 @@ class PushRegistrationJob : JobService() {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build()
             // The next foreground sync retries if Android refuses the job.
-            runCatching { if (jobs.getPendingJob(ID) == null) jobs.schedule(job) }
+            if (jobs.getPendingJob(ID) == null) runCatching { jobs.schedule(job) }
         }
     }
 

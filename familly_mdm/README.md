@@ -35,6 +35,14 @@ Les demandes, les associations et la configuration du relais sont chiffrées loc
 
 Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Les réglages de temps et d’appels se font localement. L’association à distance sert à valider les APK.
 
+## Vérifier les mises à jour de Familly MDM
+
+Sur Android, la version de diffusion configurée avec le serveur MDM vérifie les mises à jour toutes les heures. Android peut reporter le contrôle pour économiser la batterie ou attendre une connexion.
+
+Dans **Espace parent → Réglages → Ce téléphone**, touchez **Vérifier les mises à jour**. L’application affiche la date du contrôle et indique si elle est à jour, si une version plus récente est disponible ou si la vérification a échoué. Ce bouton ne télécharge pas l’APK et ne décale pas la prochaine vérification automatique.
+
+L’installation automatique reste réservée aux appareils entièrement gérés avec **Contrôler les installations** activé. Sur l’Android du parent ou en mode limité, installez manuellement [le nouvel APK](https://mdm.corevault.fr/familly-mdm.apk).
+
 ## Déployer avec Coolify
 
 Le [guide Coolify](docs/coolify.md) explique la publication de l’APK signé sur chaque push vers `main`, la génération du QR d’inscription et la mise à jour automatique du gestionnaire sur les appareils entièrement gérés. Le téléphone du parent reçoit les mises à jour par installation manuelle. Le [guide des exercices](docs/exercices.md) explique comment modifier une matière et diffuser le catalogue indépendamment de l’APK.

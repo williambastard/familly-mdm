@@ -174,6 +174,31 @@ void main() {
     expect(calls, isEmpty);
   });
 
+  testWidgets('Le code reste lisible et modifiable pendant la saisie', (
+    tester,
+  ) async {
+    await open(tester);
+    tester.view.physicalSize = const Size(320, 568);
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).last;
+    await tester.enterText(field, _code.substring(0, 9));
+    final eye = find.byTooltip('Afficher le code');
+    await tester.ensureVisible(eye);
+    await tester.tap(eye);
+    await tester.pumpAndSettle();
+    expect(codeField(tester).controller!.text, _code.substring(0, 9));
+    expect(codeField(tester).obscureText, isFalse);
+    final firstLineHeight = tester.getSize(field).height;
+    await tester.enterText(field, _code);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(field).height, greaterThan(firstLineHeight));
+    expect(codeField(tester).obscureText, isFalse);
+    await toggle(tester);
+    expect(calls, isEmpty);
+    await _tap(tester, 'Associer');
+    expect(calls.single.arguments, {'name': 'Léo', 'code': _code});
+  });
+
   testWidgets('Le verrouillage ferme la caméra et ignore un résultat tardif', (
     tester,
   ) async {

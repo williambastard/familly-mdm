@@ -33,6 +33,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   RowData? state;
   List<RowData>? apps;
   String? failure;
+  // A new EntryForm clears passwords on pause. Keep the role outside that form.
+  bool? setupParent;
   bool unlocking = false;
   bool busy = false;
   final pendingChecks = <String>{};
@@ -168,8 +170,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (!mounted || epoch != started || result == null) return;
       if (admin && result['admin'] != true) conceal();
       setState(() {
+        if (!parent && result['parent'] == true) tab = 0;
         state = result;
         failure = null;
+        if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
       refresh?.cancel();
@@ -435,6 +439,22 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     await execute('change', {'current': values[0], 'password': values[1]});
   }
 
+  Future<void> switchToParent() async {
+    final started = epoch;
+    final confirmed = await prompt(
+      const Prompt(
+        'Passer en mode Parent ?',
+        'Vous pourrez associer le téléphone de votre enfant et répondre à ses demandes. '
+        'Votre mot de passe reste le même. Les demandes locales ne seront plus affichées.',
+        [],
+        action: 'Confirmer',
+      ),
+    );
+    if (confirmed != null && mounted && started == epoch && admin) {
+      await execute('switchToParent');
+    }
+  }
+
   Future<void> protection(bool active) async {
     if (!active &&
         await prompt(
@@ -461,7 +481,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ? 'Toute nouvelle demande doit être validée par un parent avant l’installation.'
         : owner
         ? 'Les installations sont possibles sans accord. Réactivez la protection dans les réglages.'
-        : 'Android n’a pas confié la gestion de ce téléphone à Familly MDM. Les installations externes restent possibles.',
+        : 'Ce téléphone est en mode Enfant. Les installations externes restent possibles.',
     warning: !guarded,
     icon: guarded ? Icons.verified_user_outlined : Icons.info_outline,
   );
@@ -673,6 +693,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (!parent || canCheckUpdates)
       const SectionTitle('Ce téléphone'),
     if (!parent) ...[
+      if (!owner)
+        option(
+          'Passer en mode Parent',
+          Icons.person_outline,
+          switchToParent,
+          'Ce téléphone est actuellement en mode Enfant.',
+        ),
       if (time != null) ...[
         option(
           'Temps d’écran',
@@ -810,10 +837,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           create: !configured,
           owner: owner,
           parentOnly: parentOnly,
+          parentChoice: setupParent,
+          onRoleChanged: (value) => setState(() => setupParent = value),
           onSubmit: (password, parent, cleanup) =>
               execute(configured ? 'unlock' : 'create', {
                 'password': password,
-                'parent': parent,
+                if (!configured) 'parent': parent,
                 if (!configured && owner) 'cleanup': cleanup,
               }),
         ),

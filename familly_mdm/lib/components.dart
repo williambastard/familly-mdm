@@ -152,11 +152,15 @@ class EntryForm extends StatefulWidget {
     required this.create,
     required this.owner,
     required this.parentOnly,
+    required this.parentChoice,
+    required this.onRoleChanged,
     required this.onSubmit,
   });
   final bool create;
   final bool owner;
   final bool parentOnly;
+  final bool? parentChoice;
+  final ValueChanged<bool> onRoleChanged;
   final void Function(String password, bool parent, bool cleanup) onSubmit;
   @override
   State<EntryForm> createState() => _EntryFormState();
@@ -165,7 +169,8 @@ class EntryForm extends StatefulWidget {
 class _EntryFormState extends State<EntryForm> {
   final password = TextEditingController();
   final confirm = TextEditingController();
-  bool parent = false;
+  bool get chooseRole => widget.create && !widget.owner && !widget.parentOnly;
+  bool get needsRole => chooseRole && widget.parentChoice == null;
   bool cleanup = true;
   bool obscure = true;
   String? error;
@@ -178,6 +183,7 @@ class _EntryFormState extends State<EntryForm> {
   }
 
   void submit() {
+    if (needsRole) return;
     if (widget.create &&
         (password.text.trim().isEmpty ||
             password.text.length < 10 ||
@@ -196,7 +202,11 @@ class _EntryFormState extends State<EntryForm> {
         error = null;
         obscure = true;
       });
-      widget.onSubmit(value, widget.parentOnly || parent, cleanup);
+      widget.onSubmit(
+        value,
+        widget.parentOnly || (chooseRole && widget.parentChoice == true),
+        cleanup,
+      );
     }
   }
 
@@ -205,17 +215,21 @@ class _EntryFormState extends State<EntryForm> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       BannerPanel(
-        widget.create && !widget.parentOnly
-            ? 'Bienvenue en famille'
-            : 'Espace parent',
+        !widget.create || widget.parentOnly
+            ? 'Espace parent'
+            : widget.owner
+            ? 'Téléphone de l’enfant'
+            : 'Bienvenue en famille',
         !widget.create
             ? 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.'
             : widget.parentOnly
             ? 'Créez un mot de passe sur cet iPhone. Associez ensuite le téléphone Android de votre enfant pour répondre à ses demandes d’installation.'
-            : 'Créez le compte administrateur de ce téléphone. Gardez le mot de passe pour vous.',
+            : widget.owner
+            ? 'Android a confié la gestion de ce téléphone à Familly MDM. Seul le mode Enfant est disponible.'
+            : 'Choisissez le rôle de ce téléphone, puis créez votre mot de passe administrateur.',
         icon: widget.create ? Icons.home_outlined : Icons.lock_outline,
       ),
-      if (widget.create && !widget.owner && !widget.parentOnly) ...[
+      if (chooseRole) ...[
         const SectionTitle('À qui est ce téléphone ?'),
         SegmentedButton<bool>(
           segments: const [
@@ -230,17 +244,18 @@ class _EntryFormState extends State<EntryForm> {
               icon: Icon(Icons.person_outline),
             ),
           ],
-          selected: {parent},
-          showSelectedIcon: false,
-          onSelectionChanged: (v) => setState(() => parent = v.single),
+          selected: {?widget.parentChoice},
+          emptySelectionAllowed: needsRole,
+          onSelectionChanged: (v) => widget.onRoleChanged(v.single),
         ),
         const SizedBox(height: 10),
-        Text(
-          parent
-              ? 'Vous pourrez répondre aux demandes des téléphones associés.'
-              : 'Mode limité. Pour bloquer les installations, Android doit désigner Familly MDM comme propriétaire de l’appareil.',
-          style: TextStyle(color: parent ? forest : amber, height: 1.4),
-        ),
+        if (widget.parentChoice case final bool parent)
+          Text(
+            parent
+                ? 'Mode Parent · Associez le téléphone de votre enfant pour répondre à ses demandes.'
+                : 'Mode limité · Ce téléphone pourra envoyer des demandes au parent. Les installations resteront possibles.',
+            style: TextStyle(color: parent ? forest : amber, height: 1.4),
+          ),
       ],
       if (widget.create && widget.owner) ...[
         space,
@@ -259,6 +274,7 @@ class _EntryFormState extends State<EntryForm> {
           style: TextStyle(color: forest, height: 1.4),
         ),
       ],
+      if (!needsRole) ...[
       const SizedBox(height: 23),
       TextField(
         controller: password,
@@ -308,6 +324,7 @@ class _EntryFormState extends State<EntryForm> {
         onPressed: submit,
         child: Text(widget.create ? 'Créer le compte' : 'Déverrouiller'),
       ),
+      ],
     ],
   );
 }
