@@ -20,7 +20,9 @@ final class ParentInboxTests: XCTestCase {
     for approve in [false, true] {
       var inbox = ParentInbox()
       try inbox.addChild(name: " Enfant ", code: code.uppercased())
-      XCTAssertEqual(inbox.children, [["name": "Enfant", "channel": channel]])
+      XCTAssertEqual(inbox.children.count, 1)
+      XCTAssertEqual(inbox.children.first?["name"] as? String, "Enfant")
+      XCTAssertEqual(inbox.children.first?["channel"] as? String, channel)
       XCTAssertEqual(inbox.channels, [channel])
       XCTAssertEqual(try inbox.receive(token), id)
       XCTAssertEqual(inbox.requests.first?["label"] as? String, "École")
