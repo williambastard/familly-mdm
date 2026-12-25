@@ -9,6 +9,9 @@
 .tags*
 **/.vagrant/
 **/DerivedData/
+*.mobileprovision
+*.xcarchive
+*.ipa
 Icon?
 **/Pods/
 **/.symlinks/

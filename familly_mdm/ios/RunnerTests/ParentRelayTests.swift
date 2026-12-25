@@ -28,7 +28,7 @@ final class ParentRelayTests: XCTestCase {
     XCTAssertNil(try ParentRelay.configure(server: "  ", token: "", previous: previous))
     for bad in ["http://relay.example", "https://user:pass@relay.example", "https:///",
                 "https://relay.example:65536", relayBase + "?", relayBase + "#private"] {
-      XCTAssertThrowsError(try relay(bad))
+      XCTAssertThrowsError(try ParentRelay.configure(server: bad, token: relayToken, previous: nil))
     }
     for bad in ["", String(relayToken.dropLast()), relayToken + " ", relayToken + "\n", relayToken + "é"] {
       XCTAssertThrowsError(try ParentRelay.configure(server: relayBase, token: bad, previous: nil))

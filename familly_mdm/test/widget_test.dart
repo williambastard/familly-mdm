@@ -273,6 +273,10 @@ void main() {
       await transition(_time);
       expect(find.text('Time Out !'), findsNothing);
       expect(find.text('Demander une application'), findsOneWidget);
+      await _tap(tester, 'Espace parent');
+      await transition(_timeout);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Appel d’urgence'), findsOneWidget);
     },
   );
 
@@ -296,6 +300,7 @@ void main() {
         '06 12 34 56 78\n+442079460000',
       );
       await _tap(tester, 'Gagner du temps');
+      expect(find.text('10'), findsOneWidget);
       await _tap(tester, 'CE2');
       await _tap(tester, '4ᵉ');
       await tester.enterText(find.byType(TextFormField).last, '9');

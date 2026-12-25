@@ -1,6 +1,6 @@
 # Familly MDM
 
-Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran, propose des exercices et contrôle les installations. Le même APK sert aux deux téléphones. Le compte administrateur et son mot de passe sont locaux à chaque téléphone.
+Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran, propose des exercices et contrôle les installations. Le parent peut répondre aux demandes d’installation depuis un Android ou un [iPhone avec Familly Parent](#utiliser-familly-parent-sur-iphone). Le compte administrateur et son mot de passe sont locaux à chaque téléphone.
 
 **Sauvegardez vos données avant la création du compte sur un téléphone entièrement géré.** L’option **Nettoyer ce téléphone** est cochée par défaut. Elle désinstalle les applications utilisateur avec leurs données. Décochez-la avant de créer le compte si vous souhaitez les garder.
 
@@ -12,9 +12,18 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 | --- | --- |
 | Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Nettoyage initial, temps d’écran, appels autorisés pendant la pause, exercices, installation contrôlée et suspension des applications. |
 | Enfant, installation ordinaire | Mode limité aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
-| Parent | Installation ordinaire. Choisir **Parent** au premier lancement. Associer les téléphones des enfants et répondre aux demandes. Aucun droit de gestion complète nécessaire sur ce téléphone. |
+| Parent sur Android | Installer le même APK que sur l’Android de l’enfant. Choisir **Parent** au premier lancement. Associer les téléphones des enfants et répondre aux demandes. |
+| Parent sur iPhone | Installer **Familly Parent** avec Xcode. L’application s’ouvre directement dans l’espace parent. |
 
-Suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
+Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
+
+## Utiliser Familly Parent sur iPhone
+
+1. Si l’application est déjà installée, ouvrez **Familly Parent**. Sinon, sur un Mac avec Flutter et Xcode, lancez `flutter pub get` puis `open ios/Runner.xcworkspace`. Dans **Runner → Signing & Capabilities**, sélectionnez votre équipe Apple. Sélectionnez l’iPhone jumelé puis lancez `flutter run --release -d <identifiant>` avec son identifiant fourni par `flutter devices`. Suivez [le guide Flutter pour iOS](https://docs.flutter.dev/platform-integration/ios/setup) si l’iPhone demande une autorisation.
+2. Créez le mot de passe de l’iPhone. Sur l’Android de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur l’iPhone, touchez **Associer un téléphone**, donnez-lui un nom et saisissez le code en privé.
+3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly Parent. L’application se verrouille en arrière-plan et après deux minutes.
+
+Les demandes, les associations et la configuration du relais sont chiffrées localement et exclues des sauvegardes de l’iPhone. Conservez votre mot de passe. L’APK, le temps d’écran, les exercices et les réglages des appels restent sur l’Android de l’enfant. L’iPhone ne demande aucun profil de gestion MDM.
 
 ## Préparer le téléphone de l’enfant
 
@@ -78,6 +87,12 @@ FAMILLY_UPDATE_ORIGIN=https://mdm.corevault.fr \
   flutter build apk --release --build-number="$(($(date +%s) - 1577836800))"
 ```
 
+Pour **Familly Parent sur iPhone**, Xcode utilise la signature automatique avec une identité **Apple Development** de l’équipe configurée pour `org.familly.mdm.parent`. Sur le Mac connecté au compte développeur, lancez la commande suivante pour générer l’IPA dans `build/ios/ipa/`. Seuls les appareils enregistrés dans le [profil de développement Apple](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) peuvent installer cette version.
+
+```sh
+flutter build ipa --release --export-method development
+```
+
 Pour exécuter les contrôles du projet, lancez les commandes suivantes.
 
 ```sh
@@ -88,6 +103,6 @@ python3 -B -m unittest discover -s tool -v
 python3 -B -m unittest discover -s relay -v
 ```
 
-L’interface Flutter se trouve dans `lib/`. Le canal natif et la gestion Android sont dans `android/app/src/main/kotlin/org/familly/mdm/`. Les tests Flutter simulent le canal natif. Les tests JVM couvrent le compte, les fichiers, les décisions et le client HTTPS. Les tests Python vérifient le relais sur l’interface locale.
+L’interface Flutter se trouve dans `lib/`. Le canal natif et la gestion Android sont dans `android/app/src/main/kotlin/org/familly/mdm/`. Le mode parent iOS se trouve dans `ios/Runner/`. Les tests Flutter simulent le canal natif. Dans Xcode, ouvrez `ios/Runner.xcworkspace`, sélectionnez un simulateur iPhone et utilisez **Product → Test** pour tester le compte, les messages Android et le client HTTPS. Les tests JVM couvrent le compte, les fichiers, les décisions et le client HTTPS. Les tests Python vérifient le relais sur l’interface locale.
 
 Code distribué sous [licence MIT](LICENSE).

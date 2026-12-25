@@ -66,7 +66,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     channel.setMethodCallHandler((call) async {
       if (call.method != 'timeChanged' || !mounted || state == null) return;
       final before = timedOut;
-      setState(() => state = {...state!, 'time': call.arguments});
+      setState(() {
+        state = {...state!, 'time': call.arguments};
+        if (timedOut && !before) unlocking = false;
+      });
       if (timedOut && !before) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
