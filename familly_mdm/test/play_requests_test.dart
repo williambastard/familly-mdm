@@ -39,8 +39,7 @@ class _FakeWebViewPlatform extends WebViewPlatform {
 }
 
 class _FakeNavigationDelegate extends PlatformNavigationDelegate {
-  _FakeNavigationDelegate(PlatformNavigationDelegateCreationParams params)
-    : super.implementation(params);
+  _FakeNavigationDelegate(super.params) : super.implementation();
 
   ProgressCallback? progress;
   PageEventCallback? pageFinished;
@@ -62,8 +61,7 @@ class _FakeNavigationDelegate extends PlatformNavigationDelegate {
 }
 
 class _FakeWebViewController extends PlatformWebViewController {
-  _FakeWebViewController(PlatformWebViewControllerCreationParams params)
-    : super.implementation(params);
+  _FakeWebViewController(super.params) : super.implementation();
 
   _FakeNavigationDelegate? delegate;
 
@@ -88,8 +86,7 @@ class _FakeWebViewController extends PlatformWebViewController {
 }
 
 class _FakeWebViewWidget extends PlatformWebViewWidget {
-  _FakeWebViewWidget(PlatformWebViewWidgetCreationParams params)
-    : super.implementation(params);
+  _FakeWebViewWidget(super.params) : super.implementation();
 
   @override
   Widget build(BuildContext context) => const SizedBox.expand();
