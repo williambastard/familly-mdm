@@ -42,10 +42,13 @@ class AdminAuth internal constructor(
         check(unlocked) { "Session verrouillée. Saisissez votre mot de passe." }
     }
 
-    fun create(password: String) {
+    fun create(password: String, saveRole: () -> Unit = {}) {
         val start = generation
         check(!configured) { "Le compte administrateur existe déjà." }
         val account = newAccount(password)
+        checkGeneration(start)
+        // The account file marks setup complete. Never create it without its role.
+        saveRole()
         checkGeneration(start)
         save(account)
         open(start)

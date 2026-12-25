@@ -114,6 +114,11 @@ class _Phone {
         state['admin'] = true;
       case 'lock':
         state['admin'] = false;
+      case 'switchToParent':
+        expect(state['admin'], isTrue);
+        expect(state['owner'], isFalse);
+        expect(state['parent'], isFalse);
+        state['parent'] = true;
       case 'setTime':
         state['time'] = {..._time, ...call.arguments as Map};
       case 'checkAppUpdate':
@@ -228,6 +233,8 @@ void main() {
       'cleanup': true,
     });
     expect(find.text('Applications'), findsWidgets);
+    await _tap(tester, 'Réglages');
+    expect(find.text('Passer en mode Parent'), findsNothing);
   });
 
   testWidgets('Un parent peut conserver les applications à l’inscription', (
@@ -501,9 +508,17 @@ void main() {
   ) async {
     final phone = _Phone(configured: false, owner: false);
     await phone.start(tester);
-    expect(find.textContaining('Mode limité'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Créer le compte'), findsNothing);
     await _tap(tester, 'Parent');
-    expect(find.textContaining('Mode limité'), findsNothing);
+    await tester.enterText(find.byType(TextField).first, _password);
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Mode Parent'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      isEmpty,
+    );
     await _create(tester);
     expect(phone.actions.single.method, 'create');
     expect(phone.actions.single.arguments, {
@@ -512,7 +527,57 @@ void main() {
     });
     expect(find.text('Demander une application'), findsNothing);
     expect(find.text('Associer un téléphone'), findsOneWidget);
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    expect(find.text('Déverrouiller'), findsOneWidget);
+    expect(find.text('Demander une application'), findsNothing);
   });
+
+  testWidgets('Enfant reste un choix explicite sur un Android non géré', (
+    tester,
+  ) async {
+    final phone = _Phone(configured: false, owner: false);
+    await phone.start(tester);
+    await _tap(tester, 'Parent');
+    await _tap(tester, 'Enfant');
+    expect(find.textContaining('Mode limité'), findsOneWidget);
+    await _create(tester);
+    expect(phone.actions.single.arguments, {
+      'password': _password,
+      'parent': false,
+    });
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    expect(find.text('Demander une application'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Le parent corrige le rôle après une mise à jour sans recréer son compte',
+    (tester) async {
+      final phone = _Phone(owner: false);
+      await phone.start(tester);
+      expect(find.text('Demander une application'), findsOneWidget);
+      expect(find.text('Passer en mode Parent'), findsNothing);
+      await _unlock(tester);
+      await _tap(tester, 'Réglages');
+      await _tap(tester, 'Passer en mode Parent');
+      await _tap(tester, 'Annuler');
+      expect(phone.actions.single.method, 'unlock');
+      await _tap(tester, 'Passer en mode Parent');
+      await _tap(tester, 'Confirmer');
+      expect(phone.actions.last.method, 'switchToParent');
+      expect(find.text('Associer un téléphone'), findsOneWidget);
+      expect(find.text('Téléphones'), findsOneWidget);
+      expect(find.text('Applications'), findsNothing);
+      _backgroundAndResume(tester, phone);
+      await tester.pumpAndSettle();
+      expect(find.text('Demander une application'), findsNothing);
+      await _unlock(tester, parent: true);
+      expect(find.text('Associer un téléphone'), findsOneWidget);
+      await _tap(tester, 'Réglages');
+      expect(find.text('Passer en mode Parent'), findsNothing);
+    },
+  );
 
   testWidgets('L’iPhone crée uniquement un compte parent et associe Android', (
     tester,

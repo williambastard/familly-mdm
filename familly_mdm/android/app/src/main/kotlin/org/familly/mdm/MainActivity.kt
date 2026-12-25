@@ -15,6 +15,15 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
+// Child requests and the local pairing key cannot be managed from the parent dashboard.
+internal fun checkParentMode(owner: Boolean, linked: Boolean, requests: List<Map<String, Any>>) {
+    check(!owner) { "Ce téléphone est entièrement géré et doit rester en mode Enfant." }
+    check(requests.none { it["status"] == "pending" || it["status"] == "installing" }) {
+        "Terminez les demandes en cours avant de changer de rôle."
+    }
+    check(!linked) { "Dans Réglages, révoquez d’abord le code d’association de ce téléphone." }
+}
+
 class MainActivity : FlutterActivity() {
     companion object {
         internal val worker = Executors.newSingleThreadExecutor()
@@ -33,7 +42,8 @@ class MainActivity : FlutterActivity() {
     private val remote by lazy { RemoteApprovals(applicationContext) }
     private val installer by lazy { ApprovedInstaller(applicationContext) }
     private val config by lazy { getSharedPreferences("device", MODE_PRIVATE) }
-    private val parent get() = !policy.owner && config.getBoolean("parent", false)
+    private val parent get() = !policy.owner && auth.configured && config.getBoolean("parent", false)
+
     private var picker: MethodChannel.Result? = null
     @Volatile private var sharedPackage = ""
     private class ParentPermission(val permission: String, val result: MethodChannel.Result) {
@@ -189,7 +199,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun requestParentPermission(permission: String, result: MethodChannel.Result) {
-        if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null) {
+        if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null ||
+            permission == Manifest.permission.POST_NOTIFICATIONS && !BuildConfig.FIREBASE_CONFIGURED) {
             result.success(false)
             return
         }
@@ -321,14 +332,21 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun saveRole(asParent: Boolean) {
+        if (asParent) checkParentMode(policy.owner, remote.linked, queue.list())
+        check(config.edit().putBoolean("parent", asParent).commit()) {
+            "Impossible d’enregistrer le rôle de ce téléphone."
+        }
+    }
+
     private fun handle(call: MethodCall): Any {
         fun string(key: String) = requireNotNull(call.argument<String>(key))
         fun bool(key: String) = requireNotNull(call.argument<Boolean>(key))
         when (call.method) {
             "state" -> return snapshot()
             "create" -> {
-                auth.create(string("password"))
-                check(config.edit().putBoolean("parent", !policy.owner && bool("parent")).commit())
+                val asParent = bool("parent")
+                auth.create(string("password")) { saveRole(asParent) }
                 ScreenTimeService.refresh(this)
                 ExerciseUpdates.refreshIfDue(this)
                 if (policy.owner && call.argument<Boolean>("cleanup") != false) {
@@ -407,6 +425,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         return when (call.method) {
+            "switchToParent" -> saveRole(true)
             "setTime" -> {
                 ScreenTime.configure(this, TimeRules(
                     minutes = requireNotNull(call.argument<Int>("minutes")),

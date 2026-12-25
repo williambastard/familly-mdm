@@ -275,55 +275,55 @@ class _EntryFormState extends State<EntryForm> {
         ),
       ],
       if (!needsRole) ...[
-      const SizedBox(height: 23),
-      TextField(
-        controller: password,
-        obscureText: obscure,
-        enableSuggestions: false,
-        autocorrect: false,
-        textInputAction: widget.create
-            ? TextInputAction.next
-            : TextInputAction.done,
-        onSubmitted: widget.create ? null : (_) => submit(),
-        decoration: InputDecoration(
-          labelText: 'Mot de passe administrateur',
-          helperText: widget.create ? '10 à 128 caractères' : null,
-          suffixIcon: IconButton(
-            tooltip: obscure ? 'Afficher' : 'Masquer',
-            onPressed: () => setState(() => obscure = !obscure),
-            icon: Icon(
-              obscure
-                  ? Icons.visibility_outlined
-                  : Icons.visibility_off_outlined,
+        const SizedBox(height: 23),
+        TextField(
+          controller: password,
+          obscureText: obscure,
+          enableSuggestions: false,
+          autocorrect: false,
+          textInputAction: widget.create
+              ? TextInputAction.next
+              : TextInputAction.done,
+          onSubmitted: widget.create ? null : (_) => submit(),
+          decoration: InputDecoration(
+            labelText: 'Mot de passe administrateur',
+            helperText: widget.create ? '10 à 128 caractères' : null,
+            suffixIcon: IconButton(
+              tooltip: obscure ? 'Afficher' : 'Masquer',
+              onPressed: () => setState(() => obscure = !obscure),
+              icon: Icon(
+                obscure
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+              ),
             ),
           ),
         ),
-      ),
-      if (widget.create) ...[
-        space,
-        TextField(
-          controller: confirm,
-          obscureText: true,
-          enableSuggestions: false,
-          autocorrect: false,
-          decoration: const InputDecoration(
-            labelText: 'Confirmer le mot de passe',
+        if (widget.create) ...[
+          space,
+          TextField(
+            controller: confirm,
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Confirmer le mot de passe',
+            ),
+            onSubmitted: (_) => submit(),
           ),
-          onSubmitted: (_) => submit(),
-        ),
-      ],
-      if (error != null) ...[
+        ],
+        if (error != null) ...[
+          space,
+          Text(
+            error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
         space,
-        Text(
-          error!,
-          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        FilledButton(
+          onPressed: submit,
+          child: Text(widget.create ? 'Créer le compte' : 'Déverrouiller'),
         ),
-      ],
-      space,
-      FilledButton(
-        onPressed: submit,
-        child: Text(widget.create ? 'Créer le compte' : 'Déverrouiller'),
-      ),
       ],
     ],
   );

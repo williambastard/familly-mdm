@@ -39,9 +39,11 @@ class AppRequest extends StatelessWidget {
     String two(int value) => value.toString().padLeft(2, '0');
     final time =
         '${two(date.day)}/${two(date.month)} à ${two(date.hour)} h ${two(date.minute)}';
-    final size = play ? '' : ((item['size'] as int) / (1024 * 1024))
-        .toStringAsFixed(2)
-        .replaceAll('.', ',');
+    final size = play
+        ? ''
+        : ((item['size'] as int) / (1024 * 1024))
+              .toStringAsFixed(2)
+              .replaceAll('.', ',');
     return Panel(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -77,10 +79,11 @@ class AppRequest extends StatelessWidget {
                           fontSize: 17,
                         ),
                       ),
-                      if (!unidentified) Text(
-                        '${item['packageName']}',
-                        style: const TextStyle(fontSize: 13),
-                      ),
+                      if (!unidentified)
+                        Text(
+                          '${item['packageName']}',
+                          style: const TextStyle(fontSize: 13),
+                        ),
                     ],
                   ),
                 ),
@@ -96,7 +99,14 @@ class AppRequest extends StatelessWidget {
                     : 'Dans le Play Store, partage la fiche avec Familly MDM pour demander l’accord.',
               )
             else if (play) ...[
-              const Text('Installation à terminer avec un parent sur le téléphone de l’enfant.'),
+              if (item['status'] == 'pending')
+                const Text(
+                  'Après accord, un parent devra terminer l’installation sur le téléphone de l’enfant.',
+                )
+              else if (item['status'] == 'approved' && item['child'] != null)
+                const Text(
+                  'Accord donné. L’installation reste à faire sur le téléphone de l’enfant.',
+                ),
               if (openPlay != null)
                 TextButton.icon(
                   onPressed: openPlay,
@@ -122,24 +132,25 @@ class AppRequest extends StatelessWidget {
             if (item['sent'] == true)
               const Text('Réponse transmise au relais.'),
             if (decide != null) ...[
-              if (!play) ExpansionTile(
-                title: const Text(
-                  'Empreintes SHA-256',
-                  style: TextStyle(fontSize: 14),
-                ),
-                tilePadding: EdgeInsets.zero,
-                childrenPadding: const EdgeInsets.only(bottom: 12),
-                expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Fichier\n${item['sha256']}\n\nCertificat de signature\n${item['signerSha256']}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontFamily: 'monospace',
-                    ),
+              if (!play)
+                ExpansionTile(
+                  title: const Text(
+                    'Empreintes SHA-256',
+                    style: TextStyle(fontSize: 14),
                   ),
-                ],
-              ),
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(bottom: 12),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Fichier\n${item['sha256']}\n\nCertificat de signature\n${item['signerSha256']}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ),
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -150,12 +161,13 @@ class AppRequest extends StatelessWidget {
                     ),
                   ),
                   if (!unidentified) const SizedBox(width: 10),
-                  if (!unidentified) Expanded(
-                    child: FilledButton(
-                      onPressed: limited ? null : () => decide!(true),
-                      child: const Text('Autoriser'),
+                  if (!unidentified)
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: limited ? null : () => decide!(true),
+                        child: const Text('Autoriser'),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ],

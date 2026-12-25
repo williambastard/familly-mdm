@@ -4,7 +4,7 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 
 **Sauvegardez vos données avant la création du compte sur un téléphone entièrement géré.** L’option **Nettoyer ce téléphone** est cochée par défaut. Elle désinstalle les applications utilisateur avec leurs données. Décochez-la avant de créer le compte si vous souhaitez les garder.
 
-**Essayez d’abord le projet sur un émulateur dédié.** L’application ne récupère pas les tentatives d’achat ou de téléchargement du Play Store. Sur un appareil géré, Android bloque les installations ordinaires, y compris celles des boutiques. L’enfant doit ouvrir Familly MDM et sélectionner un APK complet provenant d’une source vérifiée. Le parent voit le paquet, sa version, sa taille et les empreintes du fichier et du premier certificat de signature. Ces informations ne garantissent pas la fiabilité du logiciel.
+**Essayez d’abord le projet sur un émulateur dédié.** Sur un appareil entièrement géré, Android bloque les installations ordinaires. L’enfant peut [demander une application depuis Google Play](#demandes-google-play-et-notifications) ou sélectionner un APK complet dans Familly MDM. Seul un APK vérifié et approuvé peut être installé automatiquement. Le parent voit le paquet, sa version, sa taille et les empreintes du fichier et du premier certificat de signature. Ces informations ne garantissent pas la fiabilité du logiciel.
 
 ## Choisir le mode de gestion
 
@@ -16,6 +16,14 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 | Parent sur iPhone | Installer **Familly Parent** avec Xcode. L’application s’ouvre directement dans l’espace parent. |
 
 Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
+
+### Le téléphone du parent affiche « Demander une application »
+
+Le même APK sert aux deux rôles sur Android. Une mise à jour conserve le rôle déjà enregistré. Si l’écran indique **Mode limité** sur votre propre téléphone, ouvrez **Espace parent**, saisissez le mot de passe local, puis choisissez **Réglages → Passer en mode Parent → Confirmer**. Vous conservez le mot de passe et voyez **Associer un téléphone**. Les anciennes demandes locales restent sur l’appareil et ne sont plus affichées.
+
+Si l’application signale des demandes en cours, terminez-les avant de changer de rôle. Si vous avez généré un code d’association sur ce téléphone par erreur, utilisez **Réglages → Révoquer le code** sur ce téléphone uniquement. Ne révoquez pas le code de l’enfant.
+
+**Accord parental requis** ou **Contrôle désactivé** indique que Familly MDM gère entièrement ce téléphone. Il reste en mode Enfant. Installez l’APK normalement sur le téléphone du parent, sans scanner le QR d’inscription Android.
 
 ## Utiliser Familly Parent sur iPhone
 
@@ -33,7 +41,7 @@ Les demandes, les associations et la configuration du relais sont chiffrées loc
 4. **Activez éventuellement Gagner du temps.** Choisissez le niveau du CE2 à la 4ᵉ et le nombre de minutes gagnées. À l’épuisement du quota, cinq bonnes réponses donnent un bonus. Une erreur change la question et conserve les réussites. Par défaut, le bonus est accordé une fois par cycle. **Répéter le bonus** permet de gagner de nouveau du temps après cinq autres réussites. Changer de niveau ou désactiver les exercices remet à zéro la série en cours.
 5. **Consultez la base d’exercices dans Espace parent → Réglages.** Le téléphone récupère automatiquement sur le MDM les fiches et modèles de calcul pour les mathématiques, la géographie, les SVT, les sciences physiques, l’histoire et l’anglais. Vous pouvez vérifier la version et lancer une actualisation. La question affichée et les bonnes réponses déjà obtenues sont conservées. Sans connexion, le générateur utilise la dernière base valide ou celle fournie avec l’application.
 
-Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Les réglages de temps et d’appels se font localement. L’association à distance sert à valider les APK.
+Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Les réglages de temps et d’appels se font localement. L’association à distance permet de répondre aux demandes d’installation.
 
 ## Vérifier les mises à jour de Familly MDM
 
@@ -78,9 +86,21 @@ Touchez l’œil pour afficher ou masquer le code saisi ou scanné, puis **Assoc
 Deux moyens permettent ensuite de transférer les messages.
 
 - **Sans serveur**, l’enfant utilise **Transmettre la demande** et envoie le texte copié via sa messagerie. Le parent utilise **Recevoir une demande**, colle le texte, prend sa décision et renvoie le message chiffré. L’enfant le colle dans **Recevoir une réponse**. Une réponse peut être copiée à nouveau depuis l’historique du parent.
-- **Avec le [relais familial facultatif](relay/README.md)**, configurez le même serveur HTTPS et le même jeton sur les deux appareils. La synchronisation s’effectue lors des actions principales, toutes les minutes au premier plan et via **Synchroniser maintenant**. L’espace parent doit être déverrouillé pour récupérer les demandes sur son téléphone. Il n’y a pas de notification push en arrière-plan.
+- **Avec le [relais familial facultatif](relay/README.md)**, configurez le même serveur HTTPS et le même jeton sur les deux appareils. La synchronisation s’effectue lors des actions principales, toutes les minutes au premier plan et via **Synchroniser maintenant**. L’espace parent doit être déverrouillé pour récupérer les demandes sur son téléphone. Pour être alerté en arrière-plan, activez les notifications sur le téléphone du parent.
 
-Le fichier APK reste sur le téléphone de l’enfant. Les métadonnées et décisions sont chiffrées et authentifiées par AES-GCM. Chaque décision est liée à l’identifiant aléatoire de la demande et au SHA-256 du fichier. Elle expire après sept jours. Les deux appareils doivent être à l’heure. Une décision s’applique une seule fois à une demande encore en attente. En cas de perte du message, le parent peut retransmettre le même texte. Une décision locale déjà appliquée est définitive pour cette demande, même si l’autre téléphone la présente encore comme en attente.
+Le fichier APK reste sur le téléphone de l’enfant. Les métadonnées et décisions sont chiffrées et authentifiées par AES-GCM. Chaque décision est liée à l’identifiant aléatoire de la demande et au SHA-256 du fichier ou, pour une fiche Google Play, de `play:` suivi du nom de paquet. Elle expire après sept jours. Les deux appareils doivent être à l’heure. Une décision s’applique une seule fois à une demande encore en attente. En cas de perte du message, le parent peut retransmettre le même texte. Une décision locale déjà appliquée est définitive pour cette demande, même si l’autre téléphone la présente encore comme en attente.
+
+## Demandes Google Play et notifications
+
+1. **Sur les deux téléphones**, installez les versions compatibles, associez les appareils et configurez **Réglages → Relais familial** avec `https://mdm.corevault.fr` et le même jeton privé. Il faut d’abord [déployer le relais et activer les fournisseurs de notifications](docs/coolify.md#relais-et-notifications).
+2. **Sur le téléphone du parent**, activez **Réglages → Notifications des demandes**. Acceptez les notifications Android ou iOS et vérifiez le message d’inscription. Le relais envoie une alerte générique pour chaque nouvelle demande, y compris les APK. Le nom de l’enfant et celui de l’application restent dans le message chiffré. Une alerte seule ne peut jamais autoriser une installation.
+3. **Sur l’Android entièrement géré de l’enfant**, gardez **Contrôler les installations** actif. Pour les alertes automatiques, ouvrez **Espace parent → Réglages → Tentatives Google Play**, lisez les informations et activez le service **Familly MDM · Demandes Play Store** dans Accessibilité. Le service traite uniquement les événements de clic du Play Store, sans lire les fenêtres. Il signale les clics dont le libellé est « Installer » ou « Install ». Pour arrêter le signalement, désactivez ce réglage et le service dans Accessibilité.
+4. **Pour identifier l’application**, ouvrez sa fiche dans le Play Store, choisissez **Partager → Familly MDM**, vérifiez le nom du paquet et touchez **Demander cette application**. Vous pouvez aussi coller le lien dans **Demander sur Google Play**. Ce parcours fonctionne sans service d’accessibilité. Une tentative sans identifiant peut seulement être refusée. Le partage crée alors une demande distincte que le parent peut approuver.
+5. **Pour répondre**, touchez la notification, déverrouillez l’espace parent, vérifiez la fiche puis confirmez **Autoriser** ou **Refuser**. Le refus clôt la demande. L’accord s’affiche dans l’historique de l’enfant après synchronisation. Une vérification différée est prévue sur le téléphone géré en arrière-plan. Pour obtenir le résultat sans attendre, touchez **Synchroniser maintenant**.
+
+**Limite de Google Play.** [Android peut refuser la création même d’une session d’installation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/PackageInstallerService.java). Un bouton absent, désactivé, traduit autrement ou sans [événement de clic accessible](https://developer.android.com/reference/android/view/accessibility/AccessibilityEvent#TYPE_VIEW_CLICKED) ne déclenche pas d’alerte automatique. Les achats et les mises à jour ne sont pas suivis. Si vous distribuez cette version sur Google Play, vérifiez les [exigences de déclaration et de consentement](https://support.google.com/googleplay/android-developer/answer/10964491).
+
+**Après accord pour une fiche**, un parent doit terminer l’installation sur le téléphone de l’enfant. La [restriction Android](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS) est globale. L’accord distant ne la lève pas. Pour une installation supervisée, gardez le téléphone en main, désactivez temporairement **Contrôler les installations**, ouvrez la fiche autorisée depuis l’historique et vérifiez l’éditeur avant d’installer. Réactivez immédiatement la protection et vérifiez **Accord parental requis** avant de rendre le téléphone. Si vous utilisez un APK à la place, il doit faire l’objet de sa propre validation.
 
 ## Protection et limites
 
@@ -100,7 +120,7 @@ git config --local core.hooksPath familly_mdm/.githooks
 
 À chaque commit qui modifie le code, les ressources, les dépendances ou les scripts de publication, Git augmente une fois le correctif et le numéro de compilation dans [pubspec.yaml](pubspec.yaml). Par exemple, `0.1.1+2` devient `0.1.2+3`. Les changements limités à la documentation ou aux tests conservent la version. Une version supérieure déjà indexée est conservée. Les modifications non indexées restent hors du commit.
 
-Si deux branches ont la même version, le hook prépare la nouvelle version lors de la fusion et indique quand terminer avec `git merge --continue`. Les commits créés directement sur GitHub ou avec `--no-verify` ne passent pas par ces hooks.
+Si deux branches ont la même version, le hook prépare la nouvelle version lors de la fusion et indique quand terminer avec `git merge --continue`. Pour annuler un changement tout en augmentant la version, utilisez `git revert --no-commit <commit>` puis `git commit`. Les commits créés directement sur GitHub ou avec `--no-verify` échappent à cet incrément automatique.
 
 ## Construire et vérifier
 

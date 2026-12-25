@@ -1,0 +1,220 @@
+import 'package:familly_mdm/main.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _channel = MethodChannel('org.familly.mdm/control');
+const _package = 'org.example.dessin';
+const _link = 'https://play.google.com/store/apps/details?id=$_package';
+const _child = {'channel': _childChannel, 'name': 'Alice'};
+const _play = {
+  'source': 'play',
+  'id': '51edb3c9-6785-4c6c-8136-de6cae83881b',
+  'label': 'Google Play',
+  'packageName': _package,
+  'createdAt': 1798131600000,
+  'status': 'pending',
+  'channel': _childChannel,
+  'child': 'Alice',
+};
+
+const _childChannel = 'abcdef0123456789abcdef0123456789';
+
+Future<List<MethodCall>> _start(
+  WidgetTester tester,
+  Map<String, Object> initial,
+) async {
+  final state = <String, Object>{
+    'admin': false,
+    'parent': false,
+    'configured': true,
+    'owner': true,
+    'guarded': true,
+    'linked': true,
+    'relay': true,
+    'server': 'https://mdm.corevault.fr',
+    'children': [_child],
+    'requests': [],
+    ...initial,
+  };
+  final calls = <MethodCall>[];
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(_channel, (call) async {
+    if (call.method == 'state') return state;
+    calls.add(call);
+    switch (call.method) {
+      case 'requestPlay':
+        state['playShare'] = '';
+        state['requests'] = [_play];
+      case 'unlock':
+        state['admin'] = true;
+      case 'respond':
+        return 'message';
+      case 'enablePush':
+        state['pushEnabled'] = true;
+        state['pushStatus'] = 'Inscription réussie';
+      case 'disablePush':
+        state['pushEnabled'] = false;
+        state['pushStatus'] = 'Notifications désactivées.';
+      case 'requestPushPermission':
+        return true;
+      case 'sync':
+      case 'openPlay':
+      case 'playClicks':
+        break;
+      default:
+        fail('Méthode inattendue ${call.method}');
+    }
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
+  await tester.pumpWidget(const FamilyApp());
+  await tester.pumpAndSettle();
+  return calls;
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final target = find.text(label).last;
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('Un partage Android attend confirmation puis envoie la demande', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'playShare': _package});
+    expect(calls, isEmpty);
+    expect(find.text(_package), findsOneWidget);
+    await _tap(tester, 'Demander cette application');
+    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+    expect(calls.first.arguments, {'link': _link});
+    expect(find.text('Autoriser'), findsNothing);
+    expect(find.text('Demander cette application'), findsNothing);
+  });
+
+  testWidgets('Le collage d’une fiche reste possible sans relais', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'relay': false, 'server': ''});
+    await _tap(tester, 'Demander sur Google Play');
+    await tester.enterText(find.byType(TextField), _link);
+    await _tap(tester, 'Demander');
+    expect(calls.single.method, 'requestPlay');
+    expect(calls.single.arguments, {'link': _link});
+  });
+
+  testWidgets('La surveillance du Play Store exige un accord explicite', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'admin': true});
+    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Tentatives Google Play');
+    await _tap(tester, 'Annuler');
+    expect(calls, isEmpty);
+    await _tap(tester, 'Tentatives Google Play');
+    await _tap(tester, 'Accepter et continuer');
+    expect(calls.single.method, 'playClicks');
+    expect(calls.single.arguments, {'active': true});
+  });
+
+  testWidgets(
+    'Un push ne dévoile rien avant déverrouillage et ne prend aucune décision',
+    (tester) async {
+      final calls = await _start(tester, {
+        'parent': true,
+        'owner': false,
+        'requests': [_play],
+      });
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        _channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('openRequests'),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text(_package), findsNothing);
+      await tester.enterText(find.byType(TextField), 'phrase parentale');
+      await _tap(tester, 'Déverrouiller');
+      expect(calls.map((c) => c.method), ['unlock', 'sync']);
+      expect(find.text('Empreintes SHA-256'), findsNothing);
+      await _tap(tester, 'Voir la fiche Google Play');
+      expect(calls.last.method, 'openPlay');
+      expect(calls.last.arguments, {'packageName': _package});
+      await _tap(tester, 'Autoriser');
+      expect(find.text('Autoriser cette application ?'), findsOneWidget);
+      await _tap(tester, 'Autoriser');
+      expect(calls[calls.length - 2].method, 'respond');
+      expect(calls[calls.length - 2].arguments, {
+        'channel': _childChannel,
+        'id': _play['id'],
+        'approve': true,
+      });
+      expect(calls.last.method, 'sync');
+    },
+  );
+
+  testWidgets('Une tentative sans identifiant peut seulement être refusée', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'parent': true,
+      'admin': true,
+      'owner': false,
+      'requests': [
+        {..._play, 'packageName': '', 'label': 'Application non identifiée'},
+      ],
+    });
+    expect(find.text('Autoriser'), findsNothing);
+    expect(find.text('Voir la fiche Google Play'), findsNothing);
+    await _tap(tester, 'Refuser');
+    await _tap(tester, 'Refuser');
+    expect(calls.first.arguments['approve'], false);
+    expect(calls.last.method, 'sync');
+  });
+
+  for (final ios in [true, false]) {
+    testWidgets(
+      'Inscription et retrait des notifications sur ${ios ? 'iOS' : 'Android'}',
+      (tester) async {
+        final calls = await _start(tester, {
+          'parent': true,
+          'parentOnly': ios,
+          'owner': false,
+          'admin': true,
+        });
+        await _tap(tester, 'Réglages');
+        await _tap(tester, 'Notifications des demandes');
+        expect(find.text('Inscription réussie'), findsOneWidget);
+        await _tap(tester, 'Notifications des demandes');
+        expect(calls.map((c) => c.method), [
+          if (!ios) 'requestPushPermission',
+          'enablePush',
+          'disablePush',
+        ]);
+      },
+    );
+  }
+
+  testWidgets('Le relais proposé par défaut est le domaine MDM du projet', (
+    tester,
+  ) async {
+    await _start(tester, {
+      'parent': true,
+      'owner': false,
+      'admin': true,
+      'relay': false,
+      'server': '',
+    });
+    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Relais familial');
+    expect(find.text('https://mdm.corevault.fr'), findsOneWidget);
+  });
+}

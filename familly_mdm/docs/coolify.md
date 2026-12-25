@@ -1,6 +1,6 @@
 # Publier Familly MDM avec Coolify
 
-Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie un serveur de fichiers Caddy. Le téléphone de l’enfant vérifie lui-même les mises à jour. Il n’envoie ni demande d’application ni donnée de compte au serveur de téléchargement.
+Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie un serveur de fichiers Caddy. Le téléphone de l’enfant vérifie lui-même les mises à jour. Si le relais est configuré, Caddy transmet les demandes chiffrées et les inscriptions aux notifications à un conteneur séparé.
 
 ## Publication sur chaque push
 
@@ -44,6 +44,23 @@ Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot 
 3. Vérifiez que la prévisualisation conserve `DISABLED` et que la valeur de production est masquée.
 
 Dans Docker, `deploy/apk/build.sh` compile un APK intermédiaire sans clé avec `-PfamillyIsolatedBuild=true`. Une étape sans réseau décode la clé dans un système de fichiers temporaire, signe l’APK et vérifie le certificat avant publication. Pour [signer localement avec Gradle](../README.md#construire-et-vérifier), utilisez le fichier PKCS#12 et son mot de passe hors du dépôt.
+
+## Relais et notifications
+
+Le site conserve son domaine `https://mdm.corevault.fr`. [Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) transmet uniquement `/v1/*` au relais en conservant le chemin et l’en-tête d’autorisation. Le téléchargement de l’APK et des exercices reste indépendant.
+
+1. Déployez une seconde application Dockerfile, répertoire `/familly_mdm/relay`, Dockerfile `/Dockerfile`, port interne 8080, sur le réseau privé du conteneur Caddy. Ne publiez pas son port directement. Dans l’application de téléchargement, définissez la variable d’exécution `FAMILLY_RELAY_UPSTREAM` avec le nom DNS interne du relais et le port, par défaut `familly-relay:8080`. Restreignez l’accès et le débit des routes `/v1/*` au niveau du proxy. Désactivez leur mise en cache et la journalisation des chemins et des corps.
+2. Sur le relais, définissez `FAMILLY_RELAY_TOKEN` et `FAMILLY_RELAY_DB=/data/push.sqlite3`. Montez un volume privé inscriptible par l’UID 65534 dans `/data`. Suivez [la configuration du relais](../relay/README.md#activer-les-notifications) pour les clés privées FCM et APNs. Elles restent exclusivement dans ce conteneur. Le jeton du relais est saisi par le parent sur les deux appareils.
+3. Pour les parents Android, enregistrez `org.familly.mdm` dans le même projet Firebase que le compte de service. Ajoutez ensemble les quatre variables publiques ci-dessous aux secrets BuildKit de compilation de l’APK. Utilisez les valeurs du client Android correspondant dans `google-services.json`. En local, exportez ces variables avant la compilation. Après un changement des valeurs, reconstruisez sans cache et mettez à jour l’APK du parent. Sans ces valeurs, l’APK fonctionne sans notifications Android. Le téléphone doit disposer des [services Google Play](https://firebase.google.com/docs/cloud-messaging/android/get-started).
+4. Pour les parents sur iPhone, activez [Push Notifications](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) pour `org.familly.mdm.parent`, actualisez le profil de signature puis copiez `ios/Flutter/Push.xcconfig.example` dans `ios/Flutter/Push.xcconfig` avant la compilation. Choisissez `development` pour le profil Apple Development, y compris une IPA de développement, ou `production` pour TestFlight et l’App Store. Utilisez la clé du même environnement sur le relais.
+5. Vérifiez le parcours sur deux appareils associés avec une fiche Google Play. Mettez le parent en arrière-plan et confirmez la réception d’une alerte, puis l’absence de doublon après deux synchronisations. Vérifiez le verrouillage à l’ouverture, le refus, puis l’accord sur une nouvelle demande. Vérifiez aussi l’état du contrôle des installations sur l’enfant. En cas d’indisponibilité des notifications, les demandes restent accessibles par synchronisation.
+
+| Variable publique de compilation | Valeur Firebase |
+| --- | --- |
+| `FAMILLY_FIREBASE_APP_ID` | `client[].client_info.mobilesdk_app_id` |
+| `FAMILLY_FIREBASE_API_KEY` | `client[].api_key[].current_key` |
+| `FAMILLY_FIREBASE_PROJECT_ID` | `project_info.project_id` |
+| `FAMILLY_FIREBASE_SENDER_ID` | `project_info.project_number` |
 
 ## Première installation
 

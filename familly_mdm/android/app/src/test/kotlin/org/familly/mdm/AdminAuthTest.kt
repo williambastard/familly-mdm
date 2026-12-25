@@ -29,6 +29,25 @@ class AdminAuthTest {
         assertFalse(auth().unlocked)
     }
 
+    @Test fun roleMustBeSavedBeforeCompletingSetupAndCannotBeOverwrittenByAnotherCreate() {
+        val auth = auth()
+        var saved = false
+        assertThrows(IllegalStateException::class.java) {
+            auth.create(password) { error("Échec du stockage du rôle") }
+        }
+        assertFalse(auth.configured)
+        assertFalse(auth.unlocked)
+        auth.create(password) {
+            assertFalse(auth.configured)
+            saved = true
+        }
+        assertTrue(auth.configured)
+        assertThrows(IllegalStateException::class.java) {
+            auth.create(password) { saved = false }
+        }
+        assertTrue(saved)
+    }
+
     @Test fun sessionsExpireAndManualLockIsImmediate() {
         val auth = auth()
         auth.create(password)
