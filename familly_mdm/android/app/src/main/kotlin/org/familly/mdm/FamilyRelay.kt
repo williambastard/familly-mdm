@@ -19,11 +19,22 @@ class FamilyRelay internal constructor(
     private val file: File,
     private val open: (URL) -> HttpsURLConnection,
 ) {
+    companion object {
+        const val DEFAULT_ORIGIN = "https://mdm.corevault.fr"
+        private val ID = Regex("[0-9a-f]{32}")
+        private const val MAX_MESSAGES = 32
+        private const val MAX_SCREEN = 256 * 1024
+        private const val MAX_BYTES = 8192
+        private const val MAX_RESPONSE = 2 + MAX_MESSAGES * (6 * MAX_BYTES + 4)
+        private fun validMessage(value: String) = value.length in 1..MAX_BYTES && value.all { it.code < 128 }
+        private fun validToken(value: String) = value.length >= 32 && value.all { it.code in 33..126 }
+    }
+
     constructor(context: Context) : this(File(context.noBackupFilesDir, "relay.conf"), {
         it.openConnection() as HttpsURLConnection
     })
 
-    val server: String get() = credentials()?.base.orEmpty()
+    val server: String get() = credentials()?.base ?: DEFAULT_ORIGIN
     val configured: Boolean get() = credentials() != null
 
     fun configure(server: String, token: String) {
@@ -35,16 +46,13 @@ class FamilyRelay internal constructor(
             }
             val url = baseUrl(base)
             requireNotNull(url) { "Indiquez une adresse HTTPS sans identifiants, paramètres ni fragment." }
-            val secret = if (token.isBlank()) {
-                credentials()?.takeIf { it.base == url }?.secret
-            } else token
-            require(secret != null && validToken(secret)) {
-                "Saisissez un jeton d’au moins 32 caractères ASCII visibles, sans espace."
-            }
+            val secret = token.takeIf { it.isNotBlank() }
+                ?: credentials()?.takeIf { it.base == url }?.secret
+            require(secret == null || validToken(secret)) { "Jeton du relais invalide." }
 
             val temp = File.createTempFile("relay", ".tmp", file.parentFile)
             try {
-                temp.writeText("$url\n$secret")
+                temp.writeText(if (secret == null) url else "$url\n$secret")
                 Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             } finally {
                 temp.delete()
@@ -54,25 +62,25 @@ class FamilyRelay internal constructor(
         }
     }
 
-    fun put(channel: String, direction: String, id: String, message: String) {
+    fun put(channel: String, direction: String, id: String, message: String, auth: String = channel) {
         require(ID.matches(id)) { "Identifiant du message invalide." }
         require(validMessage(message)) { "Message du relais invalide ou trop volumineux." }
-        exchange("${route(channel, direction)}/$id", message)
+        exchange("${route(channel, direction)}/$id", message, auth)
     }
 
-    fun get(channel: String, direction: String): List<String> =
-        exchange(route(channel, direction), null)
+    fun get(channel: String, direction: String, auth: String = channel): List<String> =
+        exchange(route(channel, direction), null, auth)
 
     /** A null installation ID removes just this parent's subscription. */
-    internal fun push(channel: String, device: String, installation: String?) {
+    internal fun push(channel: String, device: String, installation: String?, auth: String = channel) {
         require(ID.matches(channel) && ID.matches(device))
         require(installation == null || installation == "poll")
-        exchange("/v1/$channel/push/$device", installation?.let { "redis:$it" } ?: "off")
+        exchange("/v1/$channel/push/$device", installation?.let { "redis:$it" } ?: "off", auth)
     }
 
-    internal fun pollPush(channel: String, device: String): Boolean {
+    internal fun pollPush(channel: String, device: String, auth: String = channel): Boolean {
         require(ID.matches(channel) && ID.matches(device))
-        return exchange("/v1/$channel/push/$device", "GET", null, "text/plain", 7000, null) { _, status ->
+        return exchange("/v1/$channel/push/$device", "GET", null, "text/plain", 7000, null, auth) { _, status ->
             when (status) {
                 200 -> true
                 204 -> false
@@ -89,17 +97,17 @@ class FamilyRelay internal constructor(
         return "/v1/$channel/$direction"
     }
 
-    private class Credentials(val base: String, val secret: String)
+    private class Credentials(val base: String, val secret: String?)
 
     private fun credentials(): Credentials? {
-        if (!file.exists()) return null
+        if (!file.exists()) return Credentials(DEFAULT_ORIGIN, null)
         val lines = try {
             file.readLines()
         } catch (_: IOException) {
             error("Impossible de lire la configuration du relais.")
         }
-        if (lines.size != 2 || !validToken(lines[1])) return null
-        return Credentials(baseUrl(lines[0]) ?: return null, lines[1])
+        if (lines.size !in 1..2 || lines.size == 2 && !validToken(lines[1])) return null
+        return Credentials(baseUrl(lines[0]) ?: return null, lines.getOrNull(1))
     }
 
     private fun baseUrl(value: String): String? {
@@ -115,20 +123,20 @@ class FamilyRelay internal constructor(
         return uri.toASCIIString().trimEnd('/')
     }
 
-    internal fun putScreen(channel: String, frame: ByteArray, server: String) {
+    internal fun putScreen(channel: String, frame: ByteArray, server: String, auth: String = channel) {
         require(frame.size in 37..MAX_SCREEN)
-        screen(channel, "PUT", frame, server)
+        screen(channel, "PUT", frame, server, auth)
     }
 
-    internal fun clearScreen(channel: String, server: String) {
-        screen(channel, "DELETE", null, server)
+    internal fun clearScreen(channel: String, server: String, auth: String = channel) {
+        screen(channel, "DELETE", null, server, auth)
     }
 
-    internal fun getScreen(channel: String) = screen(channel, "GET", null, null)
+    internal fun getScreen(channel: String, auth: String = channel) = screen(channel, "GET", null, null, auth)
 
-    private fun screen(channel: String, method: String, frame: ByteArray?, server: String?): ByteArray? {
+    private fun screen(channel: String, method: String, frame: ByteArray?, server: String?, auth: String): ByteArray? {
         require(ID.matches(channel)) { "Téléphone inconnu." }
-        return exchange("/v1/$channel/screen", method, frame, "application/octet-stream", 3000, server) { connection, status ->
+        return exchange("/v1/$channel/screen", method, frame, "application/octet-stream", 3000, server, auth) { connection, status ->
             when {
                 status == 204 -> null
                 status == 404 || status == 413 -> throw RelayError("Mettez à jour le relais pour le partage d’écran.")
@@ -141,9 +149,9 @@ class FamilyRelay internal constructor(
         }
     }
 
-    private fun exchange(path: String, message: String?): List<String> =
+    private fun exchange(path: String, message: String?, auth: String): List<String> =
         exchange(path, if (message == null) "GET" else "PUT", message?.toByteArray(Charsets.US_ASCII),
-            "text/plain", 7000, null) { connection, status ->
+            "text/plain", 7000, null, auth) { connection, status ->
             when {
                 status == 503 && "/push/" in path -> throw PushUnavailable()
                 message != null && status == 204 -> emptyList()
@@ -153,9 +161,10 @@ class FamilyRelay internal constructor(
         }
 
     private fun <T> exchange(
-        path: String, method: String, body: ByteArray?, type: String, timeout: Int, expectedServer: String?,
+        path: String, method: String, body: ByteArray?, type: String, timeout: Int, expectedServer: String?, auth: String,
         response: (HttpsURLConnection, Int) -> T,
     ): T {
+        require(auth.matches(Regex("[0-9a-f]{32}|[0-9a-f]{64}"))) { "Association invalide." }
         val config = credentials() ?: error("Configurez d’abord le relais.")
         check(expectedServer == null || config.base == expectedServer) { "Le relais a changé." }
         try {
@@ -166,7 +175,9 @@ class FamilyRelay internal constructor(
                 connection.connectTimeout = timeout
                 connection.readTimeout = timeout
                 connection.requestMethod = method
-                connection.setRequestProperty("Authorization", "Bearer ${config.secret}")
+                connection.setRequestProperty(
+                    "Authorization", config.secret?.let { "Bearer $it" } ?: "Familly $auth"
+                )
                 if (body != null) {
                     connection.doOutput = true
                     connection.setRequestProperty("Content-Type", type)
@@ -228,14 +239,4 @@ class FamilyRelay internal constructor(
     internal open class RelayError(message: String = "Réponse du relais invalide ou trop volumineuse.") :
         IllegalStateException(message)
 
-    private companion object {
-        val ID = Regex("[0-9a-f]{32}")
-        const val MAX_MESSAGES = 32
-        const val MAX_SCREEN = 256 * 1024
-        const val MAX_BYTES = 8192
-        // A JSON-escaped ASCII byte takes at most six characters.
-        const val MAX_RESPONSE = 2 + MAX_MESSAGES * (6 * MAX_BYTES + 4)
-        fun validMessage(value: String) = value.length in 1..MAX_BYTES && value.all { it.code < 128 }
-        fun validToken(value: String) = value.length >= 32 && value.all { it.code in 33..126 }
-    }
 }

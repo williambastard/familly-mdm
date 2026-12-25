@@ -21,7 +21,7 @@ internal class RemoteApprovals(private val context: Context) {
     fun screenFrame(channel: String): Map<String, Any>? {
         val phone = peer(channel)
         require(phone.channel == channel) { "Association invalide." }
-        val frame = relay.getScreen(channel) ?: return null
+        val frame = relay.getScreen(channel, phone.relayCredential) ?: return null
         check(prefs.contains("key:$channel")) { "Téléphone retiré." }
         return phone.readScreenFrame(frame)
     }
@@ -43,6 +43,7 @@ internal class RemoteApprovals(private val context: Context) {
     }
 
     fun remove(channel: String) {
+        val credential = if (channel == "local") null else peer(channel).relayCredential
         val editor = prefs.edit()
         if (channel == "local") editor.remove("local")
         else {
@@ -51,10 +52,11 @@ internal class RemoteApprovals(private val context: Context) {
                 .forEach { editor.remove(it) }
         }
         check(editor.commit())
-        if (channel != "local") push.remove(channel)
+        if (channel != "local") push.remove(channel, credential!!)
     }
 
     fun children() = channels().map { mapOf("channel" to it, "name" to name(it)) }
+    fun relayCredential(channel: String) = peer(channel).relayCredential
 
     fun request(id: String): String {
         val row = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
@@ -106,20 +108,21 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(playOnly: Boolean = false) {
         fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
         val link = local()
-        for (answer in relay.get(link.channel, "answers")) {
+        for (answer in relay.get(link.channel, "answers", link.relayCredential)) {
             // Ignore old, forged and already-applied envelopes individually.
             val decision = runCatching { link.readAnswer(answer, rows()) }.getOrNull() ?: continue
             ApprovedInstaller(context).decide(decision.first, decision.second)
         }
         for (row in rows().filter { it["status"] == "pending" }) {
             val id = (row["id"] as String).replace("-", "")
-            relay.put(link.channel, "requests", id, link.request(row))
+            relay.put(link.channel, "requests", id, link.request(row), link.relayCredential)
         }
     }
 
     fun syncParent() {
         for (channel in channels()) {
-            val requests = relay.get(channel, "requests")
+            val credential = peer(channel).relayCredential
+            val requests = relay.get(channel, "requests", credential)
             val requested = mutableSetOf<String>()
             for (token in requests) {
                 if (!token.startsWith("F1.$channel.")) continue
@@ -129,12 +132,12 @@ internal class RemoteApprovals(private val context: Context) {
             // Re-send the original envelope, preserving its original expiration.
             val answers = inbox().filter { it["channel"] == channel && it.containsKey("answer") }
             if (answers.isEmpty()) continue
-            val delivered = relay.get(channel, "answers").toSet()
+            val delivered = relay.get(channel, "answers", credential).toSet()
             for (row in answers) {
                 val id = row["id"] as String
                 val answer = row["answer"] as String
                 if (row["sent"] == true && (id !in requested || answer in delivered)) continue
-                relay.put(channel, "answers", id.replace("-", ""), answer)
+                relay.put(channel, "answers", id.replace("-", ""), answer, credential)
                 val key = "item:$channel:$id"
                 val item = JSONObject(prefs.getString(key, null)!!)
                 prefs.edit().putString(key, item.put("sent", true).toString()).apply()

@@ -64,6 +64,13 @@ struct ParentInbox: Codable {
 
   var channels: [String] { phones.keys.sorted() }
 
+  func relayCredential(channel: String) throws -> String {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    let proof = HMAC<SHA256>.authenticationCode(
+      for: Data("familly/relay/v1".utf8), using: SymmetricKey(data: phone.key))
+    return proof.map { String(format: "%02x", $0) }.joined()
+  }
+
   var children: [[String: String]] {
     phones.sorted { $0.value.name < $1.value.name }
       .map { ["channel": $0.key, "name": $0.value.name] }

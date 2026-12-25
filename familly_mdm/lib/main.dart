@@ -230,6 +230,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         session?.cancel();
         session = Timer(const Duration(minutes: 2), lock);
       }
+      if (method == 'create' && owner && args?['parent'] != true) {
+        // Android requires the device administrator to confirm an accessibility
+        // service in system settings. Preselect the Play request feature first.
+        await channel.invokeMethod<void>('playClicks', {'active': true});
+      }
       if (method == 'apps' || method == 'suspend') {
         final items = method == 'apps'
             ? result
@@ -387,6 +392,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     );
     if (values != null && mounted && admin && started == epoch) {
       await execute('addChild', {'name': values.name, 'code': values.code});
+      if (mounted && parent && !parentOnly) await push(true);
     }
   }
 
@@ -394,9 +400,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await prompt(
       Prompt(
         'Relais familial',
-        'Utilisez le même serveur privé et le même jeton sur les deux appareils. Effacez l’adresse pour désactiver le relais.',
-        const ['Adresse HTTPS', 'Jeton du relais'],
-        hidden: const {1},
+        'Le relais Familly est déjà configuré. Modifiez l’adresse uniquement si vous utilisez votre propre relais.',
+        const ['Adresse HTTPS'],
         initial: state?['relay'] == true
             ? (state!['server'] as String)
             : 'https://mdm.corevault.fr',
@@ -425,7 +430,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> push(bool active) async {
     final started = epoch;
     if (active && !parentOnly) {
-      await channel.invokeMethod<bool>('requestPushPermission');
+      if (await channel.invokeMethod<bool>('requestPushPermission') != true) return;
     }
     if (mounted && admin && started == epoch) {
       await execute(active ? 'enablePush' : 'disablePush');
@@ -921,7 +926,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       configureRelay,
       state?['relay'] == true
           ? state!['server'] as String
-          : 'Facultatif · échange manuel par défaut',
+          : 'Configuration automatique au premier démarrage',
     ),
     if (parent)
       Panel(

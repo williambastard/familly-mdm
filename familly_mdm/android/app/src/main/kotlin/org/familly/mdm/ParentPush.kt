@@ -74,11 +74,11 @@ internal class ParentPush(private val context: Context) {
         }
     }
 
-    fun remove(channel: String) {
+    fun remove(channel: String, auth: String = channel) {
         synchronized(lock) {
             if (channel !in subscribed) return
             try {
-                relay.push(channel, device, null)
+                relay.push(channel, device, null, auth)
                 prefs.edit().putStringSet("channels", subscribed - channel).apply()
                 if (enabled && subscribed.isEmpty()) report(UNPAIRED)
             } catch (_: Exception) {
@@ -108,9 +108,11 @@ internal class ParentPush(private val context: Context) {
                 // Persist before sending so a lost reply can't prevent a future unsubscribe.
                 if (channels != subscribed) check(prefs.edit().putStringSet("channels", channels).commit())
                 var pending = false
+                val approvals = RemoteApprovals(context)
                 for (channel in channels) {
-                    relay.push(channel, device, "poll")
-                    pending = relay.pollPush(channel, device) || pending
+                    val auth = approvals.relayCredential(channel)
+                    relay.push(channel, device, "poll", auth)
+                    pending = relay.pollPush(channel, device, auth) || pending
                 }
                 if (pending && allowed) {
                     val open = Intent(context, MainActivity::class.java)

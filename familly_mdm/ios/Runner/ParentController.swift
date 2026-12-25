@@ -91,7 +91,7 @@ final class ParentController {
 
     if method == "create" || method == "unlock" || method == "change" {
       let password = try string("password")
-      let next: ParentStore.Session
+      var next: ParentStore.Session
       if method == "create" {
         guard !store.configured else { throw ParentError("Le compte administrateur existe déjà.") }
         next = try await store.newSession(password: password)
@@ -109,8 +109,10 @@ final class ParentController {
         next = try await store.newSession(password: password, data: verified.data)
         _ = try requireSession(started)
       }
+      let needsRelay = next.data.relay == nil
+      if needsRelay { next.data.relay = .defaultValue }
       guard generation == started else { throw ParentError("Session interrompue. Reconnectez-vous.") }
-      if method != "unlock" { try store.save(next) }
+      if method != "unlock" || needsRelay { try store.save(next) }
       open(next)
       return nil
     }
@@ -120,6 +122,11 @@ final class ParentController {
     switch method {
     case "addChild":
       try next.data.inbox.addChild(name: string("name"), code: string("code"))
+      if next.data.push == nil {
+        next.data.push = PushPreference()
+        try save(next)
+        try await syncPush(started: started, ask: true)
+      }
     case "remove":
       let channel = try string("channel")
       try next.data.inbox.remove(channel: channel)

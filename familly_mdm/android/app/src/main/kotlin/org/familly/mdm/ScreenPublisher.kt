@@ -23,10 +23,10 @@ internal class ScreenPublisher(private val context: Context) {
         check(ScreenShareService.active && eligible(context) && remote.local().channel == link.channel)
         val frame = link.screenFrame(jpeg)
         check(ScreenShareService.active)
-        remote.relay.putScreen(link.channel, frame, server)
+        remote.relay.putScreen(link.channel, frame, server, link.relayCredential)
     }
 
     fun close() {
-        remote.relay.clearScreen(link.channel, server)
+        remote.relay.clearScreen(link.channel, server, link.relayCredential)
     }
 }

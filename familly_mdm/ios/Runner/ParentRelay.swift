@@ -2,31 +2,34 @@ import Foundation
 
 /// Installation details travel in encrypted envelopes. Push tokens are sent separately.
 struct ParentRelay: Codable {
+  static let defaultOrigin = "https://mdm.corevault.fr"
   let server: String
-  private let token: String
+  private let token: String?
 
   private static let maxMessages = 32
   private static let maxBytes = 8192
   // The relay can escape each ASCII byte as six JSON characters.
   private static let maxResponse = 2 + maxMessages * (6 * maxBytes + 4)
 
-  private init(server: String, token: String) {
+  private init(server: String, token: String?) {
     self.server = server
     self.token = token
   }
+
+  static var defaultValue: ParentRelay { ParentRelay(server: defaultOrigin, token: nil) }
 
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     guard let relay = try Self.configure(
       server: values.decode(String.self, forKey: .server),
-      token: values.decode(String.self, forKey: .token), previous: nil
+      token: values.decodeIfPresent(String.self, forKey: .token) ?? "", previous: nil
     ) else { throw ParentError("Configuration du relais illisible.") }
     self = relay
   }
 
   static func configure(server: String, token: String, previous: ParentRelay?) throws -> ParentRelay? {
     let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
-    if address.isEmpty { return nil }
+    if address.isEmpty { return .defaultValue }
     guard address.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
       !address.contains("\\"),
       let parts = URLComponents(string: address),
@@ -39,9 +42,9 @@ struct ParentRelay: Codable {
     }
     while base.hasSuffix("/") { base.removeLast() }
 
-    let reuse = token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let secret = reuse && previous?.server == base ? previous?.token : token
-    guard let secret, secret.utf8.count >= 32, secret.utf8.allSatisfy({ (33...126).contains($0) })
+    let supplied = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    let secret = supplied.isEmpty ? (previous?.server == base ? previous?.token : nil) : supplied
+    guard secret == nil || secret!.utf8.count >= 32 && secret!.utf8.allSatisfy({ (33...126).contains($0) })
     else { throw ParentError("Saisissez un jeton d’au moins 32 caractères ASCII visibles, sans espace.") }
     return ParentRelay(server: base, token: secret)
   }
@@ -64,44 +67,49 @@ struct ParentRelay: Codable {
     (1...maxBytes).contains(text.utf8.count) && text.utf8.allSatisfy { $0 < 128 }
   }
 
-  func get(channel: String, direction: String, session: URLSession = ParentRelay.session) async throws -> [String] {
+  func get(channel: String, direction: String, auth: String = "", session: URLSession = ParentRelay.session) async throws -> [String] {
     guard Self.validID(channel), direction == "requests" || direction == "answers" else {
       throw ParentError("Canal de communication invalide.")
     }
-    guard let data = try await exchange("/v1/\(channel)/\(direction)", message: nil, session: session),
+    guard let data = try await exchange("/v1/\(channel)/\(direction)", channel: channel, auth: auth,
+      message: nil, session: session),
       let messages = try? JSONDecoder().decode([String].self, from: data),
       messages.count <= Self.maxMessages, messages.allSatisfy(Self.validMessage)
     else { throw ParentError("Réponse du relais invalide ou trop volumineuse.") }
     return messages
   }
 
-  func screen(channel: String, session: URLSession = ParentRelay.session) async throws -> Data? {
+  func screen(channel: String, auth: String = "", session: URLSession = ParentRelay.session) async throws -> Data? {
     guard Self.validID(channel) else { throw ParentError("Canal de communication invalide.") }
-    return try await exchange("/v1/\(channel)/screen", message: nil, session: session, screen: true)
+    return try await exchange("/v1/\(channel)/screen", channel: channel, auth: auth,
+      message: nil, session: session, screen: true)
   }
 
-  func put(channel: String, id: String, message: String, session: URLSession = ParentRelay.session) async throws {
+  func put(channel: String, id: String, message: String, auth: String = "", session: URLSession = ParentRelay.session) async throws {
     guard Self.validID(channel), Self.validID(id), Self.validMessage(message) else {
       throw ParentError("Message du relais invalide ou trop volumineux.")
     }
-    _ = try await exchange("/v1/\(channel)/answers/\(id)", message: message, session: session)
+    _ = try await exchange("/v1/\(channel)/answers/\(id)", channel: channel, auth: auth,
+      message: message, session: session)
   }
 
-  func push(channel: String, id: String, registration: String, session: URLSession = ParentRelay.session) async throws {
+  func push(channel: String, id: String, registration: String, auth: String = "", session: URLSession = ParentRelay.session) async throws {
     let pattern = #"\Aapns(?:-sandbox)?:(?:[0-9a-f]{2}){16,256}\z"#
     guard Self.validID(channel), Self.validID(id),
       registration == "off" || registration.range(of: pattern, options: .regularExpression) != nil else {
       throw ParentError("Inscription aux notifications invalide.")
     }
-    _ = try await exchange("/v1/\(channel)/push/\(id)", message: registration, session: session)
+    _ = try await exchange("/v1/\(channel)/push/\(id)", channel: channel, auth: auth,
+      message: registration, session: session)
   }
 
   private func exchange(
-    _ route: String, message: String?, session: URLSession, screen: Bool = false
+    _ route: String, channel: String, auth: String, message: String?, session: URLSession, screen: Bool = false
   ) async throws -> Data? {
     guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: screen ? 3 : 7)
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    let credential = token.map { "Bearer \($0)" } ?? "Familly \(auth.isEmpty ? channel : auth)"
+    request.setValue(credential, forHTTPHeaderField: "Authorization")
     if screen {
       request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
       request.setValue("no-store", forHTTPHeaderField: "Cache-Control")

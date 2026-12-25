@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -36,6 +37,10 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     }
 
     val channel = MessageDigest.getInstance("SHA-256").digest(key).hex().take(32)
+    val relayCredential: String get() = Mac.getInstance("HmacSHA256").run {
+        init(SecretKeySpec(key, "HmacSHA256"))
+        doFinal("familly/relay/v1".toByteArray()).hex()
+    }
     val code get() = (key.hex() + channel.take(4)).chunked(4).joinToString("-")
 
     private fun cipher(mode: Int, purpose: String, iv: ByteArray): Cipher {

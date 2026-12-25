@@ -9,7 +9,7 @@ struct ParentError: LocalizedError {
 
 struct ParentData: Codable {
   var inbox = ParentInbox()
-  var relay: ParentRelay?
+  var relay: ParentRelay? = .defaultValue
   var push: PushPreference?
 }
 
