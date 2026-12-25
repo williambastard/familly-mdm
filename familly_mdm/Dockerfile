@@ -27,6 +27,7 @@ RUN --mount=type=secret,id=SOURCE_COMMIT --mount=type=cache,target=/root/.gradle
 FROM android AS sign
 COPY --from=compile /work/build/app/outputs/apk/release/app-release-unsigned.apk unsigned.apk
 COPY --from=compile /work/build/version-code.txt ./
+COPY android/mdm-certificate.sha256 android/
 COPY tool/provision.py tool/publish_apk.py tool/
 COPY deploy/apk/index.html deploy/apk/
 RUN --mount=type=secret,id=FAMILLY_KEYSTORE_B64,required=true \

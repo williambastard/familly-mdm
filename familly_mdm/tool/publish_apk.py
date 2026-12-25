@@ -16,8 +16,9 @@ from provision import payload
 
 PACKAGE = "org.familly.mdm"
 # Identité publique de la première diffusion. Une autre clé casserait les mises à jour.
-CERTIFICATE = "433ede404ccced7c4f940644db17587ebad303a82eea59c1108869da2240216e"
-TEMPLATE = Path(__file__).resolve().parents[1] / "deploy/apk/index.html"
+ROOT = Path(__file__).resolve().parents[1]
+CERTIFICATE = (ROOT / "android/mdm-certificate.sha256").read_text(encoding="ascii").strip()
+TEMPLATE = ROOT / "deploy/apk/index.html"
 
 
 def verify_apk(apk: Path, version: int, tools: Path) -> str:

@@ -36,6 +36,21 @@ class ReleaseTest(unittest.TestCase):
         (self.folder / "version.json").write_text(json.dumps({**self.data, **changes}))
         release.verify(self.folder)
 
+    @patch("publish_apk.subprocess.check_output")
+    def test_only_the_mdm_certificate_can_sign_the_apk(self, command):
+        apk = self.folder / self.filename
+        self.assertRegex(release.CERTIFICATE, r"^[a-f0-9]{64}$")
+        signer = f"Signer #1 certificate SHA-256 digest: {release.CERTIFICATE}\n"
+        manifest = f"package: name='{release.PACKAGE}' versionCode='42' versionName='0.1.0'"
+        command.side_effect = [signer, manifest]
+        self.assertEqual(release.verify_apk(apk, 42, self.folder), "0.1.0")
+
+        other = "Signer #1 certificate SHA-256 digest: " + "0" * 64 + "\n"
+        for output in ("", other, signer + other.replace("#1", "#2")):
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "Certificat"):
+                command.side_effect = [output]
+                release.verify_apk(apk, 42, self.folder)
+
     @patch("verify_release.verify_apk", return_value="0.1.0")
     def test_checks_android_version(self, verify):
         with patch("builtins.print"):

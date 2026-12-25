@@ -32,6 +32,10 @@ class InitialCleanupTest {
             assertEquals(CleanupAction.HIDE,
                 cleanupAction("com.google.android.youtube", flags, -1, true, essential))
             assertEquals(CleanupAction.HIDE,
+                cleanupAction("com.google.android.apps.docs", flags, -1, true, essential))
+            assertEquals(CleanupAction.HIDE,
+                cleanupAction("org.example.chats", flags, ApplicationInfo.CATEGORY_SOCIAL, true, essential))
+            assertEquals(CleanupAction.HIDE,
                 cleanupAction("org.example.game", flags, ApplicationInfo.CATEGORY_GAME, true, essential))
             assertEquals(CleanupAction.KEEP,
                 cleanupAction("org.example.player", flags, ApplicationInfo.CATEGORY_VIDEO, false, essential))

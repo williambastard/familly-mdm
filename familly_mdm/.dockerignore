@@ -11,6 +11,7 @@
 android/**
 !android/*.gradle.kts
 !android/gradle.properties
+!android/mdm-certificate.sha256
 !android/gradle/
 android/gradle/**
 !android/gradle/wrapper/

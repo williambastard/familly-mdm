@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,20 +50,33 @@ const _request = {
 };
 
 class _Phone {
-  _Phone({bool owner = true, bool configured = true, bool parent = false})
-    : state = {
-        'owner': owner,
-        'guarded': owner,
-        'debug': false,
-        'configured': configured,
-        'parent': parent,
-        'admin': false,
-        'linked': false,
-        'relay': false,
-        'server': '',
-        'children': [],
-        'requests': [],
-      };
+  _Phone({
+    bool owner = true,
+    bool configured = true,
+    bool parent = false,
+    bool parentOnly = false,
+  }) : state = {
+         'owner': owner,
+         'guarded': owner,
+         'debug': false,
+         'configured': configured,
+         'parent': parent,
+         if (parentOnly) 'parentOnly': true,
+         'admin': false,
+         'linked': false,
+         'relay': false,
+         'server': '',
+         'children': [],
+         'requests': [],
+       };
+
+  _Phone.iphone({bool configured = true})
+    : this(
+        owner: false,
+        parent: true,
+        configured: configured,
+        parentOnly: true,
+      );
 
   final Map<String, Object> state;
   final actions = <MethodCall>[];
@@ -103,10 +118,16 @@ class _Phone {
             'status': call.arguments['approve'] ? 'installing' : 'denied',
           },
         ];
+      case 'addChild':
+        state['children'] = [_child];
+      case 'import':
+        state['requests'] = [
+          {..._request, 'channel': _child['channel'], 'child': _child['name']},
+        ];
       case 'respond':
         return 'réponse chiffrée de test';
       default:
-        fail('Appel Android inattendu (${call.method})');
+        fail('Appel natif inattendu (${call.method})');
     }
     return null;
   }
@@ -141,6 +162,20 @@ Future<void> _unlock(WidgetTester tester, {bool parent = false}) async {
   if (!parent) await _tap(tester, 'Espace parent');
   await tester.enterText(find.byType(TextField), _password);
   await _tap(tester, 'Déverrouiller');
+}
+
+void _backgroundAndResume(WidgetTester tester, _Phone phone) {
+  phone.state['admin'] = false;
+  for (final state in [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
+  }
 }
 
 void main() {
@@ -294,6 +329,115 @@ void main() {
     expect(find.text('Associer un téléphone'), findsOneWidget);
   });
 
+  testWidgets('L’iPhone crée uniquement un compte parent et associe Android', (
+    tester,
+  ) async {
+    final phone = _Phone.iphone(configured: false);
+    await phone.start(tester);
+    expect(find.text('Espace parent'), findsOneWidget);
+    expect(find.textContaining('téléphone Android'), findsOneWidget);
+    expect(find.text('À qui est ce téléphone ?'), findsNothing);
+    expect(find.text('Enfant'), findsNothing);
+    expect(find.text('Nettoyer ce téléphone'), findsNothing);
+    await _create(tester);
+    expect(phone.actions.single.method, 'create');
+    expect(phone.actions.single.arguments, {
+      'password': _password,
+      'parent': true,
+    });
+    expect(find.text('Applications'), findsNothing);
+    expect(find.text('Demander une application'), findsNothing);
+    await _tap(tester, 'Associer un téléphone');
+    expect(
+      find.textContaining('Réglages → Code d’association'),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField).last).obscureText,
+      isTrue,
+    );
+    await tester.enterText(find.byType(TextField).first, 'Alice');
+    await tester.enterText(find.byType(TextField).last, 'code de test');
+    await _tap(tester, 'Associer');
+    expect(phone.actions.last.method, 'addChild');
+    expect(phone.actions.last.arguments, {
+      'name': 'Alice',
+      'code': 'code de test',
+    });
+    expect(find.text('Recevoir une demande'), findsOneWidget);
+    await _tap(tester, 'Téléphones');
+    expect(find.text('Alice'), findsOneWidget);
+    await _tap(tester, 'Réglages');
+    expect(find.text('Relais familial'), findsOneWidget);
+    expect(find.text('Temps d’écran'), findsNothing);
+    expect(find.text('Contrôler les installations'), findsNothing);
+    expect(find.text('Code d’association'), findsNothing);
+  });
+
+  testWidgets('L’iPhone importe et refuse une demande après déverrouillage', (
+    tester,
+  ) async {
+    final phone = _Phone.iphone();
+    phone.state['children'] = [_child];
+    await phone.start(tester);
+    expect(find.text('Recevoir une demande'), findsNothing);
+    await _unlock(tester, parent: true);
+    await _tap(tester, 'Recevoir une demande');
+    await tester.enterText(find.byType(TextField), 'demande chiffrée');
+    await _tap(tester, 'Importer');
+    expect(phone.actions.last.method, 'import');
+    expect(phone.actions.last.arguments, {'token': 'demande chiffrée'});
+    expect(find.text('Alice'), findsOneWidget);
+    expect(find.text('Dessin'), findsOneWidget);
+    await _tap(tester, 'Refuser');
+    await tester.tap(find.widgetWithText(FilledButton, 'Refuser'));
+    await tester.pumpAndSettle();
+    expect(phone.actions.last.method, 'respond');
+    expect(phone.actions.last.arguments, {
+      'id': _request['id'],
+      'approve': false,
+      'channel': _child['channel'],
+    });
+    expect(find.text('réponse chiffrée de test'), findsOneWidget);
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    expect(find.text('Déverrouiller'), findsOneWidget);
+    expect(find.text('Alice'), findsNothing);
+    expect(find.text('réponse chiffrée de test'), findsNothing);
+  });
+
+  testWidgets('Une réponse tardive reste masquée après la sortie de l’iPhone', (
+    tester,
+  ) async {
+    final phone = _Phone.iphone();
+    phone.state['children'] = [_child];
+    phone.state['requests'] = [
+      {..._request, 'channel': _child['channel'], 'child': _child['name']},
+    ];
+    await phone.start(tester);
+    await _unlock(tester, parent: true);
+    final pending = Completer<String>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      _channel,
+      (call) => call.method == 'respond' ? pending.future : phone.handle(call),
+    );
+    await _tap(tester, 'Autoriser');
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Autoriser'),
+      ),
+    );
+    await tester.pump();
+    _backgroundAndResume(tester, phone);
+    await tester.pump();
+    pending.complete('réponse tardive');
+    await tester.pumpAndSettle();
+    expect(find.text('Déverrouiller'), findsOneWidget);
+    expect(find.text('réponse tardive'), findsNothing);
+    expect(find.text('Dessin'), findsNothing);
+  });
+
   testWidgets('La validation précède la création du compte', (tester) async {
     final phone = _Phone(configured: false);
     await phone.start(tester);
@@ -366,17 +510,7 @@ void main() {
     expect(find.text('Autoriser cette version ?'), findsOneWidget);
     expect(phone.actions, hasLength(1));
     // MainActivity.onPause closes the native session while a dialog is open.
-    phone.state['admin'] = false;
-    for (final state in [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-      AppLifecycleState.hidden,
-      AppLifecycleState.inactive,
-      AppLifecycleState.resumed,
-    ]) {
-      tester.binding.handleAppLifecycleStateChanged(state);
-    }
+    _backgroundAndResume(tester, phone);
     await tester.pumpAndSettle();
     expect(find.text('Autoriser cette version ?'), findsNothing);
     expect(find.text('Autoriser'), findsNothing);

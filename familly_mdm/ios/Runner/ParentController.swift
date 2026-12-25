@@ -1,0 +1,161 @@
+import Foundation
+
+/// Only one write operation may be in flight. A lock always takes effect immediately,
+/// including while a network request or password derivation is suspended.
+@MainActor
+final class ParentController {
+  private let store: ParentStore
+  private var session: ParentStore.Session?
+  private var generation = 0
+  private var busy = false
+  private var expiresAt: TimeInterval = 0
+  private var expiry: Task<Void, Never>?
+  private let uptime: () -> TimeInterval
+
+  init(store: ParentStore = ParentStore(), uptime: @escaping () -> TimeInterval = {
+    ProcessInfo.processInfo.systemUptime
+  }) {
+    self.store = store
+    self.uptime = uptime
+  }
+
+  func lock() {
+    generation += 1
+    expiry?.cancel()
+    expiry = nil
+    session = nil
+  }
+
+  private func open(_ newSession: ParentStore.Session) {
+    session = newSession
+    expiresAt = uptime() + 120
+    expiry?.cancel()
+    expiry = Task { [weak self] in
+      do { try await Task.sleep(nanoseconds: 120_000_000_000) } catch { return }
+      self?.lock()
+    }
+  }
+
+  private var current: ParentStore.Session? {
+    if session != nil && uptime() >= expiresAt { lock() }
+    return session
+  }
+
+  private func requireSession(_ started: Int) throws -> ParentStore.Session {
+    guard let current, started == generation else {
+      throw ParentError("Session verrouillée. Saisissez votre mot de passe.")
+    }
+    return current
+  }
+
+  func state() -> [String: Any] {
+    let data = current?.data
+    return [
+      "configured": store.configured, "parent": true, "parentOnly": true,
+      "admin": data != nil, "owner": false, "guarded": false,
+      "relay": data?.relay != nil, "server": data?.relay?.server ?? "",
+      "children": data?.inbox.children ?? [], "requests": data?.inbox.requests ?? [],
+    ]
+  }
+
+  func handle(_ method: String, _ arguments: [String: Any]) async throws -> Any? {
+    if method == "state" { return state() }
+    if method == "lock" { lock(); return nil }
+    guard !busy else { throw ParentError("Une opération est déjà en cours.") }
+    busy = true
+    defer { busy = false }
+    let started = generation
+    func string(_ name: String) throws -> String {
+      guard let value = arguments[name] as? String else { throw ParentError("Valeur manquante.") }
+      return value
+    }
+
+    if method == "create" || method == "unlock" || method == "change" {
+      let password = try string("password")
+      let next: ParentStore.Session
+      if method == "create" {
+        guard !store.configured else { throw ParentError("Le compte administrateur existe déjà.") }
+        next = try await store.newSession(password: password)
+      } else if method == "unlock" {
+        next = try await store.unlock(password)
+      } else {
+        _ = try requireSession(started)
+        let verified: ParentStore.Session
+        do {
+          verified = try await store.unlock(string("current"))
+        } catch {
+          lock()
+          throw error
+        }
+        next = try await store.newSession(password: password, data: verified.data)
+        _ = try requireSession(started)
+      }
+      guard generation == started else { throw ParentError("Session interrompue. Reconnectez-vous.") }
+      if method != "unlock" { try store.save(next) }
+      open(next)
+      return nil
+    }
+
+    var next = try requireSession(started)
+    var result: String?
+    switch method {
+    case "addChild":
+      try next.data.inbox.addChild(name: string("name"), code: string("code"))
+    case "remove":
+      try next.data.inbox.remove(channel: string("channel"))
+    case "import":
+      try next.data.inbox.receive(string("token"))
+    case "respond":
+      guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
+      result = try next.data.inbox.respond(
+        channel: string("channel"), id: string("id"), approve: approve)
+    case "relay":
+      next.data.relay = try ParentRelay.configure(
+        server: string("server"), token: string("token"), previous: next.data.relay)
+    case "sync":
+      guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      for channel in next.data.inbox.channels {
+        try await sync(channel: channel, relay: relay, started: started)
+      }
+      return nil
+    default:
+      throw ParentError("Action indisponible sur le téléphone du parent.")
+    }
+    try save(next)
+    return result
+  }
+
+  private func save(_ next: ParentStore.Session) throws {
+    try store.save(next)
+    session = next
+  }
+
+  private func sync(channel: String, relay: ParentRelay, started: Int) async throws {
+    _ = try requireSession(started)
+    let messages = try await relay.get(channel: channel, direction: "requests")
+    var next = try requireSession(started)
+    var requested = Set<String>()
+    for message in messages where message.hasPrefix("F1.\(channel).") {
+      // A stale or invalid envelope must not block other requests.
+      if let id = try? next.data.inbox.receive(message) { requested.insert(id) }
+    }
+    if !requested.isEmpty { try save(next) }
+
+    let answers = next.data.inbox.answers(channel: channel)
+    guard !answers.isEmpty else { return }
+    let delivered = try await Set(relay.get(channel: channel, direction: "answers"))
+    for answer in answers.reversed() {
+      // Reuse the original answer after a relay restart to preserve the expiry date.
+      if answer.sent && (!requested.contains(answer.id) || delivered.contains(answer.message)) { continue }
+      _ = try requireSession(started)
+      let id = answer.id.replacingOccurrences(of: "-", with: "")
+      try await relay.put(channel: channel, id: id, message: answer.message)
+      _ = try requireSession(started)
+      if !answer.sent {
+        next.data.inbox.markSent(channel: channel, id: answer.id)
+        try save(next)
+      }
+    }
+    _ = try requireSession(started)
+  }
+}

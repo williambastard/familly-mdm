@@ -150,10 +150,12 @@ class EntryForm extends StatefulWidget {
     super.key,
     required this.create,
     required this.owner,
+    required this.parentOnly,
     required this.onSubmit,
   });
   final bool create;
   final bool owner;
+  final bool parentOnly;
   final void Function(String password, bool parent, bool cleanup) onSubmit;
   @override
   State<EntryForm> createState() => _EntryFormState();
@@ -193,7 +195,7 @@ class _EntryFormState extends State<EntryForm> {
         error = null;
         obscure = true;
       });
-      widget.onSubmit(value, parent, cleanup);
+      widget.onSubmit(value, widget.parentOnly || parent, cleanup);
     }
   }
 
@@ -202,13 +204,17 @@ class _EntryFormState extends State<EntryForm> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       BannerPanel(
-        widget.create ? 'Bienvenue en famille' : 'Espace parent',
-        widget.create
-            ? 'Créez le compte administrateur de ce téléphone. Gardez le mot de passe pour vous.'
-            : 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.',
+        widget.create && !widget.parentOnly
+            ? 'Bienvenue en famille'
+            : 'Espace parent',
+        !widget.create
+            ? 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.'
+            : widget.parentOnly
+            ? 'Créez un mot de passe sur cet iPhone. Associez ensuite le téléphone Android de votre enfant pour répondre à ses demandes d’installation.'
+            : 'Créez le compte administrateur de ce téléphone. Gardez le mot de passe pour vous.',
         icon: widget.create ? Icons.home_outlined : Icons.lock_outline,
       ),
-      if (widget.create && !widget.owner) ...[
+      if (widget.create && !widget.owner && !widget.parentOnly) ...[
         const SectionTitle('À qui est ce téléphone ?'),
         SegmentedButton<bool>(
           segments: const [

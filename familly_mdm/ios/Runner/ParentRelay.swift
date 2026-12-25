@@ -1,0 +1,137 @@
+import Foundation
+
+/// Only encrypted envelopes go through the optional family relay.
+struct ParentRelay: Codable {
+  let server: String
+  private let token: String
+
+  private static let maxMessages = 32
+  private static let maxBytes = 8192
+  // The relay can escape each ASCII byte as six JSON characters.
+  private static let maxResponse = 2 + maxMessages * (6 * maxBytes + 4)
+
+  private init(server: String, token: String) {
+    self.server = server
+    self.token = token
+  }
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    guard let relay = try Self.configure(
+      server: values.decode(String.self, forKey: .server),
+      token: values.decode(String.self, forKey: .token), previous: nil
+    ) else { throw ParentError("Configuration du relais illisible.") }
+    self = relay
+  }
+
+  static func configure(server: String, token: String, previous: ParentRelay?) throws -> ParentRelay? {
+    let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
+    if address.isEmpty { return nil }
+    guard address.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+      !address.contains("\\"),
+      let parts = URLComponents(string: address),
+      parts.scheme?.lowercased() == "https", parts.host?.isEmpty == false,
+      parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+      (1...65535).contains(parts.port ?? 443),
+      var base = parts.url?.absoluteString
+    else {
+      throw ParentError("Indiquez une adresse HTTPS sans identifiants, paramètres ni fragment.")
+    }
+    while base.hasSuffix("/") { base.removeLast() }
+
+    let reuse = token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let secret = reuse && previous?.server == base ? previous?.token : token
+    guard let secret, secret.utf8.count >= 32, secret.utf8.allSatisfy({ (33...126).contains($0) })
+    else { throw ParentError("Saisissez un jeton d’au moins 32 caractères ASCII visibles, sans espace.") }
+    return ParentRelay(server: base, token: secret)
+  }
+
+  private static let session: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.urlCache = nil
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.timeoutIntervalForRequest = 7
+    config.timeoutIntervalForResource = 15
+    return URLSession(configuration: config)
+  }()
+
+  private static func validID(_ value: String) -> Bool {
+    value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  private static func validMessage(_ text: String) -> Bool {
+    (1...maxBytes).contains(text.utf8.count) && text.utf8.allSatisfy { $0 < 128 }
+  }
+
+  func get(channel: String, direction: String, session: URLSession = ParentRelay.session) async throws -> [String] {
+    guard Self.validID(channel), direction == "requests" || direction == "answers" else {
+      throw ParentError("Canal de communication invalide.")
+    }
+    return try await exchange("/v1/\(channel)/\(direction)", message: nil, session: session)
+  }
+
+  func put(channel: String, id: String, message: String, session: URLSession = ParentRelay.session) async throws {
+    guard Self.validID(channel), Self.validID(id), Self.validMessage(message) else {
+      throw ParentError("Message du relais invalide ou trop volumineux.")
+    }
+    _ = try await exchange("/v1/\(channel)/answers/\(id)", message: message, session: session)
+  }
+
+  private func exchange(_ route: String, message: String?, session: URLSession) async throws -> [String] {
+    guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 7)
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if let message {
+      request.httpMethod = "PUT"
+      request.httpBody = Data(message.utf8)
+      request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+      request.setValue(String(message.utf8.count), forHTTPHeaderField: "Content-Length")
+    }
+
+    let invalid = ParentError("Réponse du relais invalide ou trop volumineuse.")
+    do {
+      try Task.checkCancellation()
+      let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirect())
+      defer { bytes.task.cancel() }
+      guard let http = response as? HTTPURLResponse else { throw invalid }
+      if http.statusCode == 401 || http.statusCode == 403 {
+        throw ParentError("Le relais a refusé le jeton.")
+      }
+      guard http.statusCode == (message == nil ? 200 : 204) else {
+        throw ParentError("Réponse inattendue du relais (HTTP \(http.statusCode)).")
+      }
+      if message != nil { return [] }
+
+      guard response.expectedContentLength <= Self.maxResponse else { throw invalid }
+      var data = Data()
+      for try await byte in bytes {
+        guard data.count < Self.maxResponse else { throw invalid }
+        data.append(byte)
+      }
+      try Task.checkCancellation()
+      guard let messages = try? JSONDecoder().decode([String].self, from: data),
+        messages.count <= Self.maxMessages, messages.allSatisfy(Self.validMessage)
+      else { throw invalid }
+      return messages
+    } catch let error as ParentError {
+      throw error
+    } catch {
+      if Task.isCancelled { throw CancellationError() }
+      if (error as? URLError)?.code == .timedOut {
+        throw ParentError("Le relais n’a pas répondu à temps.")
+      }
+      // URLSession errors can contain private addresses and paths.
+      throw ParentError("Échec de la communication avec le relais. Vérifiez le réseau et l’adresse HTTPS.")
+    }
+  }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}

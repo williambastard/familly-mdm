@@ -15,7 +15,7 @@ flutter build apk --release --config-only --no-pub --build-number="$version_code
 (
     cd android
     ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease \
-        -Ptarget-platform=android-arm,android-arm64,android-x64 -Ptree-shake-icons=true
+        -PfamillyIsolatedBuild=true -Ptarget-platform=android-arm,android-arm64,android-x64 -Ptree-shake-icons=true
 )
 test -s build/app/outputs/apk/release/app-release-unsigned.apk
 printf '%s\n' "$version_code" > build/version-code.txt

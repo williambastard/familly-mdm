@@ -30,7 +30,7 @@ Le Dockerfile utilise un contexte relatif au [répertoire de base Coolify](https
 
 ### Signature
 
-Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot de passe. Les versions suivantes doivent utiliser la même clé, sous l’alias `familly-mdm`. Une nouvelle clé ne permettrait pas de mettre à jour les installations existantes. L’empreinte publique du certificat attendu est fixée dans `tool/publish_apk.py`.
+Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot de passe. Les versions suivantes doivent utiliser la même clé, sous l’alias `familly-mdm`. Une nouvelle clé ne permettrait pas de mettre à jour les installations existantes. Gradle et `tool/publish_apk.py` vérifient la même [empreinte du certificat MDM](../android/mdm-certificate.sha256).
 
 | Variable Coolify | Contenu |
 | --- | --- |
@@ -43,7 +43,7 @@ Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot 
 2. Verrouillez la variable de production avec **Lock**, puis remplacez sa valeur par le secret dans **Production** uniquement.
 3. Vérifiez que la prévisualisation conserve `DISABLED` et que la valeur de production est masquée.
 
-Les essais locaux peuvent utiliser les fichiers privés du même nom dans `~/.config/familly-mdm/release/`. Ne les ajoutez jamais à Git. La signature se déroule dans une étape sans réseau, la clé décodée réside dans un système de fichiers temporaire.
+Dans Docker, `deploy/apk/build.sh` compile un APK intermédiaire sans clé avec `-PfamillyIsolatedBuild=true`. Une étape sans réseau décode la clé dans un système de fichiers temporaire, signe l’APK et vérifie le certificat avant publication. Pour [signer localement avec Gradle](../README.md#construire-et-vérifier), utilisez le fichier PKCS#12 et son mot de passe hors du dépôt.
 
 ## Première installation
 

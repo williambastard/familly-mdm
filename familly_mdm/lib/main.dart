@@ -38,9 +38,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Timer? refresh;
   Timer? session;
   Timer? sync;
-  bool get parent => state?['parent'] == true;
+  bool get parentOnly => state?['parentOnly'] == true;
+  bool get parent => parentOnly || state?['parent'] == true;
   bool get admin => state?['admin'] == true;
-  bool get owner => state?['owner'] == true;
+  bool get owner => !parentOnly && state?['owner'] == true;
   bool get guarded => state?['guarded'] == true;
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
@@ -145,9 +146,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         refresh = Timer(const Duration(seconds: 2), load);
       }
     } on MissingPluginException {
-      if (mounted) {
+      if (mounted && started == epoch) {
         setState(
-          () => failure = 'Cette version de Familly MDM nécessite Android 10 ou une version ultérieure.',
+          () => failure = 'Familly MDM nécessite Android 10 ou plus, ou un iPhone en mode parent.',
         );
       }
     } on PlatformException catch (e) {
@@ -167,12 +168,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> execute(String method, [Map<String, Object?>? args]) async {
     if (busy) return;
     final started = epoch;
+    // The Android file picker intentionally leaves the app during an import.
+    bool current() => mounted && (started == epoch || method == 'pick');
     setState(() => busy = true);
     String? code;
     String? error;
     try {
       final result = await channel.invokeMethod<Object?>(method, args);
-      if (!mounted || (started != epoch && method != 'pick')) return;
+      if (!current()) return;
       if (['create', 'unlock', 'change'].contains(method)) {
         session?.cancel();
         session = Timer(const Duration(minutes: 2), lock);
@@ -197,15 +200,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (['unlock', 'respond', 'relay', 'addChild'].contains(method) ||
           method == 'pick' && result == true) {
         await load();
-        if (mounted && online) await channel.invokeMethod<void>('sync');
+        if (current() && online) await channel.invokeMethod<void>('sync');
       }
     } on PlatformException catch (e) {
-      error = e.message ?? 'Opération impossible.';
+      if (current()) error = e.message ?? 'Opération impossible.';
     } finally {
-      if (mounted) {
-        await load();
-        if (mounted) setState(() => busy = false);
-      }
+      if (current()) await load();
+      if (mounted) setState(() => busy = false);
     }
     if (!mounted) return;
     if (error != null) notify(error);
@@ -291,7 +292,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await prompt(
       const Prompt(
         'Associer un téléphone',
-        'Sur le téléphone de l’enfant, ouvrez Espace parent puis Réglages. Recopiez le code d’association, avec ou sans tirets.',
+        'Sur le téléphone Android de l’enfant, ouvrez Espace parent → Réglages → Code d’association. Recopiez le code ici, avec ou sans tirets.',
         ['Nom du téléphone', 'Code d’association'],
         action: 'Associer',
         hidden: {1},
@@ -640,6 +641,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           key: ValueKey((configured, epoch)),
           create: !configured,
           owner: owner,
+          parentOnly: parentOnly,
           onSubmit: (password, parent, cleanup) =>
               execute(configured ? 'unlock' : 'create', {
                 'password': password,

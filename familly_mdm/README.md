@@ -1,6 +1,8 @@
 # Familly MDM
 
-Cette première version pour Android 10 et versions ultérieures permet de demander une application, de l’autoriser ou de la refuser sur place ou à distance, puis de suspendre son utilisation. Le même APK sert aux deux téléphones. Le compte administrateur et son mot de passe sont locaux à chaque téléphone.
+Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran, propose des exercices et contrôle les installations. Le même APK sert aux deux téléphones. Le compte administrateur et son mot de passe sont locaux à chaque téléphone.
+
+**Sauvegardez vos données avant la création du compte sur un téléphone entièrement géré.** L’option **Nettoyer ce téléphone** est cochée par défaut. Elle désinstalle les applications utilisateur avec leurs données. Décochez-la avant de créer le compte si vous souhaitez les garder.
 
 **Essayez d’abord le projet sur un émulateur dédié.** L’application ne récupère pas les tentatives d’achat ou de téléchargement du Play Store. Sur un appareil géré, Android bloque les installations ordinaires, y compris celles des boutiques. L’enfant doit ouvrir Familly MDM et sélectionner un APK complet provenant d’une source vérifiée. Le parent voit le paquet, sa version, sa taille et les empreintes du fichier et du premier certificat de signature. Ces informations ne garantissent pas la fiabilité du logiciel.
 
@@ -8,11 +10,20 @@ Cette première version pour Android 10 et versions ultérieures permet de deman
 
 | Téléphone | Installation et possibilités |
 | --- | --- |
-| Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Blocage des installations, traitement des APK et suspension des applications utilisateur. |
-| Enfant, installation ordinaire | Mode limité indiqué à l’écran. Les demandes et refus fonctionnent. L’application ne peut ni empêcher les autres installations ni lancer l’installation contrôlée. |
+| Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Nettoyage initial, temps d’écran, appels autorisés pendant la pause, exercices, installation contrôlée et suspension des applications. |
+| Enfant, installation ordinaire | Mode limité aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
 | Parent | Installation ordinaire. Choisir **Parent** au premier lancement. Associer les téléphones des enfants et répondre aux demandes. Aucun droit de gestion complète nécessaire sur ce téléphone. |
 
 Suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
+
+## Préparer le téléphone de l’enfant
+
+1. **Vérifiez le nettoyage dans Espace parent → Applications.** Il s’exécute une seule fois à la création du compte sur un appareil déjà géré. Il épargne le Play Store, Familly MDM, la téléphonie, l’accueil, les claviers actifs et les services indispensables. Android protège certains paquets. Les applications préinstallées facultatives reconnues sont [masquées](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#setApplicationHidden(android.content.ComponentName,%20java.lang.String,%20boolean)). Les autres composants système restent en place. Les applications approuvées ensuite sont conservées. Aucun nettoyage n’est lancé par une mise à jour ou un redémarrage.
+2. **Ouvrez Espace parent → Réglages → Temps d’écran sur ce même téléphone.** La durée par défaut est de 30 minutes. Le compteur additionne les périodes d’utilisation de tout le téléphone, écran allumé et déverrouillé, hors session administrateur. Après une première utilisation à 9 h, la réserve se renouvelle à 9 h le lendemain, même si les 30 minutes ont été réparties sur plusieurs sessions. Si le téléphone reste en veille jusqu’à 11 h, le cycle suivant commence à 11 h. Le temps inutilisé et les bonus ne se cumulent pas d’une journée à l’autre. Changer la durée conserve le temps déjà consommé. Le suivi est indépendant du contrôle des installations. Le gestionnaire restreint les modifications manuelles de la date, de l’heure et du fuseau horaire.
+3. **Configurez les appels.** Entrez un numéro par ligne, puis choisissez **Activer les appels autorisés** dans les réglages et acceptez le rôle Android de redirection des appels. Cette opération ferme la session administrateur. Gardez le composeur Téléphone préinstallé par défaut. En l’absence du rôle ou si la liste est vide, seuls les appels d’urgence sont prévus pendant la pause. Pour modifier ce rôle lorsque le quota est épuisé, un parent doit d’abord augmenter la durée. L’app ne lance pas de composeur libre. Le [filtre Android](https://developer.android.com/reference/android/telecom/CallRedirectionService) concerne les nouveaux appels sortants classiques. Il ne couvre ni les appels entrants, ni ceux déjà en cours, ni les appels avec passerelle. Les urgences restent gérées par Android. Si le fabricant ne propose pas l’interface d’urgence depuis l’application, utilisez le bouton d’urgence sur l’écran de verrouillage Android.
+4. **Activez éventuellement Gagner du temps.** Choisissez le niveau du CE2 à la 4ᵉ et le nombre de minutes gagnées. À l’épuisement du quota, cinq bonnes réponses donnent un bonus. Une erreur change la question et conserve les réussites. Par défaut, le bonus est accordé une fois par cycle. **Répéter le bonus** permet de gagner de nouveau du temps après cinq autres réussites. Les exercices fonctionnent hors ligne. Les problèmes générés et les questions tirées d’une banque locale alternent entre mathématiques, géographie, SVT, sciences physiques, histoire et anglais. Changer de niveau ou désactiver les exercices remet à zéro la série en cours.
+
+Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Les réglages de temps et d’appels se font localement. L’association à distance sert à valider les APK.
 
 ## Déployer avec Coolify
 
@@ -54,16 +65,26 @@ Le fichier APK reste sur le téléphone de l’enfant. Les métadonnées et déc
 - Les APK fractionnés, XAPK et AAB ne sont pas pris en charge. La file accepte huit demandes ouvertes, 200 Mio par APK, 500 Mio au total. Les fichiers sont supprimés après traitement. L’historique local conserve jusqu’à 50 entrées terminées.
 - La restriction Android [DISALLOW_INSTALL_APPS](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS) s’applique au propriétaire lui-même. Après vérification du fichier approuvé, Familly MDM la lève uniquement le temps de [créer une session Android](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/PackageInstallerService.java), puis la rétablit dans un bloc `finally` avant la copie et la validation. Le blocage des sources inconnues reste actif. Cette opération n’est pas atomique. Une autre boutique privilégiée pourrait ouvrir une session simultanément. Un arrêt brutal dans cet intervalle peut laisser la restriction levée jusqu’à la prochaine restauration au lancement ou au redémarrage. Vérifiez l’état avant de rendre le téléphone. Les comportements des fabricants peuvent varier.
 - Le blocage global peut aussi empêcher les mises à jour des boutiques. Les versions publiées avec Coolify disposent d’un circuit dédié pour la mise à jour du gestionnaire. Pour une maintenance manuelle supervisée, désactivez temporairement **Contrôler les installations**, effectuez les mises à jour de confiance et réactivez-le. Le retrait du rôle de propriétaire peut nécessiter une réinitialisation.
-- La version de développement conserve le débogage ADB. Utilisez des appareils de test. Pour une distribution privée, utilisez une clé de signature dédiée et gardez-la en sécurité. Une version de production de ce projet doit encore faire l’objet de tests sur les appareils ciblés.
+- La version de développement conserve le débogage ADB et utilise une clé de test. Testez la version de diffusion sur les appareils ciblés avant de l’utiliser en famille.
 
 ## Construire et vérifier
 
-Pour signer une version de diffusion, configurez localement le fichier ignoré `android/key.properties` avec les propriétés `storeFile` (chemin absolu du keystore), `storePassword`, `keyAlias` et `keyPassword`, puis lancez `flutter build apk --release`. Sans fichier de signature, la configuration de diffusion ne signe pas avec la clé de débogage. Ne publiez ni le keystore ni le fichier de propriétés.
+Pour Android, `flutter build apk --release` signe l’APK avec la clé `familly-mdm` de `~/.config/familly-mdm/release/release.p12`. Le fichier privé `FAMILLY_STORE_PASSWORD` du même dossier contient le mot de passe. Si `android/key.properties` existe, Gradle utilise en priorité ses propriétés `storeFile`, `storePassword`, `keyAlias` et `keyPassword`. Dans les deux cas, la compilation échoue si la clé manque ou si le certificat diffère de [l’empreinte de Familly MDM](android/mdm-certificate.sha256). Gardez les clés et mots de passe hors du dépôt.
+
+Pour préparer localement une mise à jour compatible avec [la diffusion Coolify](docs/coolify.md), utilisez la même origine et un numéro supérieur à celui de la version installée. Le fichier signé se trouve dans `build/app/outputs/flutter-apk/app-release.apk`.
+
+```sh
+FAMILLY_UPDATE_ORIGIN=https://mdm.corevault.fr \
+  flutter build apk --release --build-number="$(($(date +%s) - 1577836800))"
+```
+
+Pour exécuter les contrôles du projet, lancez les commandes suivantes.
 
 ```sh
 flutter analyze
 flutter test
 (cd android && ./gradlew :app:testDebugUnitTest)
+python3 -B -m unittest discover -s tool -v
 python3 -B -m unittest discover -s relay -v
 ```
 

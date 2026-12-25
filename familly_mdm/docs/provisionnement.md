@@ -4,11 +4,13 @@ Familly MDM a besoin du rôle Android *Device Owner* pour administrer tout le t�
 
 **Commencez sur un appareil de test Android 10 ou ultérieur.** Gardez le téléphone en main jusqu’à la création du mot de passe administrateur. Celui qui effectue cette étape initiale contrôle les réglages. Conservez le mot de passe en lieu sûr. Retirer un gestionnaire de l’appareil ou reprendre une configuration interrompue peut nécessiter un retour aux paramètres d’usine, qui efface les données. Sauvegardez-les au préalable.
 
+**Attention à la création du compte.** Le nettoyage initial est activé par défaut sur un appareil entièrement géré. Il désinstalle les applications utilisateur non indispensables avec leurs données et masque certaines applications système. Le Play Store reste installé. Décochez **Nettoyer ce téléphone** avant de créer le compte pour conserver les applications. Consultez les [réglages du téléphone de l’enfant](../README.md#préparer-le-téléphone-de-lenfant).
+
 ## Utiliser un QR au premier démarrage
 
 Si la [publication Coolify](coolify.md) est active, ouvrez la page de téléchargement et affichez le QR de la version courante sur un autre écran. Passez directement à l’étape 4. Les étapes 1 à 3 servent à préparer manuellement un QR.
 
-1. Préparez un APK Android complet de Familly MDM signé avec une clé que vous conservez pour les mises à jour. Pour un appareil familial, écartez les versions de débogage et les APK signés avec une clé de développement.
+1. Préparez [l’APK de diffusion signé avec le certificat de Familly MDM](../README.md#construire-et-vérifier). Écartez les versions de débogage pour un appareil familial.
 2. Hébergez ce fichier à une URL HTTPS accessible depuis le téléphone sans connexion à un compte. Utilisez une URL stable qui renvoie directement les octets de l’APK.
 3. Depuis la racine du projet, remplacez les deux paramètres ci-dessous par le chemin local et l’URL de ce même APK. Python 3 génère le JSON hors ligne. L’utilitaire local `qrencode` produit le PNG.
 
@@ -43,6 +45,10 @@ Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge
 
 ## Vérifier la protection
 
+- Dans **Espace parent → Applications**, vérifiez le bilan du nettoyage. Contrôlez aussi la présence du Play Store, de l’application Téléphone et du clavier.
+- Pour un essai court, choisissez une minute dans **Réglages → Temps d’écran**. Ajoutez un numéro de test autorisé, activez les exercices et choisissez un niveau et un bonus. Accordez le rôle de redirection dans **Activer les appels autorisés** avant de confier l’appareil.
+- Quittez la session parent. Laissez une autre application ouverte, éteignez l’écran quelques instants, puis rallumez-le. Vérifiez le décompte et l’apparition de **Time Out !** une fois la minute utilisée. Les touches Accueil, Retour et Applications récentes doivent laisser le téléphone bloqué. Vérifiez les appels avec un correspondant consentant, sans appeler de numéro d’urgence.
+- Donnez quatre bonnes réponses, faites une erreur, puis réussissez un cinquième exercice. Vérifiez la durée accordée, la sortie du verrouillage et le retour à **Time Out !** à la fin du bonus. Remettez ensuite la durée souhaitée.
 - Depuis l’espace enfant, essayez de modifier un réglage protégé. Vérifiez qu’un mot de passe incorrect bloque l’accès.
 - Ouvrez un APK de test directement depuis le gestionnaire de fichiers. Vérifiez qu’Android empêche l’installation. Faites le même essai depuis une boutique si elle est disponible.
 - Envoyez une demande dans Familly MDM. Vérifiez que l’application demandée reste absente avant la validation et après un refus. Refaites l’essai avec une autorisation, puis vérifiez que seule l’application approuvée apparaît.

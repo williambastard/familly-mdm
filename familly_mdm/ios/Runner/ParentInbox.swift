@@ -1,0 +1,163 @@
+import CryptoKit
+import Foundation
+
+/// Only `children` and `requests` cross the Flutter channel. Pairing keys remain local.
+struct ParentInbox: Codable {
+  private struct Phone: Codable {
+    var name: String
+    let key: Data
+    var items: [Item] = []
+  }
+
+  // Decode only the Android APK metadata. A request cannot set a local decision or sent flag.
+  private struct Request: Codable {
+    let id, packageName, label, version, status, sha256, signerSha256: String
+    let createdAt, size: Int64
+
+    var valid: Bool {
+      func digest(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
+      }
+      return status == "pending" && UUID(uuidString: id)?.uuidString.lowercased() == id
+        && digest(sha256) && digest(signerSha256)
+        && (1...209_715_200).contains(size) && (0...8_640_000_000_000_000).contains(createdAt)
+        && !packageName.isEmpty && !label.isEmpty && !version.isEmpty
+    }
+  }
+
+  private struct Item: Codable {
+    let request: Request
+    var answer: String?
+    var approved: Bool?
+    var sent = false
+
+    func row(channel: String, name: String) -> [String: Any] {
+      var result: [String: Any] = [
+        "channel": channel, "child": name, "id": request.id,
+        "packageName": request.packageName, "label": request.label, "version": request.version,
+        "sha256": request.sha256, "signerSha256": request.signerSha256,
+        "createdAt": request.createdAt, "size": request.size,
+        "status": approved.map { $0 ? "approved" : "denied" } ?? "pending", "sent": sent,
+      ]
+      result["answer"] = answer
+      return result
+    }
+  }
+
+  private var phones: [String: Phone] = [:]
+  private static let invalid = ParentError("Code incorrect ou téléphone non associé.")
+
+  var channels: [String] { phones.keys.sorted() }
+
+  var children: [[String: String]] {
+    phones.sorted { $0.value.name < $1.value.name }
+      .map { ["channel": $0.key, "name": $0.value.name] }
+  }
+
+  func answers(channel: String) -> [(id: String, message: String, sent: Bool)] {
+    guard let phone = phones[channel] else { return [] }
+    return phone.items.compactMap { item in
+      guard let answer = item.answer else { return nil }
+      return (item.request.id, answer, item.sent)
+    }
+  }
+
+  var requests: [[String: Any]] {
+    phones.flatMap { channel, phone in
+      phone.items.map { (item: $0, channel: channel, name: phone.name) }
+    }.sorted { $0.item.request.createdAt > $1.item.request.createdAt }
+      .map { $0.item.row(channel: $0.channel, name: $0.name) }
+  }
+
+  mutating func addChild(name: String, code: String) throws {
+    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard (1...40).contains(name.utf16.count) else {
+      throw ParentError("Indiquez le nom du téléphone (40 caractères maximum).")
+    }
+    let digits = code.filter { !$0.isWhitespace && $0 != "-" }.lowercased()
+    guard digits.utf8.count == 36, digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+      throw Self.invalid
+    }
+    var key = Data()
+    var hex = digits.prefix(32)
+    while !hex.isEmpty {
+      guard let byte = UInt8(hex.prefix(2), radix: 16) else { throw Self.invalid }
+      key.append(byte)
+      hex = hex.dropFirst(2)
+    }
+    let channel = SHA256.hash(data: key).prefix(16).map { String(format: "%02x", $0) }.joined()
+    guard digits.suffix(4) == channel.prefix(4) else { throw Self.invalid }
+    if phones[channel] != nil {
+      phones[channel]?.name = name
+    } else {
+      guard phones.count < 10 else { throw ParentError("Dix téléphones sont déjà associés.") }
+      phones[channel] = Phone(name: name, key: key)
+    }
+  }
+
+  mutating func remove(channel: String) throws {
+    guard phones.removeValue(forKey: channel) != nil else { throw Self.invalid }
+  }
+
+  @discardableResult
+  mutating func receive(_ token: String) throws -> String {
+    let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard token.utf8.count <= 8192 else { throw ParentError("Message trop long.") }
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0] == "F1" else { throw Self.invalid }
+    let channel = String(parts[1])
+    guard var phone = phones[channel] else { throw Self.invalid }
+
+    // FamilyLink.kt sends unpadded base64url of the 12-byte nonce, ciphertext and 16-byte tag.
+    let encoded = parts[2].replacingOccurrences(of: "-", with: "+")
+      .replacingOccurrences(of: "_", with: "/")
+    let padding = String(repeating: "=", count: (4 - encoded.utf8.count % 4) % 4)
+    guard let bytes = Data(base64Encoded: encoded + padding),
+      let box = try? AES.GCM.SealedBox(combined: bytes),
+      let body = try? AES.GCM.open(
+        box, using: SymmetricKey(data: phone.key),
+        authenticating: Data("familly/1/\(channel)/request".utf8)),
+      let request = try? JSONDecoder().decode(Request.self, from: body), request.valid
+    else { throw Self.invalid }
+
+    if phone.items.contains(where: { $0.request.id == request.id }) { return request.id }
+    if phone.items.count >= 50 {
+      guard let oldest = phone.items.lastIndex(where: { $0.answer != nil }) else {
+        throw ParentError("Trop de demandes en attente pour cet appareil.")
+      }
+      phone.items.remove(at: oldest)
+    }
+    phone.items.append(Item(request: request))
+    phone.items.sort { $0.request.createdAt > $1.request.createdAt }
+    phones[channel] = phone
+    return request.id
+  }
+
+  mutating func respond(channel: String, id: String, approve: Bool) throws -> String {
+    guard var phone = phones[channel],
+      let index = phone.items.firstIndex(where: { $0.request.id == id })
+    else { throw ParentError("Demande inconnue.") }
+    guard phone.items[index].answer == nil else { throw ParentError("Décision déjà enregistrée.") }
+    let body = try JSONSerialization.data(withJSONObject: [
+      "id": id, "sha256": phone.items[index].request.sha256, "approve": approve,
+      "issued": Int64(Date().timeIntervalSince1970 * 1000),
+    ])
+    let box = try AES.GCM.seal(
+      body, using: SymmetricKey(data: phone.key),
+      authenticating: Data("familly/1/\(channel)/answer".utf8))
+    guard let bytes = box.combined else { throw ParentError("Chiffrement impossible.") }
+    let encoded = bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    let answer = "F1.\(channel).\(encoded)"
+    phone.items[index].answer = answer
+    phone.items[index].approved = approve
+    phones[channel] = phone
+    return answer
+  }
+
+  mutating func markSent(channel: String, id: String) {
+    guard let index = phones[channel]?.items.firstIndex(where: { $0.request.id == id && $0.answer != nil })
+    else { return }
+    phones[channel]?.items[index].sent = true
+  }
+}

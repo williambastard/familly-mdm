@@ -26,6 +26,11 @@ private val optionalSystemApps = setOf(
     "com.android.chrome", "com.google.android.youtube", "com.google.android.apps.youtube.music",
     "com.google.android.videos", "com.google.android.play.games", "com.google.android.apps.books",
     "com.google.android.music", "com.google.android.apps.magazines",
+    "com.google.android.gm", "com.google.android.apps.photos", "com.google.android.apps.maps",
+    "com.google.android.apps.tachyon", "com.google.android.apps.docs", "com.google.android.keep",
+    "com.google.android.apps.docs.editors.docs", "com.google.android.apps.docs.editors.sheets",
+    "com.google.android.apps.docs.editors.slides", "com.google.android.apps.podcasts",
+    "com.google.android.apps.translate", "com.google.android.apps.fitness",
 )
 
 internal fun cleanupAction(
@@ -35,7 +40,8 @@ internal fun cleanupAction(
     flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 ->
         CleanupAction.REMOVE
     launchable && (name in optionalSystemApps || category == ApplicationInfo.CATEGORY_GAME ||
-        category == ApplicationInfo.CATEGORY_VIDEO || category == ApplicationInfo.CATEGORY_AUDIO) ->
+        category == ApplicationInfo.CATEGORY_VIDEO || category == ApplicationInfo.CATEGORY_AUDIO ||
+        category == ApplicationInfo.CATEGORY_NEWS || category == ApplicationInfo.CATEGORY_SOCIAL) ->
         CleanupAction.HIDE
     else -> CleanupAction.KEEP
 }
@@ -73,9 +79,11 @@ internal class InitialCleanup(private val context: Context) {
             .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             .forEach { add(it.resolveInfo.serviceInfo.packageName) }
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        pm.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY).forEach {
-            add(it.activityInfo.packageName)
-        }
+        val homes = pm.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY)
+        val selected = pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        // A second downloaded launcher should not survive just because it declares HOME.
+        if (homes.any { it.activityInfo.packageName == selected }) add(requireNotNull(selected))
+        else homes.forEach { add(it.activityInfo.packageName) }
     }
 
     @Suppress("DEPRECATION")

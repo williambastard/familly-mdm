@@ -208,7 +208,7 @@ class _TimeSettingsState extends State<TimeSettings> {
   late int level = widget.time['level'] as int;
   late bool repeat = widget.time['repeat'] == true;
   late final bonus = TextEditingController(
-    text: enabled ? '${widget.time['bonus']}' : '10',
+    text: widget.time['bonus'] == 0 ? '10' : '${widget.time['bonus']}',
   );
 
   @override
@@ -276,6 +276,13 @@ class _TimeSettingsState extends State<TimeSettings> {
           const Text(
             'Un numéro par ligne. Laissez vide pour les urgences seules.',
           ),
+          if (widget.time['filter'] != true) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Après enregistrement, choisissez « Activer les appels autorisés » dans les réglages.',
+              style: TextStyle(color: amber),
+            ),
+          ],
           const SectionTitle('Exercices'),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
