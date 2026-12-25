@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -77,8 +79,10 @@ class _FakeWebViewController extends PlatformWebViewController {
 
   @override
   Future<void> loadRequest(LoadRequestParams params) async {
-    delegate?.progress?.call(100);
-    delegate?.pageFinished?.call(params.uri.toString());
+    scheduleMicrotask(() {
+      delegate?.progress?.call(100);
+      delegate?.pageFinished?.call(params.uri.toString());
+    });
   }
 
   @override
@@ -220,7 +224,7 @@ void main() {
       expect(calls.map((c) => c.method), ['unlock', 'sync']);
       expect(find.text('Empreintes SHA-256'), findsNothing);
       await _tap(tester, 'Vérifier la fiche dans Google Play');
-      expect(find.text('Fiche Google Play'), findsOneWidget);
+      expect(find.text('Fiche Google Play de test'), findsOneWidget);
       expect(find.text('Package · $_package'), findsOneWidget);
       expect(calls.map((c) => c.method), ['unlock', 'sync']);
       await tester.binding.handlePopRoute();
