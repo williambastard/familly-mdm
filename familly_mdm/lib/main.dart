@@ -387,6 +387,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       else
         status,
       space,
+      if (time?['warning'] case final String warning when warning.isNotEmpty)
+        BannerPanel('Protection incomplète', warning, warning: true),
       if (time != null) RemainingTime(time!, paused: admin),
       if (parent && children.isEmpty)
         FilledButton.icon(

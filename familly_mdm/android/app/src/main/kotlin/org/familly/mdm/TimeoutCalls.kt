@@ -108,6 +108,7 @@ object TimeoutCalls {
         if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             error("Android n’a pas autorisé les appels.")
         }
+        check(MainActivity.foreground === context) { "Appel interrompu." }
         telecom.placeCall(Uri.fromParts("tel", target, null), Bundle())
     }
 

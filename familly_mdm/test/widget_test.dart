@@ -6,6 +6,34 @@ import 'package:material_ui/material_ui.dart';
 const _channel = MethodChannel('org.familly.mdm/control');
 const _password = 'une phrase familiale';
 const _child = {'channel': 'abcdef0123456789abcdef0123456789', 'name': 'Alice'};
+const _time = {
+  'minutes': 30,
+  'remaining': 1800000,
+  'earned': 0,
+  'renewAt': 1798272000000,
+  'locked': false,
+  'bonus': 0,
+  'level': 0,
+  'numbers': <String>[],
+  'filter': false,
+  'repeat': false,
+  'successes': 0,
+};
+final _timeout = {
+  ..._time,
+  'remaining': 0,
+  'locked': true,
+  'numbers': ['0612345678'],
+  'filter': true,
+  'bonus': 7,
+  'successes': 4,
+  'exercise': {
+    'id': '123/4',
+    'subject': 'Mathématiques',
+    'question': '12 + 5 = ?',
+    'choices': ['14', '15', '16', '17'],
+  },
+};
 const _request = {
   'id': '51edb3c9-6785-4c6c-8136-de6cae83881b',
   'packageName': 'org.example.dessin',
@@ -56,6 +84,15 @@ class _Phone {
         state['admin'] = true;
       case 'lock':
         state['admin'] = false;
+      case 'setTime':
+        state['time'] = {..._time, ...call.arguments as Map};
+      case 'call':
+      case 'emergency':
+      case 'callFilter':
+        break;
+      case 'answerExercise':
+        state['time'] = {..._time, 'remaining': 420000, 'earned': 420000};
+        return 'Bravo ! Tu as gagné 7 min.';
       case 'pick':
         state['requests'] = [_request];
         return true;
@@ -123,9 +160,121 @@ void main() {
     expect(phone.actions.single.arguments, {
       'password': _password,
       'parent': false,
+      'cleanup': true,
     });
     expect(find.text('Applications'), findsWidgets);
   });
+
+  testWidgets('Un parent peut conserver les applications à l’inscription', (
+    tester,
+  ) async {
+    final phone = _Phone(configured: false);
+    await phone.start(tester);
+    expect(find.textContaining('définitivement'), findsOneWidget);
+    await _tap(tester, 'Nettoyer ce téléphone');
+    await _create(tester);
+    expect(phone.actions.single.arguments['cleanup'], isFalse);
+  });
+
+  testWidgets(
+    'Time Out limite les actions, le canal valide le cinquième succès',
+    (tester) async {
+      final phone = _Phone();
+      phone.state['time'] = _timeout;
+      await phone.start(tester);
+      expect(find.text('Time Out !'), findsOneWidget);
+      expect(find.text('Demander une application'), findsNothing);
+      expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Time Out !'), findsOneWidget);
+      await _tap(tester, '0612345678');
+      expect(phone.actions.single.method, 'call');
+      expect(phone.actions.single.arguments, {'number': '0612345678'});
+      await _tap(tester, 'Appel d’urgence');
+      expect(phone.actions.last.method, 'emergency');
+      await _tap(tester, '17');
+      expect(phone.actions.last.method, 'answerExercise');
+      expect(phone.actions.last.arguments, {'id': '123/4', 'choice': 3});
+      expect(find.text('Time Out !'), findsNothing);
+      expect(find.text('Demander une application'), findsOneWidget);
+      expect(find.text('Bravo ! Tu as gagné 7 min.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Le service ferme une fenêtre ouverte et renouvelle sans relancer Flutter',
+    (tester) async {
+      final phone = _Phone();
+      phone.state['time'] = _time;
+      phone.state['linked'] = true;
+      await phone.start(tester);
+      await _tap(tester, 'Recevoir une réponse');
+      expect(find.byType(AlertDialog), findsOneWidget);
+      Future<void> transition(Map<String, Object> value) async {
+        phone.state['time'] = value;
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          _channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('timeChanged', value),
+          ),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await transition({
+        ..._time,
+        'locked': true,
+        'remaining': 0,
+        'numbers': ['0612345678'],
+      });
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Time Out !'), findsOneWidget);
+      expect(find.text('0612345678'), findsNothing);
+      expect(find.text('Appel d’urgence'), findsOneWidget);
+      expect(find.textContaining('bonnes réponses'), findsNothing);
+      await transition(_time);
+      expect(find.text('Time Out !'), findsNothing);
+      expect(find.text('Demander une application'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Le parent règle le quota, les numéros et le bonus après authentification',
+    (tester) async {
+      final phone = _Phone();
+      phone.state['time'] = _time;
+      await phone.start(tester);
+      expect(find.text('Réglages'), findsNothing);
+      await _unlock(tester);
+      await _tap(tester, 'Réglages');
+      await _tap(tester, 'Temps d’écran');
+      expect(find.text('30'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField).first, '0');
+      await _tap(tester, 'Enregistrer');
+      expect(find.text('De 1 à 1 440 minutes'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField).first, '45');
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        '06 12 34 56 78\n+442079460000',
+      );
+      await _tap(tester, 'Gagner du temps');
+      await _tap(tester, 'CE2');
+      await _tap(tester, '4ᵉ');
+      await tester.enterText(find.byType(TextFormField).last, '9');
+      await _tap(tester, 'Enregistrer');
+      expect(phone.actions.last.method, 'setTime');
+      expect(phone.actions.last.arguments, {
+        'minutes': 45,
+        'numbers': ['06 12 34 56 78', '+442079460000'],
+        'bonus': 9,
+        'repeat': false,
+        'level': 5,
+      });
+    },
+  );
 
   testWidgets('Le mode parent est accessible sur un téléphone non géré', (
     tester,

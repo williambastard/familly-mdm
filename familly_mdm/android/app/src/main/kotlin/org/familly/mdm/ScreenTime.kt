@@ -111,6 +111,7 @@ internal object ScreenTime {
             put("earned", b.earned)
             put("renewAt", b.renewAt)
             put("locked", b.locked)
+            put("warning", ScreenTimeService.warning)
             put("bonus", b.rules.bonusMinutes)
             put("level", b.rules.level)
             put("repeat", b.rules.repeatBonus)

@@ -63,29 +63,29 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         control = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
         control.setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "pick" -> pick(result)
-                    "call", "emergency", "callFilter" -> phoneAction(call, result)
-                    "lock" -> {
-                        generation++
-                        auth.lock()
-                        ScreenTimeService.refresh(this)
-                        result.success(null)
-                    }
-                    else -> {
-                        val started = generation
-                        run(result) {
-                            check(started == generation) { "Session interrompue." }
-                            val response = handle(call)
-                            if (generation != started) {
-                                auth.lock()
-                                error("Session interrompue.")
-                            }
-                            response
+            when (call.method) {
+                "pick" -> pick(result)
+                "emergency", "callFilter" -> phoneAction(call, result)
+                "lock" -> {
+                    generation++
+                    auth.lock()
+                    ScreenTimeService.refresh(this)
+                    result.success(null)
+                }
+                else -> {
+                    val started = generation
+                    run(result) {
+                        check(started == generation) { "Session interrompue." }
+                        val response = handle(call)
+                        if (generation != started) {
+                            auth.lock()
+                            error("Session interrompue.")
                         }
+                        response
                     }
                 }
             }
+        }
     }
 
     // Keep emergency access independent from the APK and relay worker.
@@ -99,8 +99,7 @@ class MainActivity : FlutterActivity() {
                 TimeoutCalls.requestFilter(this)
             } else {
                 checkNotNull(allowed) { "Le temps a été renouvelé." }
-                if (call.method == "emergency") TimeoutCalls.emergency(this)
-                else TimeoutCalls.place(this, requireNotNull(call.argument<String>("number")), allowed)
+                TimeoutCalls.emergency(this)
             }
             result.success(null)
         } catch (e: Exception) {
@@ -202,6 +201,11 @@ class MainActivity : FlutterActivity() {
         }
         check(auth.configured) { "Créez un compte administrateur." }
         if (!parent) {
+            if (call.method == "call") {
+                check(foreground === this)
+                val allowed = checkNotNull(ScreenTime.allowedDuringTimeout(this)) { "Le temps a été renouvelé." }
+                return TimeoutCalls.place(this, string("number"), allowed)
+            }
             if (call.method == "answerExercise") {
                 val message = ScreenTime.answer(this, string("id"), requireNotNull(call.argument<Int>("choice")))
                 ScreenTimeService.refresh(this)

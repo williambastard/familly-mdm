@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,10 +24,17 @@ class ScreenTimeService : Service() {
     companion object {
         private const val CHANNEL = "screen_time"
         private const val TAG = "FamillyTime"
+        @Volatile internal var warning: String = ""
+            private set
 
         fun refresh(context: Context) {
             if (!ScreenTime.managed(context)) return
-            context.startForegroundService(Intent(context, ScreenTimeService::class.java))
+            try {
+                context.startForegroundService(Intent(context, ScreenTimeService::class.java))
+            } catch (e: RuntimeException) {
+                warning = "Le suivi du temps n’a pas démarré. Rouvrez l’application avant de confier le téléphone."
+                Log.e(TAG, "Démarrage du compteur refusé.", e)
+            }
         }
     }
 
@@ -90,16 +98,26 @@ class ScreenTimeService : Service() {
             val b = ScreenTime.sample(this, pause)
             val filter = b.locked && TimeoutCalls.hasFilter(this)
             val transition = b.locked != locked || filter != lastFilter
-            if (transition) {
-                val restrictions = policy.getUserRestrictions(admin)
-                if (!restrictions.getBoolean(UserManager.DISALLOW_CONFIG_DATE_TIME)) {
-                    policy.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+            if (transition || warning.isNotEmpty()) {
+                val oldWarning = warning
+                // A policy rejected by one manufacturer must not disable the other protections.
+                val failures = mutableListOf<String>()
+                fun applyPolicy(label: String, action: () -> Unit) {
+                    try {
+                        action()
+                    } catch (e: RuntimeException) {
+                        Log.e(TAG, "Restriction refusée ($label).", e)
+                        failures.add(label)
+                    }
                 }
-                TimeoutCalls.enforce(this, b.locked)
-                configureKiosk(b.locked)
+                applyPolicy("heure") { restriction(UserManager.DISALLOW_CONFIG_DATE_TIME, true) }
+                applyPolicy("appels") { TimeoutCalls.enforce(this, b.locked) }
+                applyPolicy("superpositions") { restriction(UserManager.DISALLOW_CREATE_WINDOWS, b.locked) }
+                applyPolicy("verrouillage") { configureKiosk(b.locked) }
+                warning = if (failures.isEmpty()) "" else "Restrictions refusées par Android • ${failures.joinToString()}."
                 locked = b.locked
                 lastFilter = filter
-                MainActivity.foreground?.timeChanged()
+                if (transition || warning != oldWarning) MainActivity.foreground?.timeChanged()
             }
 
             val interactive = !pause && ScreenTime.interactive(this)
@@ -108,9 +126,10 @@ class ScreenTimeService : Service() {
                 if (current != null) {
                     if (policy.isLockTaskPermitted(packageName)) current.startLockTask()
                 } else {
+                    val options = ActivityOptions.makeBasic().setLockTaskEnabled(policy.isLockTaskPermitted(packageName))
                     startActivity(Intent(this, MainActivity::class.java).addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    ))
+                    ), options.toBundle())
                 }
             }
 
@@ -125,9 +144,15 @@ class ScreenTimeService : Service() {
                 handler.postDelayed(wake, deadline.coerceIn(1L, checkIn))
             }
         } catch (e: RuntimeException) {
+            warning = "Contrôle du temps interrompu. Nouvelle tentative en cours."
             Log.e(TAG, "Contrôle du temps interrompu, nouvelle tentative dans deux secondes.", e)
             handler.postDelayed(wake, 2_000L)
         }
+    }
+
+    private fun restriction(rule: String, active: Boolean) {
+        if (policy.getUserRestrictions(admin).getBoolean(rule) == active) return
+        if (active) policy.addUserRestriction(admin, rule) else policy.clearUserRestriction(admin, rule)
     }
 
     private fun configureKiosk(enabled: Boolean) {
