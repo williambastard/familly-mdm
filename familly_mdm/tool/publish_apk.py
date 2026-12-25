@@ -12,8 +12,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import qrcode
-
 from provision import payload
 
 PACKAGE = "org.familly.mdm"
@@ -22,7 +20,25 @@ CERTIFICATE = "433ede404ccced7c4f940644db17587ebad303a82eea59c1108869da2240216e"
 TEMPLATE = Path(__file__).resolve().parents[1] / "deploy/apk/index.html"
 
 
+def verify_apk(apk: Path, version: int, tools: Path) -> str:
+    """Vérifie la signature et le manifeste Android, puis renvoie le nom de version."""
+    certs = subprocess.check_output(
+        [tools / "apksigner", "-J-enable-native-access=ALL-UNNAMED", "verify", "--print-certs", apk],
+        text=True,
+    )
+    if re.findall(r"certificate SHA-256 digest: ([a-f0-9]+)", certs) != [CERTIFICATE]:
+        raise ValueError("Certificat de diffusion inattendu.")
+    badging = subprocess.check_output([tools / "aapt2", "dump", "badging", apk], text=True)
+    info = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
+    if (not info or info[1] != PACKAGE or int(info[2]) != version or
+            "application-debuggable" in badging or not 1 < version <= 2_100_000_000):
+        raise ValueError("Paquet, version ou mode de compilation incorrect.")
+    return info[3]
+
+
 def publish(unsigned: Path, version: int, secrets: Path, output: Path) -> None:
+    import qrcode
+
     origin = os.environ["FAMILLY_UPDATE_ORIGIN"]
     if not re.fullmatch(r"https://[a-zA-Z0-9.-]+", origin):
         raise ValueError("Origine HTTPS sans chemin requise.")
@@ -40,14 +56,7 @@ def publish(unsigned: Path, version: int, secrets: Path, output: Path) -> None:
         subprocess.run([*signer, "sign", "--ks", key, "--ks-key-alias", "familly-mdm",
                         "--ks-pass", password,
                         "--v4-signing-enabled", "false", "--out", apk, unsigned], check=True)
-        certs = subprocess.check_output([*signer, "verify", "--print-certs", apk], text=True)
-        if re.findall(r"certificate SHA-256 digest: ([a-f0-9]+)", certs) != [CERTIFICATE]:
-            raise ValueError("Certificat de diffusion inattendu.")
-        badging = subprocess.check_output([tools / "aapt2", "dump", "badging", apk], text=True)
-        info = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
-        if (not info or info[1] != PACKAGE or int(info[2]) != version or
-                "application-debuggable" in badging or not 1 < version <= 2_100_000_000):
-            raise ValueError("Paquet, version ou mode de compilation incorrect.")
+        name = verify_apk(apk, version, tools)
         size = apk.stat().st_size
         if not 0 < size <= 200 * 1024 * 1024:
             raise ValueError("Taille de l’APK non prise en charge.")
@@ -58,13 +67,13 @@ def publish(unsigned: Path, version: int, secrets: Path, output: Path) -> None:
         digest = sha.hexdigest()
         filename = f"familly-mdm-{version}-{digest[:12]}.apk"
         metadata = {
-            "packageName": PACKAGE, "versionCode": version, "versionName": info[3],
+            "packageName": PACKAGE, "versionCode": version, "versionName": name,
             "sizeBytes": size, "sha256": digest, "certificateSha256": CERTIFICATE,
             "downloadUrl": f"{origin}/{filename}",
         }
         qr = payload(apk, metadata["downloadUrl"])
         page = (TEMPLATE.read_text(encoding="utf-8")
-                .replace("{{VERSION_NAME}}", html.escape(info[3]))
+                .replace("{{VERSION_NAME}}", html.escape(name))
                 .replace("{{VERSION_CODE}}", str(version))
                 .replace("{{SIZE_MIB}}", f"{size / 1024**2:.1f}".replace(".", ","))
                 .replace("{{SHA256}}", digest))

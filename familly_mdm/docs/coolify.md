@@ -2,10 +2,14 @@
 
 Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie un serveur de fichiers Caddy. Le téléphone de l’enfant vérifie lui-même les mises à jour. Il n’envoie ni demande d’application ni donnée de compte au serveur de téléchargement.
 
-## Configuration initiale
+## Publication sur chaque push
+
+L’application `familly-mdm-apk` du projet `mdm`, environnement `production`, utilise l’intégration GitHub App. Une fois la configuration initiale effectuée, un push vers `main` déclenche le déploiement. Dans Coolify, consultez **Deployment Logs** et vérifiez le commit publié, puis [contrôlez les fichiers en ligne](#vérifier-un-déploiement). Aucun jeton Coolify dans GitHub Actions ni second webhook manuel n’est nécessaire.
+
+## Configuration avec GitHub App
 
 1. Dans le projet `mdm`, créez une application via [l’intégration GitHub de Coolify](https://coolify.io/docs/applications/sources/github/app). Sélectionnez le dépôt `williambastard/familly-mdm`, la branche `main` et un serveur de compilation Linux x86-64 compatible avec Docker BuildKit. Le SDK Android, Flutter et les caches Gradle nécessitent de l’espace disque. Une nouvelle compilation doit pouvoir accéder aux dépôts de paquets.
-2. Choisissez les paramètres du tableau ci-dessous. Désactivez les déploiements de prévisualisation. Limitez les droits de modification de `main` aux personnes autorisées à diffuser des mises à jour sur tous les appareils gérés. Contrôlez les changements du Dockerfile et des scripts de signature avant fusion.
+2. Choisissez les paramètres du tableau ci-dessous. Si Coolify détecte les deux Dockerfiles du dépôt, vérifiez que le chemin résolu est exactement `/familly_mdm/Dockerfile`. Désactivez les déploiements de prévisualisation. Limitez les droits de modification de `main` aux personnes autorisées à diffuser des mises à jour sur tous les appareils gérés. Contrôlez les changements du Dockerfile et des scripts de signature avant fusion.
 3. Ajoutez les deux secrets de production indiqués plus bas. Configurez les [secrets Docker BuildKit](https://coolify.io/docs/applications/configuration/environment-variables) avant le premier déploiement. Vérifiez la disponibilité de BuildKit sur le serveur. N’utilisez pas les arguments de compilation pour une clé privée.
 4. Cliquez sur **Deploy**. Vérifiez les fichiers publics, puis contrôlez qu’un prochain push déclenche automatiquement un déploiement. Si le tableau de bord est derrière Cloudflare Access, le webhook signé de l’intégration GitHub doit pouvoir atteindre son point d’entrée. Vérifiez les livraisons du webhook en cas d’absence de déploiement. Maintenez la protection du tableau de bord et de l’API.
 
@@ -33,7 +37,13 @@ Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot 
 | `FAMILLY_KEYSTORE_B64` | Fichier PKCS#12 de diffusion encodé en base64, sur une ligne |
 | `FAMILLY_STORE_PASSWORD` | Mot de passe du fichier et de la clé |
 
-Pour chaque variable de production, activez **Build time**, désactivez **Runtime**, choisissez **Literal** et gardez les valeurs hors des prévisualisations. Les essais locaux peuvent utiliser les fichiers privés du même nom dans `~/.config/familly-mdm/release/`. Ne les ajoutez jamais à Git. La signature se déroule dans une étape sans réseau, la clé décodée réside dans un système de fichiers temporaire.
+[Coolify peut copier les valeurs en prévisualisation lors de leur création en production](https://github.com/coollabsio/coolify/blob/main/app/Models/EnvironmentVariable.php). Pour chacune des deux variables, procédez dans cet ordre.
+
+1. Créez la variable avec la valeur factice `DISABLED`, activez **Build time**, désactivez **Runtime** et choisissez **Literal**.
+2. Verrouillez la variable de production avec **Lock**, puis remplacez sa valeur par le secret dans **Production** uniquement.
+3. Vérifiez que la prévisualisation conserve `DISABLED` et que la valeur de production est masquée.
+
+Les essais locaux peuvent utiliser les fichiers privés du même nom dans `~/.config/familly-mdm/release/`. Ne les ajoutez jamais à Git. La signature se déroule dans une étape sans réseau, la clé décodée réside dans un système de fichiers temporaire.
 
 ## Première installation
 
@@ -56,13 +66,10 @@ Le gestionnaire consulte [version.json](https://mdm.corevault.fr/version.json), 
 
 ## Vérifier un déploiement
 
-Les routes de téléchargement doivent répondre directement en HTTPS sans page de connexion, défi interactif ou mise en cache forcée. Depuis un dossier temporaire, exécutez les commandes suivantes.
+Les routes de téléchargement doivent répondre directement en HTTPS sans page de connexion, défi interactif ou mise en cache forcée. Depuis `familly_mdm/`, avec le SDK Android (`ANDROID_HOME`, Build Tools 36.0.0) et Java disponibles, exécutez le contrôle suivant.
 
 ```sh
-curl -fsS https://mdm.corevault.fr/version.json -o version.json
-curl -fsS https://mdm.corevault.fr/familly-mdm.apk -o familly-mdm.apk
-python3 -c 'import json; print(json.load(open("version.json"))["sha256"], " familly-mdm.apk")' | shasum -a 256 -c -
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs familly-mdm.apk
+python3 -B tool/verify_release.py
 ```
 
-Comparez l’empreinte du certificat à la constante `CERTIFICATE` du script de publication. Vérifiez le numéro de version sur l’appareil géré dans **Espace parent → Réglages** après la prochaine vérification. Si l’URL change, maintenez l’ancien domaine pendant le déploiement de la version qui contient la nouvelle origine.
+Le script vérifie la page, l’en-tête du fichier PNG, le manifeste, les deux liens de téléchargement, la taille, l’empreinte, la signature, le paquet et la version de l’APK. Pour contrôler un dossier local avant sa mise en ligne, passez son chemin en argument. Vérifiez le numéro de version sur l’appareil géré dans **Espace parent → Réglages** après la prochaine vérification. Si l’URL change, maintenez l’ancien domaine pendant le déploiement de la version qui contient la nouvelle origine.

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Vérifie la publication de Familly MDM en HTTPS ou dans un dossier local."""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Optional
+
+from publish_apk import CERTIFICATE, PACKAGE, verify_apk
+
+HOST = "mdm.corevault.fr"
+
+
+@contextmanager
+def resource(folder: Optional[Path], filename: str):
+    if folder is not None:
+        with (folder / (filename or "index.html")).open("rb") as stream:
+            yield stream
+        return
+    connection = http.client.HTTPSConnection(HOST, timeout=30)
+    try:
+        connection.request("GET", "/" + filename, headers={"Accept-Encoding": "identity"})
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise ValueError(f"/{filename} a renvoyé HTTP {response.status}.")
+            yield response
+    finally:
+        connection.close()
+
+
+def verify(folder: Optional[Path]) -> None:
+    tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
+    with resource(folder, "version.json") as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("version.json dépasse 16 Kio.")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict) or data.get("packageName") != PACKAGE or data.get("certificateSha256") != CERTIFICATE:
+        raise ValueError("Paquet ou certificat inattendu dans version.json.")
+    code, name = data.get("versionCode"), data.get("versionName")
+    size, digest = data.get("sizeBytes"), data.get("sha256")
+    if (type(code) is not int or not 1 < code <= 2_100_000_000 or
+            not isinstance(name, str) or not name.strip() or
+            type(size) is not int or not 0 < size <= 200 * 1024**2 or
+            not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ValueError("Version, taille ou empreinte incorrecte dans version.json.")
+    filename = f"familly-mdm-{code}-{digest[:12]}.apk"
+    if data.get("downloadUrl") != f"https://{HOST}/{filename}":
+        raise ValueError("URL de l’APK versionné incorrecte.")
+
+    with resource(folder, "") as stream:
+        page = stream.read(1024**2)
+    if not all(item in page for item in (b"/familly-mdm.apk", b"/provision.png", digest.encode(), str(code).encode())):
+        raise ValueError("Page de téléchargement absente ou obsolète.")
+    with resource(folder, "provision.png") as stream:
+        if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("Image PNG d’inscription absente ou invalide.")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        apk = Path(tmp) / filename
+        for route in ("familly-mdm.apk", filename):
+            sha = hashlib.sha256()
+            with resource(folder, route) as stream, apk.open("wb") as target:
+                for chunk in iter(lambda: stream.read(1024**2), b""):
+                    if target.tell() + len(chunk) > size:
+                        raise ValueError(f"{route} dépasse la taille annoncée.")
+                    target.write(chunk)
+                    sha.update(chunk)
+            if apk.stat().st_size != size or sha.hexdigest() != digest:
+                raise ValueError(f"Taille ou empreinte incorrecte pour {route}.")
+        if verify_apk(apk, code, tools) != name:
+            raise ValueError("Nom de version différent de celui de l’APK.")
+    print(f"Publication vérifiée — {PACKAGE} {name} ({code}) · SHA-256 {digest}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dossier", type=Path, nargs="?", help=f"Sans dossier, contrôle https://{HOST}/")
+    args = parser.parse_args()
+    if not os.environ.get("ANDROID_HOME"):
+        parser.error("Définissez ANDROID_HOME pour accéder au SDK Android.")
+    try:
+        verify(args.dossier)
+    except (ValueError, OSError, http.client.HTTPException, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
