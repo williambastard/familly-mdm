@@ -110,14 +110,14 @@ internal class RemoteApprovals(private val context: Context) {
         fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
         val link = local()
         if (!playOnly) {
-            for (token in relay.get(link.channel, "requests", link.relayCredential)) {
+            for (token in relay.get(link.channel, "answers", link.relayCredential)) {
                 if (!token.startsWith("F1.${link.channel}.")) continue
                 val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
                 val previous = appRules.getLong("version", 0L)
-                if (policy.first > previous) {
+                if (policy.first >= previous) {
                     FamilyPolicy(context).applySyncedApps(policy.second)
-                    appRules.edit().putLong("version", policy.first)
-                        .putString("rules", JSONObject(policy.second as Map<*, *>).toString()).commit()
+                    if (policy.first > previous) appRules.edit().putLong("version", policy.first)
+                        .putString("rules", JSONObject(policy.second).toString()).commit()
                 }
             }
         }
@@ -136,13 +136,14 @@ internal class RemoteApprovals(private val context: Context) {
         for (channel in channels()) {
             val credential = peer(channel).relayCredential
             val requests = relay.get(channel, "requests", credential)
-            val rules = appRules.getString("rules", "{}")!!
-            if (rules != "{}") {
-                val version = appRules.getLong("version", 0L)
-                relay.put(channel, "requests", "${version.toString(16).padStart(32, '0').takeLast(32)}",
-                    peer(channel).appPolicy(JSONObject(rules).keys().asSequence().associateWith {
-                        JSONObject(rules).getBoolean(it)
-                    }, version), credential)
+            val stored = JSONObject(appRules.getString("rules", "{}")!!)
+            val allRules = FamilyPolicy(context).apps().associate { it["packageName"] as String to (it["blocked"] as Boolean) } +
+                stored.keys().asSequence().associateWith { stored.getBoolean(it) }
+            val version = appRules.getLong("version", 0L).coerceAtLeast(1L)
+            val policyId = "${version.toString(16).padStart(32, '0').takeLast(32)}"
+            val delivered = relay.get(channel, "answers", credential)
+            if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
+                relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version), credential)
             }
             val requested = mutableSetOf<String>()
             for (token in requests) {
@@ -169,11 +170,9 @@ internal class RemoteApprovals(private val context: Context) {
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {
         FamilyPolicy(context).suspendApp(packageName, blocked)
-        val rules = JSONObject(appRules.getString("rules", "{}")!!).let { current ->
-            current.put(packageName, blocked)
-            current.keys().asSequence().associateWith { current.getBoolean(it) }
-        }
-        val version = System.currentTimeMillis()
+        val rules = FamilyPolicy(context).apps().associate { it["packageName"] as String to (it["blocked"] as Boolean) }
+            .toMutableMap().also { it[packageName] = blocked }
+        val version = maxOf(System.currentTimeMillis(), appRules.getLong("version", 0L) + 1L)
         check(appRules.edit().putLong("version", version)
             .putString("rules", JSONObject(rules).toString()).commit())
     }

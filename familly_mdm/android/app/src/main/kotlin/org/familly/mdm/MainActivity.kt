@@ -532,7 +532,7 @@ class MainActivity : FlutterActivity() {
             "decide" -> installer.decide(string("id"), bool("approve"))
             "protection" -> policy.setProtection(bool("active"))
             "apps" -> policy.apps()
-            "suspend" -> policy.suspendApp(string("packageName"), bool("blocked"))
+            "suspend" -> remote.setAppBlocked(string("packageName"), bool("blocked"))
             "clear" -> queue.clearHistory()
             else -> error("Action inconnue.")
         }
