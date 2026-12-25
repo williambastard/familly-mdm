@@ -193,7 +193,8 @@ final class ParentController {
       throw ParentError("Configurez d’abord le relais.")
     }
     guard !changingAccess, screenRead == nil else { return nil }
-    let read = Task { [network] in try await relay.screen(channel: channel, session: network) }
+    let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
+    let read = Task { [network] in try await relay.screen(channel: channel, auth: auth, session: network) }
     screenRead = read
     defer { screenRead = nil }
     let envelope = try await read.value
@@ -212,7 +213,9 @@ final class ParentController {
       let registration = preference.enabled ? try await push.registration(ask: ask) : "off"
       for channel in next.data.inbox.channels {
         _ = try requireSession(started)
-        try await relay.push(channel: channel, id: preference.id, registration: registration, session: network)
+        let auth = try next.data.inbox.relayCredential(channel: channel)
+        try await relay.push(channel: channel, id: preference.id, registration: registration,
+          auth: auth, session: network)
       }
       _ = try requireSession(started)
       if preference.pendingRemoval {
@@ -236,14 +239,16 @@ final class ParentController {
     }
     // Keep local unpairing possible even if the old relay is unreachable.
     for channel in channels where preference.enabled || preference.pendingRemoval {
-      try? await relay.push(channel: channel, id: preference.id, registration: "off", session: network)
+      guard let auth = try? data.inbox.relayCredential(channel: channel) else { continue }
+      try? await relay.push(channel: channel, id: preference.id, registration: "off",
+        auth: auth, session: network)
       _ = try requireSession(started)
     }
   }
 
   private func sync(channel: String, relay: ParentRelay, started: Int) async throws {
-    _ = try requireSession(started)
-    let messages = try await relay.get(channel: channel, direction: "requests", session: network)
+    let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
+    let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
     var next = try requireSession(started)
     var requested = Set<String>()
     for message in messages where message.hasPrefix("F1.\(channel).") {
@@ -254,13 +259,13 @@ final class ParentController {
 
     let answers = next.data.inbox.answers(channel: channel)
     guard !answers.isEmpty else { return }
-    let delivered = try await Set(relay.get(channel: channel, direction: "answers", session: network))
+    let delivered = try await Set(relay.get(channel: channel, direction: "answers", auth: auth, session: network))
     for answer in answers.reversed() {
       // Reuse the original answer after a relay restart to preserve the expiry date.
       if answer.sent && (!requested.contains(answer.id) || delivered.contains(answer.message)) { continue }
       _ = try requireSession(started)
       let id = answer.id.replacingOccurrences(of: "-", with: "")
-      try await relay.put(channel: channel, id: id, message: answer.message, session: network)
+      try await relay.put(channel: channel, id: id, message: answer.message, auth: auth, session: network)
       _ = try requireSession(started)
       if !answer.sent {
         next.data.inbox.markSent(channel: channel, id: answer.id)

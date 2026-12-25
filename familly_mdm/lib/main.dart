@@ -408,7 +408,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       ),
     );
     if (values != null) {
-      await execute('relay', {'server': values[0], 'token': values[1]});
+      await execute('relay', {'server': values[0], 'token': ''});
     }
   }
 
