@@ -162,6 +162,12 @@ class MainActivity : FlutterActivity() {
                         val view = Intent(Intent.ACTION_VIEW,
                             Uri.parse("https://play.google.com/store/apps/details?id=$name"))
                         try {
+                            if (!parent && policy.owner && policy.guarded && queue.list().any {
+                                    it["source"] == "play" && it["packageName"] == name &&
+                                        it["status"] == "approved"
+                                }) {
+                                policy.allowApprovedPlayInstall(name)
+                            }
                             if (view.setPackage(PlayStore.STORE).resolveActivity(packageManager) == null) {
                                 view.setPackage(null)
                             }

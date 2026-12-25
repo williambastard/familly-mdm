@@ -73,12 +73,17 @@ class AppRequest extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${item['label']}',
+                        play ? 'Demande Google Play' : '${item['label']}',
                         style: const TextStyle(
                           fontWeight: FontWeight.w700,
                           fontSize: 17,
                         ),
                       ),
+                      if (!unidentified && play)
+                        const Text(
+                          'Identifiant du package',
+                          style: TextStyle(fontSize: 12, color: Colors.black54),
+                        ),
                       if (!unidentified)
                         Text(
                           '${item['packageName']}',
@@ -101,17 +106,21 @@ class AppRequest extends StatelessWidget {
             else if (play) ...[
               if (item['status'] == 'pending')
                 const Text(
-                  'Après accord, un parent devra terminer l’installation sur le téléphone de l’enfant.',
+                  'Après accord, l’enfant pourra terminer l’installation dans Google Play.',
                 )
               else if (item['status'] == 'approved' && item['child'] != null)
                 const Text(
-                  'Accord donné. L’installation reste à faire sur le téléphone de l’enfant.',
+                  'Accord donné. L’enfant peut toucher à nouveau « Installer » dans Google Play.',
                 ),
               if (openPlay != null)
                 TextButton.icon(
                   onPressed: openPlay,
                   icon: const Icon(Icons.open_in_new),
-                  label: const Text('Voir la fiche Google Play'),
+                  label: Text(
+                    item['status'] == 'approved' && item['child'] == null
+                        ? 'Continuer l’installation'
+                        : 'Vérifier la fiche dans Google Play',
+                  ),
                 ),
             ] else
               Text('Version ${item['version']}  ·  $size Mio'),

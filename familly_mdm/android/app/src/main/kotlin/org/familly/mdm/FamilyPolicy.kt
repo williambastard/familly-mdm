@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.VersionedPackage
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 
@@ -59,33 +60,28 @@ class FamilyPolicy(private val context: Context) {
         ManagedUpdateJob.configure(context)
         if (owner) {
             // A reboot or app replacement ends any interactive Play install window.
-            clearPlayInstallWindow()
             applyRestrictions()
+            clearPlayInstallWindow()
         }
     }
 
-    private fun applyRestrictions(playInstallAllowed: Boolean = false) = synchronized(FamilyPolicy::class.java) {
+    private fun applyRestrictions() = synchronized(FamilyPolicy::class.java) {
         requireOwner()
         val active = enabled
         val current = dpm.getUserRestrictions(admin)
         for (rule in rules) {
-            val restricted = active && !(playInstallAllowed && rule == UserManager.DISALLOW_INSTALL_APPS)
-            if (restricted == current.getBoolean(rule)) continue
-            if (restricted) dpm.addUserRestriction(admin, rule)
+            if (active == current.getBoolean(rule)) continue
+            if (active) dpm.addUserRestriction(admin, rule)
             else dpm.clearUserRestriction(admin, rule)
         }
-        check(!active || playInstallAllowed &&
-            !users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
-            users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) || guarded) {
-            "Android n’a pas activé le blocage des installations."
-        }
+        check(!active || guarded) { "Android n’a pas activé le blocage des installations." }
     }
 
     fun setProtection(active: Boolean) {
         requireOwner()
-        clearPlayInstallWindow()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
+        clearPlayInstallWindow()
     }
 
     /** A local click on the exact Play listing approved by a parent grants a short install window. */
@@ -97,11 +93,11 @@ class FamilyPolicy(private val context: Context) {
         }) { "Cette application n’a pas été autorisée par un parent." }
         check(guarded) { "La protection des installations n’est pas active." }
 
-        val expiresAt = System.currentTimeMillis() + PLAY_INSTALL_WINDOW_MS
+        val expiresAt = SystemClock.elapsedRealtime() + PLAY_INSTALL_WINDOW_MS
         check(playInstall.edit().putString("packageName", packageName)
             .putLong("expiresAt", expiresAt).commit())
-        schedulePlayInstallExpiry(expiresAt)
         try {
+            schedulePlayInstallExpiry(expiresAt)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
             check(!users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
                 users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)) {
@@ -117,19 +113,19 @@ class FamilyPolicy(private val context: Context) {
     fun completeApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
         if (playInstall.getString("packageName", null) != packageName) return@synchronized
         ApkQueue(context).markPlayInstalled(packageName)
-        clearPlayInstallWindow()
         if (owner) applyRestrictions()
+        clearPlayInstallWindow()
     }
 
     fun expirePlayInstallWindow() = synchronized(FamilyPolicy::class.java) {
-        val packageName = playInstall.getString("packageName", null) ?: return@synchronized
+        if (playInstall.getString("packageName", null) == null) return@synchronized
         val expiresAt = playInstall.getLong("expiresAt", 0L)
-        if (expiresAt > System.currentTimeMillis()) {
+        if (expiresAt > SystemClock.elapsedRealtime()) {
             schedulePlayInstallExpiry(expiresAt)
             return@synchronized
         }
-        playInstall.edit().clear().commit()
         if (owner) applyRestrictions()
+        clearPlayInstallWindow()
     }
 
     private fun clearPlayInstallWindow() {
@@ -148,7 +144,7 @@ class FamilyPolicy(private val context: Context) {
             (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
         context.getSystemService(AlarmManager::class.java)
-            .set(AlarmManager.RTC_WAKEUP, expiresAt, pending)
+            .set(AlarmManager.ELAPSED_REALTIME_WAKEUP, expiresAt, pending)
     }
 
     // Android also rejects the owner's createSession() under DISALLOW_INSTALL_APPS.

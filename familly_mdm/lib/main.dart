@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
 import 'pairing.dart';
+import 'play_listing.dart';
 import 'requests.dart';
 import 'screen_share.dart';
 import 'screen_time.dart';
@@ -337,7 +338,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             : 'Autoriser cette version ?',
         play
             ? "${item['label']}\n${item['packageName']}\n\n"
-                  "${approve ? 'Un parent devra terminer l’installation sur le téléphone de l’enfant. Les autres installations restent bloquées.' : 'La demande sera clôturée sans installation.'}"
+                  "${approve ? 'Après cet accord, le prochain clic sur « Installer » autorise temporairement les installations d’applications pendant cinq minutes maximum. Les installations depuis des sources inconnues restent bloquées.' : 'La demande sera clôturée sans installation.'}"
             : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
                   '${approve ? 'Vérifiez la source de l’APK avant de donner votre accord. Le nom seul ne garantit pas son origine.' : 'Cette demande sera clôturée sans installation.'}',
         const [],
@@ -569,7 +570,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (!admin || item['source'] != 'play' || item['packageName'] == '') {
       return null;
     }
-    return () => execute('openPlay', {'packageName': item['packageName']});
+    final packageName = item['packageName'] as String;
+    if (parent) {
+      return () => Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayListingPage(packageName: packageName),
+        ),
+      );
+    }
+    return () => execute('openPlay', {'packageName': packageName});
   }
 
   Future<void> changePassword() async {

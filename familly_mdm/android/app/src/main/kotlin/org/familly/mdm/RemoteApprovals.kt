@@ -139,7 +139,7 @@ internal class RemoteApprovals(private val context: Context) {
                 relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
                 val time = ScreenTime.snapshot(context, true)
                 relay.put(link.channel, "requests", "00000000000000000000000000000002",
-                    link.deviceState(mapOf("protected" to familyPolicy.guarded, "time" to time)), link.relayCredential)
+                    link.deviceState(mapOf("protected" to familyPolicy.enabled, "time" to time)), link.relayCredential)
                 for (token in relay.get(link.channel, "answers", link.relayCredential)) {
                     if (!token.startsWith("F1.${link.channel}.")) continue
                     val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue

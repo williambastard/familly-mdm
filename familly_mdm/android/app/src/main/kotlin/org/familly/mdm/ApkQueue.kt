@@ -81,6 +81,7 @@ class ApkQueue(private val context: Context) {
     fun verifiedFile(id: String): File = store.verifiedFile(id)
     fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
         store.transition(id, from, to, message)
+    fun markPlayInstalled(packageName: String): Boolean = store.markPlayInstalled(packageName)
     fun clearHistory() = store.clearHistory()
 }
 
