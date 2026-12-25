@@ -1,6 +1,7 @@
 """Short-lived, opaque messages between paired phones. Run behind an HTTPS proxy."""
 
 import hmac
+import hashlib
 import json
 import os
 import random
@@ -121,8 +122,35 @@ class Mailboxes:
                 PRIMARY KEY(message, device)
             );
             CREATE INDEX IF NOT EXISTS next_job ON jobs(due);
+            CREATE TABLE IF NOT EXISTS channel_auth (
+                channel TEXT PRIMARY KEY, credential BLOB NOT NULL, touched REAL NOT NULL
+            );
         """)
         self.position = self.db.execute("SELECT COALESCE(MAX(position),0) FROM messages").fetchone()[0]
+
+    def authorize(self, channel, header):
+        match = re.fullmatch(r"Familly ([0-9a-f]{64})", header)
+        if not match:
+            return False
+        credential = hashlib.sha256(bytes.fromhex(match[1])).digest()
+        now = self.clock()
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT credential FROM channel_auth WHERE channel=?", (channel,)
+            ).fetchone()
+            if row is not None:
+                if not hmac.compare_digest(row[0], credential):
+                    return False
+                self.db.execute("UPDATE channel_auth SET touched=? WHERE channel=?", (now, channel))
+                return True
+            self.db.execute("DELETE FROM channel_auth WHERE touched<=?", (now - SUBSCRIPTION_TTL,))
+            if self.db.execute("SELECT count(*) FROM channel_auth").fetchone()[0] >= MAX_SUBSCRIPTIONS:
+                return False
+            self.db.execute(
+                "INSERT INTO channel_auth(channel,credential,touched) VALUES(?,?,?)",
+                (channel, credential, now),
+            )
+            return True
 
     def _expire(self, now):
         self.db.execute("DELETE FROM messages WHERE written <= ?", (now - TTL,))
@@ -340,10 +368,13 @@ class Handler(BaseHTTPRequestHandler):
         screen = SCREEN_ROUTE.fullmatch(self.path)
         if self.command == "DELETE" and not screen:
             return self.reply(501)
+        route = ROUTE.fullmatch(self.path)
+        if not screen and not route:
+            return self.reply(404)
+        channel = screen[1] if screen else route[1]
         auth = self.headers.get_all("Authorization", [])
-        if len(auth) != 1 or not auth[0].isascii() or not hmac.compare_digest(
-            auth[0], self.server.authorization
-        ):
+        authorized = len(auth) == 1 and auth[0].isascii() and self.server.authorize(channel, auth[0])
+        if not authorized:
             return self.reply(401)
 
         if screen:
@@ -353,7 +384,6 @@ class Handler(BaseHTTPRequestHandler):
                 # Stopping a live share can close an in-flight transfer.
                 self.close_connection = True
                 return
-        route = ROUTE.fullmatch(self.path)
         poll = bool(route and route[2] == "push" and route[3] and self.command == "GET")
         if not route or (bool(route[3]) != (self.command == "PUT") and not poll):
             return self.reply(404)
@@ -388,10 +418,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Relay(ThreadingHTTPServer):
-    def __init__(self, address, token, providers=None, database=":memory:", notifier=None):
-        if not re.fullmatch(r"[!-~]{32,}", token):
+    def __init__(self, address, token="", providers=None, database=":memory:", notifier=None):
+        if token and not re.fullmatch(r"[!-~]{32,}", token):
             raise ValueError("FAMILLY_RELAY_TOKEN doit contenir au moins 32 caractères ASCII visibles.")
-        self.authorization = "Bearer " + token
+        self.authorization = "Bearer " + token if token else None
         self.screens = ScreenFrames()
         self.boxes = Mailboxes(database=database, notifier=notifier)
         self.providers = providers or {}
@@ -399,6 +429,11 @@ class Relay(ThreadingHTTPServer):
         self.stopping = False
         self.sender = threading.Thread(target=self.deliver, daemon=True)
         super().__init__(address, Handler)
+
+    def authorize(self, channel, header):
+        if self.authorization and hmac.compare_digest(header, self.authorization):
+            return True
+        return self.boxes.authorize(channel, header)
 
     def deliver(self):
         while not self.stopping:

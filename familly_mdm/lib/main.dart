@@ -230,11 +230,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         session?.cancel();
         session = Timer(const Duration(minutes: 2), lock);
       }
-      if (method == 'create' && owner && args?['parent'] != true) {
-        // Android requires the device administrator to confirm an accessibility
-        // service in system settings. Preselect the Play request feature first.
-        await channel.invokeMethod<void>('playClicks', {'active': true});
-      }
       if (method == 'apps' || method == 'suspend') {
         final items = method == 'apps'
             ? result
@@ -274,6 +269,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     if (!mounted || !current()) return;
     if (error != null) notify(error);
+    if (error == null && method == 'create' && args?['parent'] != true && owner) {
+      // Ask before opening Android's confirmation screen for the Play monitor.
+      await configurePlayClicks(true);
+      if (!mounted || !current()) return;
+    }
     if (code != null &&
         !timedOut &&
         started == epoch &&

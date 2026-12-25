@@ -2,7 +2,7 @@
 
 Le relais transmet les demandes d’installation et les réponses chiffrées. À la première écriture d’une demande, il envoie une alerte générique aux parents inscrits sur ce canal. Le parent ouvre l’application, la déverrouille et consulte la demande pour accepter ou refuser. Les notifications ne contiennent ni le nom de l’enfant, ni le nom de l’application demandée, ni un lien de validation.
 
-Les deux téléphones doivent utiliser la même adresse HTTPS et le même jeton de relais, puis être associés par leur code familial. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications. Le fichier APK reste sur le téléphone de l’enfant.
+L’application utilise par défaut `https://mdm.corevault.fr`. L’association familiale autorise automatiquement les échanges sur ce canal; aucun jeton de relais n’est à saisir sur les téléphones. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications. Le fichier APK reste sur le téléphone de l’enfant.
 
 Lors d’un partage d’écran consenti sur le téléphone de l’enfant, le relais garde uniquement la dernière image chiffrée de chaque canal en mémoire vive. Elle expire après cinq secondes, même si le parent la consulte plusieurs fois. Le relais supprime aussi les images expirées quand aucun téléphone ne le contacte. Le partage ne crée ni enregistrement SQLite ni notification, même si le relais dispose d’un volume persistant.
 
@@ -16,7 +16,7 @@ export FAMILLY_RELAY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_he
 python3 -B server.py
 ```
 
-Le serveur écoute sur `127.0.0.1:8080`. La variable `FAMILLY_RELAY_TOKEN` doit contenir au moins 32 caractères ASCII visibles sans espace. Utilisez un secret aléatoire distinct du mot de passe administrateur. Conservez-le dans un gestionnaire de secrets pour le réutiliser lors des prochains démarrages.
+Le serveur écoute sur `127.0.0.1:8080`. Sans `FAMILLY_RELAY_TOKEN`, il accepte l’authentification par canal fournie automatiquement par les applications associées. Un jeton global reste disponible pour la compatibilité avec les anciens clients et doit contenir au moins 32 caractères ASCII visibles sans espace.
 
 Sans `FAMILLY_RELAY_DB`, les messages, les inscriptions et la file de notifications restent en mémoire. Un redémarrage les efface. Les deux téléphones doivent alors se synchroniser de nouveau, en commençant par le parent. Pour conserver les données, indiquez le chemin d’un fichier SQLite dans un répertoire privé accessible en écriture. Utilisez une seule instance du relais.
 
@@ -37,7 +37,7 @@ Redis doit être privé, protégé par mot de passe et configuré avec persistan
 
 ## Hébergement privé avec Docker ou Coolify
 
-Déployez ce dossier comme service indépendant avec son propre Dockerfile. Configurez un proxy HTTPS pour acheminer `/v1/*` de `https://mdm.corevault.fr` au port 8080 sans retirer le préfixe. L’adresse de base configurée sur les téléphones est `https://mdm.corevault.fr`. Le relais et Redis doivent partager un réseau privé. N’exposez publiquement ni le port 8080 ni Redis.
+Depuis la racine du dépôt, `docker compose up -d --build` démarre le site, le relais et Redis dans le même réseau privé. La construction du site demande `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD`. Le site achemine `/v1/*` vers le service `familly-relay` et le relais garde les notifications Android dans Redis. N’exposez publiquement ni le port 8080 du relais ni Redis. Pour un déploiement Coolify séparé, conservez le nom DNS `familly-relay` sur le réseau partagé et configurez le même acheminement HTTPS.
 
 ```sh
 docker build -t familly-relay .
@@ -52,12 +52,12 @@ Cette commande attend un service Redis accessible par le nom d’hôte de `FAMIL
 
 - Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
 - Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets et accepte jusqu’à 262 144 octets uniquement pour `PUT /v1/{channel}/screen`.
-- Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server), réservé ici à un usage familial privé derrière le proxy.
-- Protégez les volumes et leurs sauvegardes. Une personne possédant le jeton et un identifiant de canal peut inscrire un appareil aux alertes. L’application authentifie chaque décision et la rattache à la demande. En cas de fuite, remplacez le jeton côté serveur et sur les téléphones, puis supprimez les inscriptions inconnues.
+- Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server), réservé ici à un usage familial privé derrière le proxy. Le proxy fourni désactive ses journaux afin de ne pas conserver les identifiants de canal présents dans les chemins.
+- Protégez les volumes et leurs sauvegardes. Chaque canal est initialisé avec une preuve HMAC dérivée de la clé QR/code d’association; le relais ne stocke que son empreinte. Les anciennes installations peuvent encore s’authentifier avec un jeton global. L’application authentifie chaque décision et la rattache à la demande.
 
 ## Contrat HTTP
 
-Chaque appel comporte l’en-tête `Authorization: Bearer <jeton>`. Les paramètres `channel`, `id` et `device` comportent chacun exactement 32 chiffres hexadécimaux minuscules. Le segment `direction` vaut `requests` ou `answers`. Tous les envois exigent un `Content-Length` explicite. Les messages et les inscriptions utilisent un corps `text/plain` de 1 à 8 192 octets ASCII.
+Chaque appel comporte `Authorization: Familly <preuve-du-canal>`; les anciens clients peuvent employer `Authorization: Bearer <jeton>`. Les paramètres `channel`, `id` et `device` comportent chacun exactement 32 chiffres hexadécimaux minuscules. Le segment `direction` vaut `requests` ou `answers`. Tous les envois exigent un `Content-Length` explicite. Les messages et les inscriptions utilisent un corps `text/plain` de 1 à 8 192 octets ASCII.
 
 | Méthode et chemin | Résultat |
 | --- | --- |

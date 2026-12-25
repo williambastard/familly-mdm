@@ -1,0 +1,70 @@
+services:
+  familly-mdm:
+    build:
+      context: .
+      secrets:
+        - source: signing_keystore_b64
+          target: FAMILLY_KEYSTORE_B64
+        - source: signing_store_password
+          target: FAMILLY_STORE_PASSWORD
+    restart: unless-stopped
+    depends_on:
+      familly-relay:
+        condition: service_started
+    environment:
+      FAMILLY_RELAY_UPSTREAM: familly-relay:8080
+    expose:
+      - "8080"
+
+  familly-relay:
+    build:
+      context: ./relay
+    restart: unless-stopped
+    depends_on:
+      familly-redis:
+        condition: service_healthy
+    environment:
+      FAMILLY_RELAY_HOST: 0.0.0.0
+      FAMILLY_RELAY_DB: /data/push.sqlite3
+      FAMILLY_RELAY_REDIS_URL: redis://familly-redis:6379/0
+      FAMILLY_APNS_TEAM_ID: ${FAMILLY_APNS_TEAM_ID:-}
+      FAMILLY_APNS_KEY_FILE: ${FAMILLY_APNS_KEY_FILE:-}
+      FAMILLY_APNS_KEY_ID: ${FAMILLY_APNS_KEY_ID:-}
+      FAMILLY_APNS_SANDBOX_KEY_FILE: ${FAMILLY_APNS_SANDBOX_KEY_FILE:-}
+      FAMILLY_APNS_SANDBOX_KEY_ID: ${FAMILLY_APNS_SANDBOX_KEY_ID:-}
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    user: "65534:65534"
+
+  familly-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - redis-data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  relay-data:
+  redis-data:
+
+secrets:
+  signing_keystore_b64:
+    environment: FAMILLY_KEYSTORE_B64
+  signing_store_password:
+    environment: FAMILLY_STORE_PASSWORD
