@@ -129,15 +129,16 @@ class ManagedUpdateFeedTest {
     }
 }
 
-internal class UpdateResponse(url: URL, val body: String, val status: Int, val length: Long) :
+internal class UpdateResponse(url: URL, private val body: ByteArray, val status: Int, val length: Long) :
     HttpsURLConnection(url) {
+    constructor(url: URL, text: String, status: Int, length: Long) : this(url, text.encodeToByteArray(), status, length)
     var closed = false
     override fun connect() = Unit
     override fun disconnect() { closed = true }
     override fun usingProxy() = false
     override fun getResponseCode() = status
     override fun getContentLengthLong() = length
-    override fun getInputStream() = body.byteInputStream()
+    override fun getInputStream() = body.inputStream()
     override fun getCipherSuite() = "stub"
     override fun getLocalCertificates(): Array<Certificate>? = null
     override fun getServerCertificates() = emptyArray<Certificate>()

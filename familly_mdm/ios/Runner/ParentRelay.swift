@@ -68,7 +68,16 @@ struct ParentRelay: Codable {
     guard Self.validID(channel), direction == "requests" || direction == "answers" else {
       throw ParentError("Canal de communication invalide.")
     }
-    return try await exchange("/v1/\(channel)/\(direction)", message: nil, session: session)
+    guard let data = try await exchange("/v1/\(channel)/\(direction)", message: nil, session: session),
+      let messages = try? JSONDecoder().decode([String].self, from: data),
+      messages.count <= Self.maxMessages, messages.allSatisfy(Self.validMessage)
+    else { throw ParentError("Réponse du relais invalide ou trop volumineuse.") }
+    return messages
+  }
+
+  func screen(channel: String, session: URLSession = ParentRelay.session) async throws -> Data? {
+    guard Self.validID(channel) else { throw ParentError("Canal de communication invalide.") }
+    return try await exchange("/v1/\(channel)/screen", message: nil, session: session, screen: true)
   }
 
   func put(channel: String, id: String, message: String, session: URLSession = ParentRelay.session) async throws {
@@ -87,10 +96,16 @@ struct ParentRelay: Codable {
     _ = try await exchange("/v1/\(channel)/push/\(id)", message: registration, session: session)
   }
 
-  private func exchange(_ route: String, message: String?, session: URLSession) async throws -> [String] {
+  private func exchange(
+    _ route: String, message: String?, session: URLSession, screen: Bool = false
+  ) async throws -> Data? {
     guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 7)
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: screen ? 3 : 7)
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if screen {
+      request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+      request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    }
     if let message {
       request.httpMethod = "PUT"
       request.httpBody = Data(message.utf8)
@@ -110,22 +125,24 @@ struct ParentRelay: Codable {
       if http.statusCode == 503 && route.contains("/push/") {
         throw ParentError("Les notifications Apple sont indisponibles sur ce relais.")
       }
+      if screen && http.statusCode == 204 { return nil }
       guard http.statusCode == (message == nil ? 200 : 204) else {
         throw ParentError("Réponse inattendue du relais (HTTP \(http.statusCode)).")
       }
-      if message != nil { return [] }
+      if message != nil { return nil }
 
-      guard response.expectedContentLength <= Self.maxResponse else { throw invalid }
+      if screen && http.mimeType != "application/octet-stream" { throw invalid }
+      let limit = screen ? 262_144 : Self.maxResponse
+      guard response.expectedContentLength <= limit else { throw invalid }
       var data = Data()
+      if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
       for try await byte in bytes {
-        guard data.count < Self.maxResponse else { throw invalid }
+        guard data.count < limit else { throw invalid }
         data.append(byte)
       }
       try Task.checkCancellation()
-      guard let messages = try? JSONDecoder().decode([String].self, from: data),
-        messages.count <= Self.maxMessages, messages.allSatisfy(Self.validMessage)
-      else { throw invalid }
-      return messages
+      if screen && data.count < 37 { throw invalid }
+      return data
     } catch let error as ParentError {
       throw error
     } catch {

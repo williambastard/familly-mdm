@@ -73,6 +73,46 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertTrue(inbox.requests.isEmpty)
   }
 
+  func testScreenFrameInteroperabilityAndExpiry() throws {
+    // Independent AES-128-GCM vector. Test nonce 00...0b, key 00...0f, big-endian milliseconds.
+    let envelope = try XCTUnwrap(Data(base64Encoded:
+      "AAECAwQFBgcICQoLk2ymbX5Hp1S0Cp5qNqdxCkz/8yhssldeMdzHew14J3fbJw=="))
+    let capturedAt: Int64 = 1_800_000_000_000
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    for delta: Int64 in [-5000, 0, 5000] {
+      let frame = try XCTUnwrap(inbox.screenFrame(channel: channel, envelope: envelope, now: capturedAt + delta))
+      XCTAssertEqual(frame.capturedAt, capturedAt)
+      XCTAssertEqual(frame.jpeg, Data([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xd9]))
+    }
+    for delta: Int64 in [-5001, 5001] {
+      XCTAssertNil(try inbox.screenFrame(channel: channel, envelope: envelope, now: capturedAt + delta))
+    }
+    var tampered = envelope
+    tampered[18] ^= 1
+    XCTAssertThrowsError(try inbox.screenFrame(channel: channel, envelope: tampered, now: capturedAt))
+    try inbox.remove(channel: channel)
+    XCTAssertThrowsError(try inbox.screenFrame(channel: channel, envelope: envelope, now: capturedAt))
+  }
+
+  func testScreenFrameRejectsWrongPurposeMalformedAndOversizedImages() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    func open(_ jpeg: Data, purpose: String = "screen") throws -> ParentInbox.ScreenFrame? {
+      let body = Data(repeating: 0, count: 8) + jpeg
+      let box = try AES.GCM.seal(
+        body, using: SymmetricKey(data: Data(0...15)),
+        authenticating: Data("familly/1/\(channel)/\(purpose)".utf8))
+      return try inbox.screenFrame(channel: channel, envelope: XCTUnwrap(box.combined), now: 0)
+    }
+    let maximum = Data([0xff, 0xd8]) + Data(repeating: 0, count: 240 * 1024 - 4) + Data([0xff, 0xd9])
+    XCTAssertEqual(try open(maximum)?.jpeg, maximum)
+    XCTAssertThrowsError(try open(maximum, purpose: "request"))
+    XCTAssertThrowsError(try open(Data([0xff, 0xd8, 0, 0])))
+    XCTAssertThrowsError(try open(Data([0, 0, 0xff, 0xd9])))
+    XCTAssertThrowsError(try open(maximum + Data([0xff, 0xd9])))
+  }
+
   func testPlayRequestsBindDecisionsToThePackageAndRequireAnIdentityForApproval() throws {
     let key = SymmetricKey(data: Data(0...15))
     func envelope(_ package: String, bindTo other: String? = nil) throws -> String {

@@ -8,10 +8,11 @@ RUN --mount=type=secret,id=SOURCE_COMMIT apt-get update && \
 WORKDIR /work
 
 FROM android AS exercises
-COPY tool/publish_exercises.py tool/
-COPY android/app/src/main/assets/exercises.json android/app/src/main/assets/
+COPY tool/publish_exercises.py tool/exercise_bank.py tool/
+COPY tool/lessons/ tool/lessons/
+COPY android/app/src/main/assets/exercises.json android/app/src/main/assets/exercises.zip android/app/src/main/assets/
 RUN --mount=type=secret,id=SOURCE_COMMIT --network=none \
-    python3 -B tool/publish_exercises.py /public
+    python3 -B tool/publish_exercises.py --check-sources /public
 
 FROM android AS compile
 ENV CI=true PATH="/opt/flutter/bin:${PATH}"

@@ -44,8 +44,9 @@ internal object ScreenTime {
         successes = p.getInt("successes", 0),
     )
 
-    private fun save(context: Context, budget: TimeBudget, sync: Boolean) {
-        val edit = prefs(context).edit()
+    private fun save(context: Context, budget: TimeBudget, sync: Boolean, answered: Boolean = false) {
+        val settings = prefs(context)
+        val edit = settings.edit()
             .putInt("minutes", budget.rules.minutes)
             .putString("numbers", budget.rules.numbers.joinToString("\n"))
             .putInt("level", budget.rules.level)
@@ -60,6 +61,13 @@ internal object ScreenTime {
             .putLong("seed", budget.seed)
             .putInt("index", budget.index)
             .putInt("successes", budget.successes)
+        if (answered) {
+            // Advance the shuffle atomically with the answer, independently of daily bonus resets.
+            val key = "position.${budget.rules.level}"
+            val position = settings.getInt(key, 0)
+            edit.putInt(key, if (position == Int.MAX_VALUE) 0 else position + 1)
+                .putLong("drawSeed", settings.getLong("drawSeed", budget.seed))
+        }
         if (sync) check(edit.commit()) { "Enregistrement du temps impossible." }
         else edit.apply()
     }
@@ -93,7 +101,7 @@ internal object ScreenTime {
         check(managed(context))
         val before = sample(context)
         val after = before.answer(id, choice, displayed)
-        save(context, after, sync = true)
+        save(context, after, sync = true, answered = true)
         displayed = null
         return when {
             after.earned > before.earned -> "Bravo ! Tu as gagné ${after.rules.bonusMinutes} min."
@@ -124,7 +132,11 @@ internal object ScreenTime {
                 put("filter", TimeoutCalls.hasFilter(context))
             }
             if (!admin && b.canEarn) {
-                val turn = checkNotNull(b.turn(ExerciseUpdates.catalog(context), displayed))
+                val settings = prefs(context)
+                val turn = checkNotNull(b.turn(
+                    ExerciseUpdates.catalog(context), displayed,
+                    settings.getLong("drawSeed", b.seed), settings.getInt("position.${b.rules.level}", 0),
+                ))
                 if (turn !== displayed) ExerciseUpdates.refreshIfDue(context)
                 displayed = turn
                 val question = turn.exercise

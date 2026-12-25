@@ -7,12 +7,17 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /** Only a complete, validated edition can replace the one used by the generator. */
-internal class ExerciseStore(private val cache: File, bundled: ByteArray) {
+internal class ExerciseStore(private val cache: File, bundled: ByteArray, private val expanded: Boolean = false) {
     private companion object {
-        const val MAX_BYTES = ExerciseCatalog.MAX_BYTES
         const val DIGEST_BYTES = 32
-        const val PATH = "/exercises/v1"
     }
+
+    private val schema = if (expanded) 2L else 1L
+    private val path = "/exercises/v$schema"
+    private val maxBytes = if (expanded) ExerciseBank.MAX_BYTES else ExerciseCatalog.MAX_BYTES
+
+    private fun parse(bytes: ByteArray, verifySheets: Boolean = false) =
+        if (expanded) ExerciseCatalog.parseArchive(bytes, validate = verifySheets) else ExerciseCatalog.parse(bytes)
 
     data class Edition(val catalog: ExerciseCatalog, val digest: String, val size: Int, val downloaded: Boolean)
 
@@ -22,8 +27,8 @@ internal class ExerciseStore(private val cache: File, bundled: ByteArray) {
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
 
     private fun load(bundled: ByteArray): Edition {
-        val fallback = Edition(ExerciseCatalog.parse(bundled), digest(bundled).updateHex(), bundled.size, false)
-        if (!cache.isFile || cache.length() !in (DIGEST_BYTES + 1L)..(DIGEST_BYTES + MAX_BYTES.toLong())) {
+        val fallback = Edition(parse(bundled), digest(bundled).updateHex(), bundled.size, false)
+        if (!cache.isFile || cache.length() !in (DIGEST_BYTES + 1L)..(DIGEST_BYTES + maxBytes.toLong())) {
             return fallback
         }
         // Keep the digest together with the bytes so a crash cannot separate the two.
@@ -32,7 +37,7 @@ internal class ExerciseStore(private val cache: File, bundled: ByteArray) {
             val data = file.copyOfRange(DIGEST_BYTES, file.size)
             val hash = digest(data)
             require(hash.contentEquals(file.copyOfRange(0, DIGEST_BYTES)))
-            val catalog = ExerciseCatalog.parse(data)
+            val catalog = parse(data)
             if (catalog.version > fallback.catalog.version) Edition(catalog, hash.updateHex(), data.size, true)
             else fallback
         } catch (_: Exception) {
@@ -43,12 +48,12 @@ internal class ExerciseStore(private val cache: File, bundled: ByteArray) {
     // Only writers synchronize. Readers keep using the previous immutable edition during I/O.
     @Synchronized
     fun update(server: UpdateServer): Boolean {
-        val metadata = server.metadata("$PATH/manifest.json")
-        require(metadata.length() == 4 && metadata.integer("schema") == 1L)
+        val metadata = server.metadata("$path/manifest.json")
+        require(metadata.length() == 4 && metadata.integer("schema") == schema)
         val version = metadata.integer("version")
         val size = metadata.integer("sizeBytes")
         val expected = metadata.get("sha256") as? String ?: error("Empreinte absente.")
-        require(size in 1L..MAX_BYTES.toLong() && expected.matches(Regex("[0-9a-f]{64}")))
+        require(size in 1L..maxBytes.toLong() && expected.matches(Regex("[0-9a-f]{64}")))
         val current = active
         require(version >= current.catalog.version) { "Base d’exercices obsolète." }
         if (version == current.catalog.version) {
@@ -59,11 +64,11 @@ internal class ExerciseStore(private val cache: File, bundled: ByteArray) {
         }
 
         val output = ByteArrayOutputStream(size.toInt())
-        server.get("$PATH/catalog.json", size, output)
+        server.get(if (expanded) "$path/catalog.zip" else "$path/catalog.json", size, output)
         val data = output.toByteArray()
         val hash = digest(data)
         require(data.size.toLong() == size && hash.updateHex() == expected)
-        val catalog = ExerciseCatalog.parse(data)
+        val catalog = parse(data, verifySheets = true)
         require(catalog.version == version)
 
         val temp = File.createTempFile("exercises-", ".tmp", cache.parentFile)

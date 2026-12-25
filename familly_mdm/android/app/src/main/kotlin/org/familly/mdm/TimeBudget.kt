@@ -42,10 +42,12 @@ internal data class TimeBudget(
     val canEarn get() = locked && rules.bonusMinutes > 0 && (rules.repeatBonus || earned == 0L)
     private val exerciseKey get() = "$renewAt/${rules.level}/$index"
 
-    fun turn(catalog: ExerciseCatalog, previous: ExerciseTurn? = null): ExerciseTurn? {
+    fun turn(
+        catalog: ExerciseCatalog, previous: ExerciseTurn? = null, drawSeed: Long = seed, position: Int = index,
+    ): ExerciseTurn? {
         if (!canEarn) return null
         if (previous?.key == exerciseKey) return previous
-        return ExerciseTurn(exerciseKey, catalog.version, catalog.generate(rules.level, seed, index))
+        return ExerciseTurn(exerciseKey, catalog.version, catalog.generate(rules.level, drawSeed, position))
     }
 
     fun tick(

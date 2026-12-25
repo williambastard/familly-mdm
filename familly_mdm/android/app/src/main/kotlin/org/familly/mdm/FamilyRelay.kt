@@ -103,30 +103,67 @@ class FamilyRelay internal constructor(
         return uri.toASCIIString().trimEnd('/')
     }
 
-    private fun exchange(path: String, message: String?): List<String> {
+    internal fun putScreen(channel: String, frame: ByteArray, server: String) {
+        require(frame.size in 37..MAX_SCREEN)
+        screen(channel, "PUT", frame, server)
+    }
+
+    internal fun clearScreen(channel: String, server: String) {
+        screen(channel, "DELETE", null, server)
+    }
+
+    internal fun getScreen(channel: String) = screen(channel, "GET", null, null)
+
+    private fun screen(channel: String, method: String, frame: ByteArray?, server: String?): ByteArray? {
+        require(ID.matches(channel)) { "Téléphone inconnu." }
+        return exchange("/v1/$channel/screen", method, frame, "application/octet-stream", 3000, server) { connection, status ->
+            when {
+                status == 204 -> null
+                status == 404 || status == 413 -> throw RelayError("Mettez à jour le relais pour le partage d’écran.")
+                method == "GET" && status == 200 && connection.contentType?.substringBefore(';') == "application/octet-stream" ->
+                    readBody(connection, MAX_SCREEN, 5_000_000_000L).also {
+                        if (it.size < 37) throw RelayError()
+                    }
+                else -> throw RelayError("Partage indisponible sur ce relais (HTTP $status).")
+            }
+        }
+    }
+
+    private fun exchange(path: String, message: String?): List<String> =
+        exchange(path, if (message == null) "GET" else "PUT", message?.toByteArray(Charsets.US_ASCII),
+            "text/plain", 7000, null) { connection, status ->
+            when {
+                status == 503 && "/push/" in path -> throw PushUnavailable()
+                message != null && status == 204 -> emptyList()
+                message == null && status == 200 -> readMessages(connection)
+                else -> throw RelayError("Réponse inattendue du relais (HTTP $status).")
+            }
+        }
+
+    private fun <T> exchange(
+        path: String, method: String, body: ByteArray?, type: String, timeout: Int, expectedServer: String?,
+        response: (HttpsURLConnection, Int) -> T,
+    ): T {
         val config = credentials() ?: error("Configurez d’abord le relais.")
+        check(expectedServer == null || config.base == expectedServer) { "Le relais a changé." }
         try {
             val connection = open(URI(config.base + path).toURL())
             try {
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
-                connection.connectTimeout = 7_000
-                connection.readTimeout = 7_000
+                connection.connectTimeout = timeout
+                connection.readTimeout = timeout
+                connection.requestMethod = method
                 connection.setRequestProperty("Authorization", "Bearer ${config.secret}")
-                if (message != null) {
-                    connection.requestMethod = "PUT"
+                if (body != null) {
                     connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "text/plain")
-                    val body = message.toByteArray(Charsets.US_ASCII)
+                    connection.setRequestProperty("Content-Type", type)
                     connection.setFixedLengthStreamingMode(body.size)
                     connection.outputStream.use { it.write(body) }
                 }
                 val status = connection.responseCode
                 if (status == 401 || status == 403) throw RelayError("Le relais a refusé le jeton.")
-                if (status == 503 && "/push/" in path) throw PushUnavailable()
-                if (message != null && status == 204) return emptyList()
-                if (message == null && status == 200) return readMessages(connection)
-                throw RelayError("Réponse inattendue du relais (HTTP $status).")
+                return response(connection, status)
             } finally {
                 connection.disconnect()
             }
@@ -140,22 +177,27 @@ class FamilyRelay internal constructor(
         }
     }
 
-    private fun readMessages(connection: HttpsURLConnection): List<String> {
-        if (connection.contentLengthLong > MAX_RESPONSE) throw RelayError()
+    private fun readBody(connection: HttpsURLConnection, limit: Int, deadlineNanos: Long): ByteArray {
+        if (connection.contentLengthLong > limit) throw RelayError()
         val response = ByteArrayOutputStream()
         val start = System.nanoTime()
         connection.inputStream.use { stream ->
             val buffer = ByteArray(8192)
             while (true) {
-                if (System.nanoTime() - start > 15_000_000_000L) throw SocketTimeoutException()
+                if (System.nanoTime() - start > deadlineNanos) throw SocketTimeoutException()
                 val n = stream.read(buffer)
                 if (n == -1) break
-                if (response.size() + n > MAX_RESPONSE) throw RelayError()
+                if (response.size() + n > limit) throw RelayError()
                 response.write(buffer, 0, n)
             }
         }
+        return response.toByteArray()
+    }
+
+    private fun readMessages(connection: HttpsURLConnection): List<String> {
         val messages = mutableListOf<String>()
-        JsonReader(response.toString("US-ASCII").reader()).use { reader ->
+        val bytes = readBody(connection, MAX_RESPONSE, 15_000_000_000L)
+        JsonReader(bytes.inputStream().reader(Charsets.US_ASCII)).use { reader ->
             reader.beginArray()
             while (reader.hasNext()) {
                 if (messages.size == MAX_MESSAGES || reader.peek() != JsonToken.STRING) throw RelayError()
@@ -177,6 +219,7 @@ class FamilyRelay internal constructor(
     private companion object {
         val ID = Regex("[0-9a-f]{32}")
         const val MAX_MESSAGES = 32
+        const val MAX_SCREEN = 256 * 1024
         const val MAX_BYTES = 8192
         // A JSON-escaped ASCII byte takes at most six characters.
         const val MAX_RESPONSE = 2 + MAX_MESSAGES * (6 * MAX_BYTES + 4)

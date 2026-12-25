@@ -16,6 +16,7 @@ const _updates = {
 };
 const _catalog = {
   'version': 1,
+  'perGrade': 15600,
   'downloaded': false,
   'available': true,
   'checkedAt': 0,
@@ -470,6 +471,7 @@ void main() {
     await _unlock(tester);
     await _tap(tester, 'Réglages');
     expect(find.text('Base d’exercices'), findsOneWidget);
+    expect(find.text('15 600 exercices par niveau'), findsOneWidget);
     expect(find.text('Intégrée à l’application · version 1'), findsOneWidget);
     expect(
       find.text('Échec de la vérification le 24/12/2026 à 21 h 30.'),

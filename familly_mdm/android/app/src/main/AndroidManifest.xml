@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
     <uses-permission android:name="android.permission.CALL_PHONE"/>
     <uses-feature android:name="android.hardware.telephony" android:required="false"/>
@@ -64,6 +65,8 @@
         <receiver android:name=".CleanupResultReceiver" android:exported="false"/>
         <service android:name=".ScreenTimeService" android:exported="false"
             android:foregroundServiceType="systemExempted"/>
+        <service android:name=".ScreenShareService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" android:stopWithTask="true"/>
         <service android:name=".PlaySyncJob" android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true"/>
         <service android:name=".PlayAttemptService" android:label="Familly MDM · Demandes Play Store"

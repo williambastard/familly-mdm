@@ -1,0 +1,100 @@
+"""Compile les exercices en séries TSV pour le MDM et l’application Android."""
+
+import hashlib
+import io
+import re
+import unicodedata
+import zipfile
+from pathlib import Path
+
+GRADES = ("CM2", "6e", "CE2", "CM1", "5e", "4e")
+SUBJECTS = ("maths", "geography", "svt", "physics", "history", "english")
+ROUTE = "exercises/v2"
+SOURCE = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/exercises.zip"
+MAX_BYTES = 6 * 1024**2
+MAX_SHEET = 1536 * 1024
+MAX_EXPANDED = 24 * 1024**2
+ROWS = 2600
+
+
+def _key(text):
+    return " ".join(unicodedata.normalize("NFKC", text).lower().split())
+
+
+def validate_sheet(raw, name, prompts):
+    # One physical line per exercise. The first choice is correct before shuffling.
+    text = raw.decode("utf-8")
+    if not text.endswith("\n") or text.count("\n") != ROWS:
+        raise ValueError(f"{name} doit contenir {ROWS} exercices.")
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text) or any(
+        unicodedata.category(c) == "Cf" for c in set(text)
+    ):
+        raise ValueError(f"Caractère de contrôle dans {name}.")
+    for line, row in enumerate(text.splitlines(), 1):
+        fields = row.split("\t")
+        if (len(fields) != 5 or any(not s or s.strip() != s for s in fields)
+                or len(fields[0]) > 260 or any(len(s) > 90 for s in fields[1:])
+                or len({_key(s) for s in fields[1:]}) != 4):
+            raise ValueError(f"Choix ou énoncé invalide dans {name} à la ligne {line} — {row}")
+        key = _key(fields[0])
+        if key in prompts:
+            raise ValueError(f"Question répétée dans {name} à la ligne {line} — {fields[0]}")
+        prompts.add(key)
+
+
+def _sheets():
+    # Import generators only on the editorial path. Verification needs no network or data sources.
+    from lessons import maths, geography, svt, physics, history, english
+    sources = (maths, geography, svt, physics, history, english)
+    for grade in GRADES:
+        for key, module in zip(SUBJECTS, sources):
+            rows = ("\t".join((question, correct, *wrong)) + "\n"
+                    for question, correct, wrong in module.exercises(grade))
+            yield f"{grade}/{key}.tsv", "".join(rows).encode("utf-8")
+
+
+def build(catalog):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        def append(name, raw):
+            entry = zipfile.ZipInfo(name)  # fixed timestamp, no host file paths or permissions
+            entry.create_system = 3
+            archive.writestr(entry, raw, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
+        append("catalog.json", catalog)
+        for name, sheet in _sheets():
+            append(name, sheet)
+    packed = buffer.getvalue()
+    validate(packed, catalog)
+    return packed
+
+
+def validate(packed, catalog, check_sources=False):
+    if not 0 < len(packed) <= MAX_BYTES:
+        raise ValueError("L’archive des exercices dépasse 6 Mio ou est vide.")
+    names = [f"{grade}/{subject}.tsv" for grade in GRADES for subject in SUBJECTS]
+    try:
+        with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+            if archive.namelist() != ["catalog.json", *names] or any(
+                item.compress_type != zipfile.ZIP_DEFLATED or item.file_size > MAX_SHEET
+                or item.flag_bits & 9 for item in archive.infolist()
+            ) or sum(item.file_size for item in archive.infolist()) > MAX_EXPANDED:
+                raise ValueError("Format, taille ou liste des séries incorrecte.")
+            if archive.read("catalog.json") != catalog:
+                raise ValueError("Le catalogue de l’archive diffère de la version JSON.")
+            sources = _sheets() if check_sources else None
+            for grade in GRADES:
+                prompts = set()
+                for subject in SUBJECTS:
+                    name = f"{grade}/{subject}.tsv"
+                    raw = archive.read(name)
+                    validate_sheet(raw, name, prompts)
+                    if sources and next(sources) != (name, raw):
+                        raise ValueError(f"Série périmée — {name}. Régénérez exercises.zip.")
+    except (zipfile.BadZipFile, EOFError) as error:
+        raise ValueError("Archive des exercices illisible.") from error
+
+
+def manifest(packed, version):
+    return {"schema": 2, "version": version, "sizeBytes": len(packed),
+            "sha256": hashlib.sha256(packed).hexdigest()}

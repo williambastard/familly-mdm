@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 import 'pairing.dart';
 import 'requests.dart';
+import 'screen_share.dart';
 import 'screen_time.dart';
 import 'updates.dart';
 
@@ -50,6 +51,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool get guarded => state?['guarded'] == true;
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
+  bool get sharing => !parent && state?['screenSharing'] == true;
   String get pushStatus {
     final message = state?['pushStatus'];
     if (message is String && message.isNotEmpty) return message;
@@ -185,7 +187,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (admin) unlocking = false;
       });
       refresh?.cancel();
-      if (requests.any((r) => r['status'] == 'installing')) {
+      if (sharing && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        refresh = Timer(const Duration(seconds: 1), load);
+      } else if (requests.any((r) => r['status'] == 'installing')) {
         refresh = Timer(const Duration(seconds: 2), load);
       }
     } on MissingPluginException {
@@ -211,8 +215,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> execute(String method, [Map<String, Object?>? args]) async {
     if (busy) return;
     final started = epoch;
-    // The Android file picker intentionally leaves the app during an import.
-    bool current() => mounted && (started == epoch || method == 'pick');
+    // Both Android choosers may temporarily cover the activity.
+    bool current() => mounted && (started == epoch || method == 'pick' || method == 'startScreenShare');
     setState(() => busy = true);
     String? code;
     String? error;
@@ -235,6 +239,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         code = result as String;
       }
       if (method == 'change') notify('Mot de passe modifié.');
+      if (method == 'startScreenShare' && result == false) {
+        notify('Partage annulé.');
+      }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
       if (method == 'answerExercise') notify(result as String);
       if (method == 'requestPlay' || method == 'pick' && result == true) {
@@ -466,6 +473,50 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     await execute('change', {'current': values[0], 'password': values[1]});
   }
 
+  Future<void> shareScreen() async {
+    if (sharing) return execute('stopScreenShare');
+    if (!online) {
+      notify('Demande au parent d’associer ce téléphone et de configurer le relais familial sur les deux appareils.');
+      return;
+    }
+    final started = epoch;
+    final confirmed = await prompt(
+      const Prompt(
+        'Partager mon écran ?',
+        'Les parents associés pourront voir ce que tu affiches pendant deux minutes au maximum, sans le son. '
+        'Choisis une seule application si Android le propose. Évite de montrer des mots de passe ou des messages privés.\n\n'
+        'Pour arrêter, utilise la notification ou reviens ici.',
+        [],
+        action: 'Continuer',
+      ),
+    );
+    if (confirmed != null && mounted && started == epoch && online && !admin && !parent) {
+      await execute('startScreenShare');
+    }
+  }
+
+  Future<void> viewScreen(RowData child) async {
+    if (!parent || !admin) return;
+    if (!online) {
+      notify('Configurez le relais familial dans Réglages sur les deux téléphones.');
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => SharedScreen(
+          name: child['name'] as String,
+          readFrame: () => channel.invokeMapMethod<Object?, Object?>(
+            'screenFrame',
+            {'channel': child['channel']},
+          ),
+        ),
+      ),
+    );
+    if (mounted && admin) await load();
+  }
+
   Future<void> switchToParent() async {
     final started = epoch;
     final confirmed = await prompt(
@@ -544,6 +595,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           label: const Text('Associer un téléphone'),
         ),
       if (!parent && !admin) ...[
+        if (sharing) ...[
+          const Text(
+            'Partage en cours. Ouvre l’application à montrer. Les écrans protégés peuvent apparaître en noir.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: shareScreen,
+            icon: const Icon(Icons.stop_screen_share_outlined),
+            label: const Text('Arrêter le partage'),
+          ),
+          space,
+        ],
         if (guarded) ...[
           if (state?['playShare'] case final String name when name.isNotEmpty)
             Panel(
@@ -597,6 +661,16 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           textAlign: TextAlign.center,
         ),
         space,
+        if (!sharing) ...[
+          OutlinedButton.icon(
+            onPressed: shareScreen,
+            icon: const Icon(Icons.screen_share_outlined),
+            label: const Text('Partager mon écran'),
+          ),
+          if (state?['screenFailure'] case final String message when message.isNotEmpty)
+            Text(message, style: const TextStyle(color: amber)),
+          space,
+        ],
       ],
       if ((parent && children.isNotEmpty) || (!parent && linked))
         OutlinedButton.icon(
@@ -655,6 +729,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         child: ListTile(
           leading: const Icon(Icons.phone_android_rounded),
           title: Text(child['name'] as String),
+          subtitle: Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => viewScreen(child),
+              icon: const Icon(Icons.screen_share_outlined),
+              label: const Text('Voir l’écran'),
+            ),
+          ),
           trailing: IconButton(
             tooltip: 'Retirer',
             onPressed: () => remove(child['channel'] as String),

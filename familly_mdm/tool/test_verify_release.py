@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +14,13 @@ import verify_release as release
 
 
 class ReleaseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.site = Path(tmp.name)
+        exercises.publish(cls.site)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -29,7 +37,7 @@ class ReleaseTest(unittest.TestCase):
             (self.folder / name).write_bytes(content)
         (self.folder / "index.html").write_text(f"/familly-mdm.apk /provision.png {digest} 42")
         (self.folder / "provision.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-        exercises.publish(self.folder)
+        shutil.copytree(self.site / "exercises", self.folder / "exercises")
         env = patch.dict(os.environ, {"ANDROID_HOME": str(self.folder)})
         env.start()
         self.addCleanup(env.stop)
@@ -80,6 +88,12 @@ class ReleaseTest(unittest.TestCase):
     def test_release_requires_matching_exercise_catalog(self):
         catalog = self.folder / "exercises/v1/catalog.json"
         catalog.write_bytes(catalog.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "catalogue"):
+            self.verify()
+
+    def test_release_refuses_an_incomplete_archive(self):
+        packed = self.folder / "exercises/v2/catalog.zip"
+        packed.write_bytes(packed.read_bytes()[:-25])
         with self.assertRaisesRegex(ValueError, "catalogue"):
             self.verify()
 

@@ -7,19 +7,37 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-private enum class Subject(val key: String, val title: String) {
+internal enum class Subject(val key: String, val title: String) {
     MATHS("maths", "Mathématiques"), GEOGRAPHY("geography", "Géographie"), LIFE("svt", "SVT"),
     PHYSICS("physics", "Sciences physiques"), HISTORY("history", "Histoire"), ENGLISH("english", "Anglais"),
 }
 
 private data class Card(val question: String, val answer: String)
 
+internal fun requireExerciseText(value: String, max: Int) {
+    require(value.codePointCount(0, value.length) in 1..max && value.trim() == value)
+    require(value.codePoints().noneMatch { code ->
+        when (Character.getType(code).toByte()) {
+            Character.CONTROL, Character.FORMAT, Character.SURROGATE,
+            Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
+            else -> false
+        }
+    })
+}
+
 private class Deck(val cards: List<Card>, val templates: List<CalculationTemplate>) {
-    fun draw(subject: Subject, seed: Long, round: Int, random: Random): Problem {
-        // Cards and calculation templates share one draw without replacement.
-        val size = cards.size + templates.size
-        val order = (0 until size).shuffled(Random(seed xor subject.ordinal.toLong()))
-        val index = order[round % size]
+    private class Order(val seed: Long, val indices: IntArray)
+    @Volatile private var lastOrder: Order? = null
+
+    fun draw(subject: Subject, seed: Long, round: Int, random: Random, bank: ExerciseBank?, grade: String): Problem {
+        // A single shuffle per subject and seed, independent of the order of the source rows.
+        val original = cards.size + templates.size
+        val size = original + if (bank == null) 0 else ExerciseBank.ROWS
+        val order = lastOrder?.takeIf { it.seed == seed } ?: Order(
+            seed, IntArray(size) { it }.apply { shuffle(Random(seed xor subject.ordinal.toLong())) },
+        ).also { lastOrder = it }
+        val index = order.indices[round % size]
+        if (index >= original) return checkNotNull(bank).problem(grade, subject, index - original)
         if (index >= cards.size) return templates[index - cards.size].generate(random)
 
         val (prompt, answer) = cards[index]
@@ -35,20 +53,29 @@ private class Deck(val cards: List<Card>, val templates: List<CalculationTemplat
 internal class ExerciseCatalog private constructor(
     val version: Long,
     private val decks: Map<Subject, List<Deck>>,
+    private val bank: ExerciseBank? = null,
 ) {
+    val bankSizePerGrade get() = if (bank == null) 0 else ExerciseBank.ROWS * Subject.entries.size
+
     fun generate(level: Int, seed: Long, index: Int): Exercise {
         require(level in grades.indices && index >= 0) { "Niveau ou numéro d’exercice invalide." }
         // Keep a stable order within the session, independent of JSON object key order.
         val subjects = Subject.entries.shuffled(Random(seed))
         val subject = subjects[index % subjects.size]
         val random = Random(seed + index + 1)
-        val problem = decks.getValue(subject)[level].draw(subject, seed, index / subjects.size, random)
+        val problem = decks.getValue(subject)[level].draw(subject, seed, index / subjects.size, random, bank, grades[level])
         return problem.shuffled(subject.title, random)
     }
 
     companion object {
         const val MAX_BYTES = 1024 * 1024
         private val grades = listOf("CE2", "CM1", "CM2", "6e", "5e", "4e")
+
+        fun parseArchive(bytes: ByteArray, validate: Boolean = true): ExerciseCatalog {
+            val bank = ExerciseBank(bytes)
+            val original = parse(bank.catalog(validate))
+            return ExerciseCatalog(original.version, original.decks, bank)
+        }
 
         fun parse(bytes: ByteArray): ExerciseCatalog {
             require(bytes.size in 1..MAX_BYTES) { "Taille du catalogue invalide." }
@@ -115,14 +142,8 @@ internal class ExerciseCatalog private constructor(
 
         private fun JSONObject.text(name: String, max: Int): String {
             val value = get(name)
-            require(value is String && value.codePointCount(0, value.length) in 1..max && value.trim() == value)
-            require(value.codePoints().noneMatch { code ->
-                when (Character.getType(code).toByte()) {
-                    Character.CONTROL, Character.FORMAT, Character.SURROGATE,
-                    Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
-                    else -> false
-                }
-            })
+            require(value is String)
+            requireExerciseText(value, max)
             return value
         }
     }

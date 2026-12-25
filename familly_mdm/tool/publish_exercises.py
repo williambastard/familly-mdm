@@ -8,6 +8,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+import exercise_bank as bank
+
 SOURCE = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/exercises.json"
 ROUTE = "exercises/v1"
 MAX_BYTES = 1024**2
@@ -88,11 +90,7 @@ def catalog_manifest(raw: bytes) -> dict:
     return {"schema": 1, "version": data["version"], "sizeBytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-def publish(output: Path, source: Path = SOURCE) -> None:
-    with source.open("rb") as stream:
-        raw = stream.read(MAX_BYTES + 1)
-    metadata = catalog_manifest(raw)
-    folder = output / ROUTE
+def _check_version(folder, metadata):
     folder.mkdir(parents=True, exist_ok=True)
     previous = folder / "manifest.json"
     if previous.exists():
@@ -100,21 +98,47 @@ def publish(output: Path, source: Path = SOURCE) -> None:
         version = published.get("version")
         if type(version) is not int or (published != metadata and version >= metadata["version"]):
             raise ValueError("Augmentez la version du catalogue avant de remplacer l’édition publiée.")
+
+
+def _write_edition(folder, name, raw, metadata):
     manifest = json.dumps(metadata, separators=(",", ":")).encode("ascii")
     # Remplacer chaque fichier d’un seul coup et annoncer la version en dernier.
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        for name, content in (("catalog.json", raw), ("manifest.json", manifest)):
-            path = Path(tmp) / name
+        for filename, content in ((name, raw), ("manifest.json", manifest)):
+            path = Path(tmp) / filename
             path.write_bytes(content)
-            path.replace(folder / name)
+            path.replace(folder / filename)
+
+
+def publish(output: Path, source: Path = SOURCE, *, expanded=True, rebuild=False, check_sources=False) -> None:
+    with source.open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    metadata = catalog_manifest(raw)
+    _check_version(output / ROUTE, metadata)
+    if expanded:
+        if rebuild or source != SOURCE:
+            packed = bank.build(raw)
+        else:
+            packed = bank.SOURCE.read_bytes()
+            bank.validate(packed, raw, check_sources=check_sources)
+        packed_metadata = bank.manifest(packed, metadata["version"])
+        _check_version(output / bank.ROUTE, packed_metadata)
+        _write_edition(output / bank.ROUTE, "catalog.zip", packed, packed_metadata)
+        if rebuild and source == SOURCE:
+            bank.SOURCE.write_bytes(packed)
+    _write_edition(output / ROUTE, "catalog.json", raw, metadata)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dossier", type=Path, help="Racine du site, par exemple build/mdm")
     parser.add_argument("--source", type=Path, default=SOURCE, help="Catalogue JSON à publier")
+    parser.add_argument("--rebuild", action="store_true", help="Régénérer les séries et l’archive de l’APK")
+    parser.add_argument("--check-sources", action="store_true", help="Comparer les séries aux générateurs")
     args = parser.parse_args()
     try:
-        publish(args.dossier, args.source)
+        publish(args.dossier, args.source, rebuild=args.rebuild, check_sources=args.check_sources)
+        for grade in bank.GRADES:
+            print(f"{grade} · {len(bank.SUBJECTS) * bank.ROWS} exercices répartis sur six matières")
     except (ValueError, OSError, RecursionError) as error:
         parser.error(str(error))

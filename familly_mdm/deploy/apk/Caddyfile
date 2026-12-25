@@ -18,8 +18,19 @@
 	@apk path *.apk
 	header @apk Content-Type application/vnd.android.package-archive
 	handle /v1/* {
-		request_body {
-			max_size 8192
+		@screenUpload {
+			method PUT
+			path_regexp screen ^/v1/[0-9a-f]{32}/screen$
+		}
+		handle @screenUpload {
+			request_body {
+				max_size 262144
+			}
+		}
+		handle {
+			request_body {
+				max_size 8192
+			}
 		}
 		reverse_proxy {$FAMILLY_RELAY_UPSTREAM:familly-relay:8080}
 	}

@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Only `children` and `requests` cross the Flutter channel. Pairing keys remain local.
+/// Pairing keys remain local. Live frames are never added to the persisted inbox.
 struct ParentInbox: Codable {
   static func playListing(_ packageName: String) -> URL? {
     let pattern = #"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+\z"#
@@ -112,6 +112,33 @@ struct ParentInbox: Codable {
 
   mutating func remove(channel: String) throws {
     guard phones.removeValue(forKey: channel) != nil else { throw Self.invalid }
+  }
+
+  struct ScreenFrame {
+    let capturedAt: Int64
+    let jpeg: Data
+  }
+
+  func screenFrame(
+    channel: String, envelope: Data, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+  ) throws -> ScreenFrame? {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    let invalid = ParentError("Image du partage d’écran invalide.")
+    // Android sends the nonce, ciphertext and tag in CryptoKit combined order.
+    guard (37...262_144).contains(envelope.count),
+      let box = try? AES.GCM.SealedBox(combined: envelope),
+      let body = try? AES.GCM.open(
+        box, using: SymmetricKey(data: phone.key),
+        authenticating: Data("familly/1/\(channel)/screen".utf8)),
+      (12...(8 + 240 * 1024)).contains(body.count)
+    else { throw invalid }
+    let capturedAt = body.prefix(8).reduce(Int64(0)) { ($0 << 8) | Int64($1) }
+    let (age, overflow) = now.subtractingReportingOverflow(capturedAt)
+    guard !overflow, (-5_000...5_000).contains(age) else { return nil }
+    let jpeg = body.dropFirst(8)
+    guard jpeg.starts(with: [0xff, 0xd8]), jpeg.suffix(2).elementsEqual([0xff, 0xd9])
+    else { throw invalid }
+    return ScreenFrame(capturedAt: capturedAt, jpeg: Data(jpeg))
   }
 
   @discardableResult

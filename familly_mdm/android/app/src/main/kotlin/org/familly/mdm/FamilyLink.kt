@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import org.json.JSONObject
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -17,6 +18,10 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         private val random = SecureRandom()
         private const val invalid = "Code incorrect ou téléphone non associé."
         private const val day = 86_400_000L
+        private const val MAX_JPEG = 240 * 1024
+        private fun validJpeg(bytes: ByteArray) = bytes.size in 4..MAX_JPEG &&
+            bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() &&
+            bytes[bytes.size - 2] == 0xff.toByte() && bytes.last() == 0xd9.toByte()
         private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
         fun generate() = FamilyLink(ByteArray(16).also(random::nextBytes))
 
@@ -60,6 +65,29 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     }
 
     fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
+
+    // CryptoKit's combined representation. The capture time is authenticated with the image.
+    fun screenFrame(jpeg: ByteArray, now: Long = System.currentTimeMillis()): ByteArray {
+        require(validJpeg(jpeg)) { "Image de partage invalide." }
+        val iv = ByteArray(12).also(random::nextBytes)
+        val data = ByteBuffer.allocate(8 + jpeg.size).putLong(now).put(jpeg).array()
+        return iv + cipher(Cipher.ENCRYPT_MODE, "screen", iv).doFinal(data)
+    }
+
+    fun readScreenFrame(bytes: ByteArray, now: Long = System.currentTimeMillis()): Map<String, Any>? {
+        try {
+            require(bytes.size in 40..(MAX_JPEG + 36))
+            val payload = cipher(Cipher.DECRYPT_MODE, "screen", bytes.copyOf(12))
+                .doFinal(bytes, 12, bytes.size - 12)
+            val capturedAt = ByteBuffer.wrap(payload).long
+            if (capturedAt !in (now - 5_000)..(now + 5_000)) return null
+            val jpeg = payload.copyOfRange(8, payload.size)
+            require(validJpeg(jpeg))
+            return mapOf("capturedAt" to capturedAt, "jpeg" to jpeg)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Image invalide. Vérifiez l’association des téléphones.")
+        }
+    }
 
     fun readRequest(token: String): JSONObject {
         val request = open("request", token)

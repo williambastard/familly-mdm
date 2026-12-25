@@ -1,0 +1,32 @@
+package org.familly.mdm
+
+import android.content.Context
+
+/** One local consent is valid only for the current association and relay. */
+internal class ScreenPublisher(private val context: Context) {
+    companion object {
+        fun eligible(context: Context): Boolean {
+            val role = context.getSharedPreferences("device", Context.MODE_PRIVATE)
+            if (!AdminAuth(context).configured || role.getBoolean("parent", false) ||
+                MainActivity.foreground?.parentSession == true || !ScreenTime.interactive(context) ||
+                ScreenTime.allowedDuringTimeout(context) != null) return false
+            val remote = RemoteApprovals(context)
+            return remote.linked && remote.relay.configured
+        }
+    }
+
+    private val remote = RemoteApprovals(context)
+    private val link = remote.local()
+    private val server = remote.relay.server
+
+    fun send(jpeg: ByteArray) {
+        check(ScreenShareService.active && eligible(context) && remote.local().channel == link.channel)
+        val frame = link.screenFrame(jpeg)
+        check(ScreenShareService.active)
+        remote.relay.putScreen(link.channel, frame, server)
+    }
+
+    fun close() {
+        remote.relay.clearScreen(link.channel, server)
+    }
+}

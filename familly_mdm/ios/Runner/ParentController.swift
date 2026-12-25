@@ -8,7 +8,9 @@ final class ParentController {
   private let store: ParentStore
   private var session: ParentStore.Session?
   private var generation = 0
-  private var busy = false
+  private var operation: String?
+  private var changingAccess: Bool { operation == "remove" || operation == "relay" }
+  private var screenRead: Task<Data?, Error>?
   private var expiresAt: TimeInterval = 0
   private var expiry: Task<Void, Never>?
   private let uptime: () -> TimeInterval
@@ -28,6 +30,7 @@ final class ParentController {
 
   func lock() {
     generation += 1
+    screenRead?.cancel()
     expiry?.cancel()
     expiry = nil
     session = nil
@@ -71,14 +74,20 @@ final class ParentController {
   func handle(_ method: String, _ arguments: [String: Any]) async throws -> Any? {
     if method == "state" { return state() }
     if method == "lock" { lock(); return nil }
-    guard !busy else { throw ParentError("Une opération est déjà en cours.") }
-    busy = true
-    defer { busy = false }
     let started = generation
     func string(_ name: String) throws -> String {
       guard let value = arguments[name] as? String else { throw ParentError("Valeur manquante.") }
       return value
     }
+
+    // Polls are read-only and independent of request synchronization and decisions.
+    if method == "screenFrame" {
+      return try await screenFrame(channel: string("channel"), started: started)
+    }
+    guard operation == nil else { throw ParentError("Une opération est déjà en cours.") }
+    operation = method
+    defer { operation = nil }
+    if changingAccess { screenRead?.cancel() }
 
     if method == "create" || method == "unlock" || method == "change" {
       let password = try string("password")
@@ -167,6 +176,25 @@ final class ParentController {
   private func save(_ next: ParentStore.Session) throws {
     try store.save(next)
     session = next
+  }
+
+  private func screenFrame(channel: String, started: Int) async throws -> ParentInbox.ScreenFrame? {
+    guard try requireSession(started).data.inbox.channels.contains(channel) else {
+      throw ParentError("Téléphone non associé.")
+    }
+    guard let relay = try requireSession(started).data.relay else {
+      throw ParentError("Configurez d’abord le relais.")
+    }
+    guard !changingAccess, screenRead == nil else { return nil }
+    let read = Task { [network] in try await relay.screen(channel: channel, session: network) }
+    screenRead = read
+    defer { screenRead = nil }
+    let envelope = try await read.value
+    try Task.checkCancellation()
+    // Re-fetch the live association after suspension. A lock or removal always wins.
+    let inbox = try requireSession(started).data.inbox
+    guard !read.isCancelled, let envelope else { return nil }
+    return try inbox.screenFrame(channel: channel, envelope: envelope)
   }
 
   private func syncPush(started: Int, ask: Bool = false) async throws {

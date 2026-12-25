@@ -1,0 +1,186 @@
+import io
+import threading
+import unittest
+from contextlib import redirect_stderr
+from http.client import HTTPConnection
+from unittest.mock import patch
+
+from server import MAX_SCREEN_TRANSFERS, MAX_SCREENS, Relay, ScreenFrames
+
+
+TOKEN = "ab" * 16
+HEADERS = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/octet-stream"}
+CHANNEL = "a" * 32
+SCREEN = "/v1/" + CHANNEL + "/screen"
+OTHER = "/v1/" + "b" * 32 + "/screen"
+FRAME = b"\x00\xff" + b"x" * 35
+
+
+class ScreenTest(unittest.TestCase):
+    def setUp(self):
+        self.relay = Relay(("127.0.0.1", 0), TOKEN)
+        worker = threading.Thread(target=self.relay.serve_forever, args=(0.02,))
+        worker.start()
+        self.addCleanup(self.relay.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(self.relay.shutdown)
+
+    def call(self, method, path=SCREEN, body=None, headers=HEADERS, extra=()):
+        client = HTTPConnection(*self.relay.server_address, timeout=3)
+        try:
+            client.putrequest(method, path)
+            for name, value in [*headers.items(), *extra]:
+                client.putheader(name, value)
+            if body is not None and "Content-Length" not in headers:
+                client.putheader("Content-Length", str(len(body)))
+            client.endheaders(body)
+            response = client.getresponse()
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertIsNone(response.getheader("Location"))
+            if response.status == 200 and path.endswith("/screen"):
+                self.assertEqual(response.getheader("Content-Type"), "application/octet-stream")
+            return response.status, response.read()
+        finally:
+            client.close()
+
+    def test_binary_overwrite_isolation_and_idempotent_stop(self):
+        self.assertEqual(self.call("GET"), (204, b""))
+        self.assertEqual(self.call("PUT", body=FRAME), (204, b""))
+        self.assertEqual(self.call("GET"), (200, FRAME))
+        self.assertEqual(self.call("GET", OTHER), (204, b""))
+        self.assertEqual(self.call("PUT", OTHER, FRAME), (204, b""))
+        largest = bytes(range(256)) * 1024
+        self.assertEqual(self.call("PUT", body=largest), (204, b""))
+        for _ in range(2):
+            self.assertEqual(self.call("GET"), (200, largest))
+        with self.relay.boxes.lock:
+            for table in ("messages", "jobs", "devices"):
+                self.assertEqual(self.relay.boxes.db.execute("SELECT COUNT(*) FROM " + table).fetchone(), (0,))
+        for _ in range(2):
+            self.assertEqual(self.call("DELETE"), (204, b""))
+        self.assertEqual(self.call("GET"), (204, b""))
+        self.assertEqual(self.call("GET", OTHER), (200, FRAME))
+
+    def test_authentication_and_no_logging(self):
+        logs = io.StringIO()
+        with redirect_stderr(logs):
+            self.assertEqual(self.call("PUT", body=FRAME), (204, b""))
+            for method in ("GET", "PUT", "DELETE"):
+                for headers in ({}, {**HEADERS, "Authorization": "Bearer " + "x" * 32}):
+                    self.assertEqual(self.call(method, headers=headers), (401, b""))
+                duplicate = [("Authorization", "Bearer " + TOKEN)]
+                self.assertEqual(self.call(method, extra=duplicate), (401, b""))
+            self.assertEqual(self.call("GET"), (200, FRAME))
+            self.assertEqual(self.call("DELETE"), (204, b""))
+        self.assertEqual(logs.getvalue(), "")
+
+    def test_route_and_header_constraints(self):
+        for path in (SCREEN + "/", SCREEN + "?a=1", SCREEN.upper(), SCREEN + "/" + CHANNEL,
+                     SCREEN.replace(CHANNEL, CHANNEL[:-1]), SCREEN.replace(CHANNEL, CHANNEL.upper())):
+            self.assertEqual(self.call("GET", path), (404, b""))
+            self.assertEqual(self.call("PUT", path, FRAME), (404, b""))
+        for method in ("GET", "DELETE"):
+            self.assertEqual(self.call(method, body=b"x"), (400, b""))
+        self.assertEqual(self.call("PUT", body=FRAME[:-1]), (400, b""))
+        self.assertEqual(self.call("PUT"), (411, b""))
+        for name, value, status in (
+            ("Content-Length", "262145", 413), ("Content-Length", "-1", 400),
+            ("Transfer-Encoding", "chunked", 400), ("Content-Type", "text/plain", 415),
+        ):
+            self.assertEqual(self.call("PUT", headers={**HEADERS, name: value}), (status, b""))
+        for name, value, status in (
+            ("Content-Length", "37", 400), ("Content-Type", HEADERS["Content-Type"], 415),
+        ):
+            self.assertEqual(self.call("PUT", body=FRAME, extra=[(name, value)]), (status, b""))
+        self.assertEqual(self.call("GET"), (204, b""))
+
+    def test_other_routes_keep_original_methods_and_body_limits(self):
+        text = {**HEADERS, "Content-Type": "text/plain"}
+        for route in ("requests", "answers", "push"):
+            path = f"/v1/{CHANNEL}/{route}/{CHANNEL}"
+            self.assertEqual(self.call("PUT", path, b"x" * 8193, text), (413, b""))
+            self.assertEqual(self.call("PUT", path, FRAME), (415, b""))
+            self.assertEqual(self.call("DELETE", path), (501, b""))
+
+    def test_idle_cleanup_even_without_requests_or_push(self):
+        now = 0
+        screens = self.relay.screens
+        screens.clock = lambda: now
+        self.assertEqual(self.call("PUT", body=FRAME), (204, b""))
+        expired = threading.Event()
+        expire = screens.expire
+
+        def cleanup():
+            expire()
+            with screens.lock:
+                if not screens.frames:
+                    expired.set()
+
+        with patch.object(screens, "expire", cleanup):
+            now = 5
+            self.assertTrue(expired.wait(2))
+
+    def test_transfer_limit_keeps_delete_and_mailboxes_available(self):
+        screens = self.relay.screens
+        self.assertEqual(self.call("PUT", body=FRAME), (204, b""))
+        for _ in range(MAX_SCREEN_TRANSFERS):
+            self.assertTrue(screens.transfers.acquire(timeout=1))
+            self.addCleanup(screens.transfers.release)
+        self.assertEqual(self.call("PUT", body=FRAME), (429, b""))
+        self.assertEqual(self.call("GET"), (429, b""))
+        self.assertEqual(self.call("DELETE"), (204, b""))
+        self.assertEqual(self.call("GET", f"/v1/{CHANNEL}/requests"), (200, b"[]"))
+
+
+class ScreenFrameTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.screens = ScreenFrames(lambda: self.now)
+
+    def write(self, channel, data=FRAME):
+        return self.screens.receive(channel, io.BytesIO(data), len(data))
+
+    def test_expiry_runs_from_last_write_and_reads_do_not_extend_it(self):
+        self.write(CHANNEL)
+        self.now = 4
+        self.assertEqual(self.screens.get(CHANNEL), FRAME)
+        self.now = 5
+        self.assertEqual(self.screens.get(CHANNEL), b"")
+        self.write(CHANNEL)
+        self.now = 6
+        self.write(CHANNEL, FRAME + b"2")
+        self.now = 10
+        self.assertEqual(self.screens.get(CHANNEL), FRAME + b"2")
+        self.now = 11
+        self.assertEqual(self.screens.get(CHANNEL), b"")
+
+    def test_global_limit_allows_replacements_and_reclaims_expired_slots(self):
+        for i in range(MAX_SCREENS):
+            self.assertEqual(self.write(str(i)), 204)
+        self.assertEqual(self.write("0", FRAME + b"new"), 204)
+        self.assertEqual(self.write("extra"), 429)
+        self.now = 5
+        self.assertEqual(self.write("extra"), 204)
+
+    def test_late_upload_cannot_resurrect_stopped_or_replaced_frame(self):
+        def stop_during_read(size):
+            self.screens.delete(CHANNEL)
+            return FRAME
+
+        def replace_during_read(size):
+            self.write(CHANNEL, FRAME + b"2")
+            return FRAME
+
+        stream = io.BytesIO(FRAME)
+        with patch.object(stream, "read", stop_during_read):
+            self.assertEqual(self.screens.receive(CHANNEL, stream, len(FRAME)), 204)
+        self.assertEqual(self.screens.get(CHANNEL), b"")
+        with patch.object(stream, "read", replace_during_read):
+            self.assertEqual(self.screens.receive(CHANNEL, stream, len(FRAME)), 204)
+        self.assertEqual(self.screens.get(CHANNEL), FRAME + b"2")
+        self.assertEqual(self.screens.receive(CHANNEL, stream, len(FRAME) + 1), 400)
+        self.assertEqual(self.screens.uploads, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,11 +16,12 @@ internal object ExerciseUpdates {
 
     @Synchronized
     private fun store(context: Context): ExerciseStore = instance ?: ExerciseStore(
-        File(context.noBackupFilesDir, "exercises-v1.bin"),
-        context.assets.open("exercises.json").use { it.readBytes() },
+        File(context.noBackupFilesDir, "exercises-v2.bin"),
+        context.assets.open("exercises.zip").use { it.readBytes() },
+        expanded = true,
     ).also { instance = it }
 
-    private fun status(context: Context) = context.getSharedPreferences("exercise_updates", Context.MODE_PRIVATE)
+    private fun status(context: Context) = context.getSharedPreferences("exercise_updates_v2", Context.MODE_PRIVATE)
 
     fun catalog(context: Context) = store(context).active.catalog
 
@@ -29,6 +30,7 @@ internal object ExerciseUpdates {
         val prefs = status(context)
         return mapOf(
             "version" to edition.catalog.version, "downloaded" to edition.downloaded,
+            "perGrade" to edition.catalog.bankSizePerGrade,
             "available" to available, "checkedAt" to prefs.getLong("checkedAt", 0),
             "failed" to prefs.getBoolean("failed", false),
         )

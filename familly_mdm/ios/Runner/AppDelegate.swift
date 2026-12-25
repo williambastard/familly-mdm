@@ -67,23 +67,30 @@ import UserNotifications
       case "state":
         reply(parent.state())
       default:
-        guard operation == nil else {
+        let frameRead = call.method == "screenFrame"
+        guard frameRead || operation == nil else {
           reply(FlutterError(code: "mdm", message: "Une opération est déjà en cours.", details: nil))
           return
         }
-        operation = Task { @MainActor in
-          defer { operation = nil }
+        let task = Task { @MainActor in
+          defer { if !frameRead { operation = nil } }
           do {
             try Task.checkCancellation()
             let value = try await parent.handle(call.method, call.arguments as? [String: Any] ?? [:])
             try Task.checkCancellation()
-            reply(value)
+            if let frame = value as? ParentInbox.ScreenFrame {
+              reply(["capturedAt": frame.capturedAt, "jpeg": FlutterStandardTypedData(bytes: frame.jpeg)])
+            } else {
+              reply(value)
+            }
           } catch {
             let message = (error as? ParentError)?.errorDescription
-              ?? (Task.isCancelled ? "Session interrompue." : "Opération impossible. Vérifiez le stockage de l’iPhone.")
+              ?? (error is CancellationError ? "Session interrompue." : "Opération impossible. Vérifiez le stockage de l’iPhone.")
             reply(FlutterError(code: "mdm", message: message, details: nil))
           }
         }
+        // ParentController owns and cancels its separate, bounded screen read on lock.
+        if !frameRead { operation = task }
       }
     }
   }

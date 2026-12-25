@@ -62,6 +62,10 @@ Le site conserve son domaine `https://mdm.corevault.fr`. [Caddy](https://caddyse
 | `FAMILLY_FIREBASE_PROJECT_ID` | `project_info.project_id` |
 | `FAMILLY_FIREBASE_SENDER_ID` | `project_info.project_number` |
 
+### Vérifier le routage du relais
+
+Sans transmettre de jeton, exécutez `curl -sS -o /dev/null -w '%{http_code}\n' https://mdm.corevault.fr/v1/`. Le relais vérifie l’authentification avant le chemin et doit répondre `401`. Un `502` indique un échec du proxy. Vérifiez que le conteneur du relais démarre avec son jeton, que le volume est accessible en écriture et que `FAMILLY_RELAY_UPSTREAM` désigne son nom DNS interne et son port sur le réseau de Caddy. Le contrôle de santé de `/version.json` ne teste pas le relais. Si la synchronisation fonctionne mais que l’inscription aux notifications renvoie `503`, vérifiez les clés du fournisseur concerné sur le relais.
+
 ## Première installation
 
 Après activation du domaine, ouvrez [la page de téléchargement](https://mdm.corevault.fr/).
@@ -81,7 +85,7 @@ Sur les Android du parent et de l’enfant, l’APK de diffusion compilé avec `
 
 Dans **Espace parent → Réglages → Ce téléphone**, le bouton **Vérifier les mises à jour** consulte immédiatement le manifeste sans télécharger l’APK ni modifier la planification. La dernière vérification, automatique ou manuelle, indique la version disponible avec son numéro de compilation, confirme que l’application est à jour ou signale un échec. La vérification reste disponible lorsque **Contrôler les installations** est désactivé.
 
-Le [catalogue des exercices](exercices.md) est publié sous `/exercises/v1/`. Sa mise à jour reste active même si **Contrôler les installations** est désactivé. Seule l’installation automatique de l’APK nécessite ce réglage sur un appareil entièrement géré.
+Le [catalogue des exercices](exercices.md) est publié sous `/exercises/v2/`. Conservez également `/exercises/v1/` pour les anciens téléphones. La mise à jour du catalogue reste active même si **Contrôler les installations** est désactivé. Seule l’installation automatique de l’APK nécessite ce réglage sur un appareil entièrement géré.
 
 Le gestionnaire consulte [version.json](https://mdm.corevault.fr/version.json), ignore les versions égales ou inférieures et refuse les redirections. Il télécharge uniquement l’APK versionné du domaine configuré, puis vérifie la taille, l’empreinte SHA-256, le nom du paquet, la version et le certificat par rapport à celui déjà installé. Le flux des demandes de l’enfant reste séparé. La mise à jour utilise une [session d’installation Android](https://developer.android.com/work/dpc/dedicated-devices/cookbook) réservée au gestionnaire. Si Android demande une confirmation interactive, le gestionnaire annule la session et réessaie lors d’une vérification ultérieure.
 

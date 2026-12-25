@@ -211,6 +211,10 @@ class ExerciseCatalog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text('$source · version ${catalog['version']}'),
+            if (catalog['perGrade'] case final int count when count > 0)
+              Text(
+                '${count ~/ 1000} ${(count % 1000).toString().padLeft(3, '0')} exercices par niveau',
+              ),
             LastCheck(catalog),
             Text(
               available

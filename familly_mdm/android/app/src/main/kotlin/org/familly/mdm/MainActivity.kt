@@ -3,6 +3,7 @@ package org.familly.mdm
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,8 +29,11 @@ class MainActivity : FlutterActivity() {
     companion object {
         internal val worker = Executors.newSingleThreadExecutor()
         private val updateWorker = Executors.newSingleThreadExecutor()
+        private val viewerWorker = Executors.newSingleThreadExecutor()
         private const val PICK_APK = 51
         private const val PARENT_PERMISSION = 52
+        private const val SHARE_NOTIFICATION = 53
+        private const val SHARE_SCREEN = 54
         @Volatile internal var foreground: MainActivity? = null
             private set
     }
@@ -45,6 +49,8 @@ class MainActivity : FlutterActivity() {
     private val parent get() = !policy.owner && auth.configured && config.getBoolean("parent", false)
 
     private var picker: MethodChannel.Result? = null
+    private var shareRequest: MethodChannel.Result? = null
+    private var awaitingConsent = false
     @Volatile private var sharedPackage = ""
     private class ParentPermission(val permission: String, val result: MethodChannel.Result) {
         var expectingPause = true
@@ -86,6 +92,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         foreground = this
         permissionRequest?.granted?.let { finishPermission(it) }
+        if (awaitingConsent) askScreenConsent()
         ScreenTimeService.refresh(this)
         ExerciseUpdates.refreshIfDue(this)
     }
@@ -127,6 +134,24 @@ class MainActivity : FlutterActivity() {
         control.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pick" -> pick(result)
+                "startScreenShare" -> requestScreenShare(result)
+                "stopScreenShare" -> {
+                    ScreenShareService.stop(this)
+                    result.success(null)
+                }
+                "screenFrame" -> {
+                    val started = generation
+                    run(result, viewerWorker) {
+                        fun verifyViewer() {
+                            check(foreground === this && started == generation && parent) { "Session interrompue." }
+                            auth.requireUnlocked()
+                        }
+                        verifyViewer()
+                        val frame = remote.screenFrame(requireNotNull(call.argument<String>("channel")))
+                        verifyViewer()
+                        frame
+                    }
+                }
                 "requestPairCamera" -> requestParentPermission(Manifest.permission.CAMERA, result)
                 "requestPushPermission" -> requestParentPermission(Manifest.permission.POST_NOTIFICATIONS, result)
                 "openPlay" -> {
@@ -198,6 +223,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestScreenShare(result: MethodChannel.Result) {
+        if (foreground !== this || shareRequest != null || ScreenShareService.active ||
+            parent || auth.unlocked || !ScreenPublisher.eligible(this)) {
+            result.error("mdm", "Partage indisponible. Vérifiez l’association et le relais familial.", null)
+            return
+        }
+        shareRequest = result
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), SHARE_NOTIFICATION)
+            } catch (_: RuntimeException) {
+                failScreenShare("Active les notifications pour pouvoir arrêter le partage.")
+            }
+        } else {
+            askScreenConsent()
+        }
+    }
+
+    private fun failScreenShare(message: String) {
+        awaitingConsent = false
+        shareRequest?.error("mdm", message, null)
+        shareRequest = null
+    }
+
+    private fun askScreenConsent() {
+        awaitingConsent = false
+        if (shareRequest == null) return
+        try {
+            check(foreground === this && ScreenPublisher.eligible(this))
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            startActivityForResult(manager.createScreenCaptureIntent(), SHARE_SCREEN)
+        } catch (_: RuntimeException) {
+            failScreenShare("Android n’a pas pu ouvrir le partage d’écran.")
+        }
+    }
+
     private fun requestParentPermission(permission: String, result: MethodChannel.Result) {
         if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null ||
             permission == Manifest.permission.POST_NOTIFICATIONS && !BuildConfig.FIREBASE_CONFIGURED) {
@@ -221,6 +283,12 @@ class MainActivity : FlutterActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == SHARE_NOTIFICATION) {
+            if (grantResults.singleOrNull() != PackageManager.PERMISSION_GRANTED) {
+                failScreenShare("Active les notifications pour pouvoir arrêter le partage.")
+            } else if (foreground === this) askScreenConsent() else awaitingConsent = true
+            return
+        }
         if (requestCode != PARENT_PERMISSION) return
         val request = permissionRequest ?: return
         val granted = permissions.singleOrNull() == request.permission &&
@@ -292,6 +360,23 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SHARE_SCREEN) {
+            val result = shareRequest ?: return
+            shareRequest = null
+            if (resultCode != RESULT_OK || data == null) {
+                result.success(false)
+                return
+            }
+            try {
+                check(!parent && !auth.unlocked && ScreenPublisher.eligible(this)) { "Partage indisponible." }
+                ScreenShareService.start(this, resultCode, data)
+                result.success(true)
+            } catch (e: RuntimeException) {
+                val message = (e as? IllegalStateException)?.message
+                result.error("mdm", message ?: "Android a refusé le partage d’écran.", null)
+            }
+            return
+        }
         if (requestCode != PICK_APK) return
         val result = picker ?: return
         picker = null
@@ -313,6 +398,8 @@ class MainActivity : FlutterActivity() {
             "appUpdate" to if (updates) ManagedUpdate.snapshot(this) else emptyMap<String, Any>(),
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
+            "screenSharing" to ScreenShareService.active,
+            "screenFailure" to ScreenShareService.failure.orEmpty(),
             "server" to if (admin) remote.relay.server else "",
             "pushEnabled" to (admin && parent && remote.push.enabled),
             "pushStatus" to if (admin && parent) remote.push.status else "",
@@ -358,6 +445,7 @@ class MainActivity : FlutterActivity() {
                 return Unit
             }
             "unlock" -> {
+                if (ScreenShareService.active) ScreenShareService.stop(this)
                 auth.unlock(string("password"))
                 ScreenTimeService.refresh(this)
                 return Unit

@@ -20,10 +20,71 @@ MAX_TOTAL = 2048
 TTL = 7 * 24 * 60 * 60
 ROUTE = re.compile(r"/v1/([0-9a-f]{32})/(requests|answers|push)(?:/([0-9a-f]{32}))?")
 
+SCREEN_ROUTE = re.compile(r"/v1/([0-9a-f]{32})/screen")
+SCREEN_TYPE = "application/octet-stream"
+MIN_FRAME_BYTES = 37
+MAX_FRAME_BYTES = 262144
+MAX_SCREENS = 32
+MAX_SCREEN_TRANSFERS = 8
+FRAME_TTL = 5
 
 MAX_DEVICES = 8
 MAX_SUBSCRIPTIONS = 1024
 SUBSCRIPTION_TTL = 90 * 24 * 60 * 60
+
+
+class ScreenFrames:
+    """Keep only the latest opaque frame per channel, separate from SQLite and push."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.frames = {}
+        self.uploads = {}
+        self.transfers = threading.BoundedSemaphore(MAX_SCREEN_TRANSFERS)
+
+    def _expire(self, now):
+        for channel, (deadline, _) in list(self.frames.items()):
+            if deadline <= now:
+                del self.frames[channel]
+
+    def expire(self):
+        with self.lock:
+            self._expire(self.clock())
+
+    def receive(self, channel, stream, size):
+        # A DELETE or a newer upload invalidates a slow PUT without blocking other clients.
+        ticket = object()
+        with self.lock:
+            self.uploads[channel] = ticket
+        try:
+            body = stream.read(size)
+            if len(body) != size:
+                return 400
+            with self.lock:
+                if self.uploads.get(channel) is not ticket:
+                    return 204
+                now = self.clock()
+                self._expire(now)
+                if channel not in self.frames and len(self.frames) >= MAX_SCREENS:
+                    return 429
+                self.frames[channel] = (now + FRAME_TTL, body)
+                return 204
+        finally:
+            with self.lock:
+                if self.uploads.get(channel) is ticket:
+                    del self.uploads[channel]
+
+    def get(self, channel):
+        with self.lock:
+            self._expire(self.clock())
+            frame = self.frames.get(channel)
+            return frame[1] if frame else b""
+
+    def delete(self, channel):
+        with self.lock:
+            self.uploads.pop(channel, None)
+            self.frames.pop(channel, None)
 
 
 class Mailboxes:
@@ -193,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         self.reply(code)
 
-    def reply(self, status, body=b""):
+    def reply(self, status, body=b"", content_type="application/json"):
         self.close_connection = True
         self.send_response_only(status)
         self.send_header("Connection", "close")
@@ -201,20 +262,69 @@ class Handler(BaseHTTPRequestHandler):
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
         if body:
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
         if status != 204:
             self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
             self.wfile.write(body)
 
+    def body_size(self, content_type, limit):
+        types = self.headers.get_all("Content-Type", [])
+        if len(types) != 1 or types[0].partition(";")[0].strip().lower() != content_type:
+            return self.reply(415)
+        lengths = self.headers.get_all("Content-Length", [])
+        if not lengths:
+            return self.reply(411)
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            return self.reply(400)
+        if len(lengths[0]) > len(str(limit)) or int(lengths[0]) > limit:
+            return self.reply(413)
+        return int(lengths[0])
+
+    def handle_screen(self, channel):
+        if "Transfer-Encoding" in self.headers:
+            return self.reply(400)
+        screens = self.server.screens
+        if self.command == "PUT":
+            size = self.body_size(SCREEN_TYPE, MAX_FRAME_BYTES)
+            if size is None:
+                return
+            if size < MIN_FRAME_BYTES:
+                return self.reply(400)
+        elif self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+            return self.reply(400)
+        if self.command == "DELETE":
+            screens.delete(channel)
+            return self.reply(204)
+        # Bound both slow uploads and copies still being sent to slow readers.
+        if not screens.transfers.acquire(blocking=False):
+            return self.reply(429)
+        try:
+            if self.command == "GET":
+                body = screens.get(channel)
+                return self.reply(200 if body else 204, body, SCREEN_TYPE)
+            return self.reply(screens.receive(channel, self.rfile, size))
+        finally:
+            screens.transfers.release()
+
     def handle_message(self):
+        screen = SCREEN_ROUTE.fullmatch(self.path)
+        if self.command == "DELETE" and not screen:
+            return self.reply(501)
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1 or not auth[0].isascii() or not hmac.compare_digest(
             auth[0], self.server.authorization
         ):
             return self.reply(401)
 
+        if screen:
+            try:
+                return self.handle_screen(screen[1])
+            except ConnectionError:
+                # Stopping a live share can close an in-flight transfer.
+                self.close_connection = True
+                return
         route = ROUTE.fullmatch(self.path)
         if not route or bool(route[3]) != (self.command == "PUT"):
             return self.reply(404)
@@ -227,17 +337,9 @@ class Handler(BaseHTTPRequestHandler):
             messages = self.server.boxes.get(box)
             return self.reply(200, json.dumps(messages).encode("ascii"))
 
-        types = self.headers.get_all("Content-Type", [])
-        if len(types) != 1 or types[0].partition(";")[0].strip().lower() != "text/plain":
-            return self.reply(415)
-        lengths = self.headers.get_all("Content-Length", [])
-        if not lengths:
-            return self.reply(411)
-        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
-            return self.reply(400)
-        if len(lengths[0]) > 4 or int(lengths[0]) > MAX_BYTES:
-            return self.reply(413)
-        size = int(lengths[0])
+        size = self.body_size("text/plain", MAX_BYTES)
+        if size is None:
+            return
         data = self.rfile.read(size)
         if not data or len(data) != size or not data.isascii():
             return self.reply(400)
@@ -249,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
         self.server.wake.set()
         self.reply(204)
 
-    do_GET = do_PUT = handle_message
+    do_GET = do_PUT = do_DELETE = handle_message
 
 
 class Relay(ThreadingHTTPServer):
@@ -257,6 +359,7 @@ class Relay(ThreadingHTTPServer):
         if not re.fullmatch(r"[!-~]{32,}", token):
             raise ValueError("FAMILLY_RELAY_TOKEN doit contenir au moins 32 caractères ASCII visibles.")
         self.authorization = "Bearer " + token
+        self.screens = ScreenFrames()
         self.boxes = Mailboxes(database=database)
         self.providers = providers or {}
         self.wake = threading.Event()
@@ -287,6 +390,7 @@ class Relay(ThreadingHTTPServer):
         self.boxes.db.close()
 
     def service_actions(self):
+        self.screens.expire()
         self.boxes.expire()
 
 

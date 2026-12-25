@@ -11,12 +11,20 @@ internal class RemoteApprovals(private val context: Context) {
     val linked get() = prefs.contains("local")
     private val queue = ApkQueue(context)
 
-    private fun local() = FamilyLink.parse(prefs.getString("local", null)
+    internal fun local() = FamilyLink.parse(prefs.getString("local", null)
         ?: error("Associez d’abord le téléphone du parent."))
     private fun peer(channel: String) = FamilyLink.parse(prefs.getString("key:$channel", null)
         ?: error("Ce téléphone n’est pas associé."))
     private fun name(channel: String) = prefs.getString("name:$channel", "").orEmpty()
     private fun channels() = prefs.all.keys.filter { it.startsWith("key:") }.map { it.removePrefix("key:") }
+
+    fun screenFrame(channel: String): Map<String, Any>? {
+        val phone = peer(channel)
+        require(phone.channel == channel) { "Association invalide." }
+        val frame = relay.getScreen(channel) ?: return null
+        check(prefs.contains("key:$channel")) { "Téléphone retiré." }
+        return phone.readScreenFrame(frame)
+    }
 
     fun pairCode(): String {
         if (linked) return local().code

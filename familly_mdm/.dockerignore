@@ -28,6 +28,9 @@ tool/**
 !tool/provision.py
 !tool/publish_apk.py
 !tool/publish_exercises.py
+!tool/exercise_bank.py
+!tool/lessons/
+!tool/lessons/*.py
 !deploy/
 deploy/**
 !deploy/apk/

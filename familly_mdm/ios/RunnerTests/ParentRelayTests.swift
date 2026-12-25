@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import Runner
@@ -6,6 +7,8 @@ private let channel = String(repeating: "13ab", count: 8)
 private let messageID = String(repeating: "ba31", count: 8)
 private let relayToken = String(repeating: "x", count: 32)
 private let relayBase = "https://relay.example:8443/family"
+private let pairedChannel = "be45cb2605bf36bebde684841a28f0fd"
+private let screenStarted = Notification.Name("StubRelay.screenStarted")
 
 final class ParentRelayTests: XCTestCase {
   private let session: URLSession = {
@@ -50,6 +53,59 @@ final class ParentRelayTests: XCTestCase {
       XCTFail("Unconfigured APNs must not be reported as available")
     } catch let error as ParentError {
       XCTAssertTrue(error.localizedDescription.contains("indisponibles"))
+    }
+  }
+
+  func testScreenReadIsBoundedAndTreatsNoContentAsIdle() async throws {
+    let idle = try await relay().screen(channel: channel, session: session)
+    XCTAssertNil(idle)
+    for path in ["denied", "redirect", "type", "tiny", "large", "oversize"] {
+      do {
+        _ = try await relay(relayBase + "/" + path).screen(channel: channel, session: session)
+        XCTFail(path)
+      } catch let error as ParentError {
+        XCTAssertFalse(error.localizedDescription.contains(relayToken))
+        XCTAssertFalse(error.localizedDescription.contains("relay.example"))
+      }
+    }
+  }
+
+  @MainActor
+  func testFramesRemainEphemeralAndStopOnRemovalOrLock() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let control = ParentController(store: ParentStore(directory: directory), push: TestPushDevice(), network: session)
+    let child = ["name": "École", "code": "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45"]
+    let arguments = ["channel": pairedChannel]
+    _ = try await control.handle("create", ["password": "un mot de passe"])
+    _ = try await control.handle("relay", ["server": relayBase, "token": relayToken])
+    do {
+      _ = try await control.handle("screenFrame", arguments)
+      XCTFail("Unpaired access")
+    } catch is ParentError {}
+    _ = try await control.handle("addChild", child)
+    let account = directory.appendingPathComponent("account")
+    let before = try Data(contentsOf: account)
+    let result = try await control.handle("screenFrame", arguments)
+    let frame = try XCTUnwrap(result as? ParentInbox.ScreenFrame)
+    XCTAssertEqual(frame.jpeg, Data([0xff, 0xd8, 0xff, 0xd9]))
+    XCTAssertEqual(try Data(contentsOf: account), before)
+    XCTAssertNil(control.state()["jpeg"])
+
+    _ = try await control.handle("relay", ["server": relayBase + "/wait", "token": relayToken])
+    for action in ["remove", "lock"] {
+      if action == "lock" { _ = try await control.handle("addChild", child) }
+      let started = expectation(forNotification: screenStarted, object: nil)
+      let pending = Task { try await control.handle("screenFrame", arguments) }
+      await fulfillment(of: [started], timeout: 2)
+      _ = try await control.handle("sync", [:])
+      _ = try await control.handle(action, arguments)
+      let late = try? await pending.value
+      XCTAssertNil(late)
+      do {
+        _ = try await control.handle("screenFrame", arguments)
+        XCTFail("Frame after \(action)")
+      } catch is ParentError {}
     }
   }
 
@@ -101,6 +157,10 @@ final class ParentRelayTests: XCTestCase {
   func testInvalidRoutesAndBodiesNeverLeaveThePhone() async throws {
     let client = try relay()
     for invalid in [channel.uppercased(), "../" + channel, "a"] {
+      do {
+        _ = try await client.screen(channel: invalid, session: session)
+        XCTFail()
+      } catch is ParentError {}
       do {
         _ = try await client.get(channel: invalid, direction: "requests", session: session)
         XCTFail()
@@ -167,8 +227,35 @@ private final class StubRelay: URLProtocol {
     var status = 200
     var headers = [String: String]()
     var body = ""
+    var binary: Data?
+    if url.lastPathComponent == "screen" {
+      XCTAssertEqual(request.httpMethod, "GET")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/octet-stream")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+      headers["Content-Type"] = "application/octet-stream"
+    }
     switch url.path {
-    case "/family/v1/be45cb2605bf36bebde684841a28f0fd/requests":
+    case "/family/v1/\(pairedChannel)/screen":
+      var now = Int64(Date().timeIntervalSince1970 * 1000).bigEndian
+      let content = withUnsafeBytes(of: &now) { Data($0) } + Data([0xff, 0xd8, 0xff, 0xd9])
+      binary = try? AES.GCM.seal(
+        content, using: SymmetricKey(data: Data(0...15)),
+        authenticating: Data("familly/1/\(pairedChannel)/screen".utf8)).combined
+    case "/family/wait/v1/\(pairedChannel)/screen":
+      NotificationCenter.default.post(name: screenStarted, object: nil)
+      return
+    case "/family/v1/\(channel)/screen": status = 204
+    case "/family/denied/v1/\(channel)/screen": status = 403
+    case "/family/redirect/v1/\(channel)/screen": status = 302
+    case "/family/type/v1/\(channel)/screen":
+      headers["Content-Type"] = "text/html"
+      binary = Data(repeating: 0, count: 40)
+    case "/family/tiny/v1/\(channel)/screen": binary = Data(repeating: 0, count: 36)
+    case "/family/large/v1/\(channel)/screen":
+      headers["Content-Length"] = "262145"
+      binary = Data(repeating: 0, count: 40)
+    case "/family/oversize/v1/\(channel)/screen": binary = Data(repeating: 0, count: 262_145)
+    case "/family/v1/\(pairedChannel)/requests", "/family/wait/v1/\(pairedChannel)/requests":
       body = "[]"
     case let path where path.hasPrefix("/family/v1/be45cb2605bf36bebde684841a28f0fd/push/"):
       XCTAssertEqual(url.lastPathComponent.count, 32)
@@ -206,7 +293,7 @@ private final class StubRelay: URLProtocol {
     }
     let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocol(self, didLoad: binary ?? Data(body.utf8))
     client?.urlProtocolDidFinishLoading(self)
   }
 }

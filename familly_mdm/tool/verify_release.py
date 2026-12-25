@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 import publish_exercises as exercises
+import exercise_bank as bank
 from publish_apk import CERTIFICATE, PACKAGE, verify_apk
 
 HOST = "mdm.corevault.fr"
@@ -36,22 +37,34 @@ def resource(folder: Optional[Path], filename: str):
         connection.close()
 
 
-def verify_exercises(folder: Optional[Path]) -> int:
-    with resource(folder, f"{exercises.ROUTE}/manifest.json") as stream:
+def _read_catalog(folder, route, schema, filename, limit):
+    with resource(folder, f"{route}/manifest.json") as stream:
         raw = stream.read(16385)
     if len(raw) > 16384:
         raise ValueError("Le manifeste des exercices dépasse 16 Kio.")
     manifest = exercises.decode(raw)
     if (manifest.keys() != {"schema", "version", "sizeBytes", "sha256"} or
             any(type(manifest[key]) is not int for key in ("schema", "version", "sizeBytes")) or
-            manifest["schema"] != 1 or not 1 <= manifest["version"] < 2**63 or
-            not 0 < manifest["sizeBytes"] <= exercises.MAX_BYTES or
+            manifest["schema"] != schema or not 1 <= manifest["version"] < 2**63 or
+            not 0 < manifest["sizeBytes"] <= limit or
             not isinstance(manifest["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", manifest["sha256"])):
         raise ValueError("Manifeste des exercices invalide.")
-    with resource(folder, f"{exercises.ROUTE}/catalog.json") as stream:
+    with resource(folder, f"{route}/{filename}") as stream:
         catalog = stream.read(manifest["sizeBytes"] + 1)
-    if len(catalog) != manifest["sizeBytes"] or exercises.catalog_manifest(catalog) != manifest:
+    if len(catalog) != manifest["sizeBytes"] or hashlib.sha256(catalog).hexdigest() != manifest["sha256"]:
         raise ValueError("Version, taille ou empreinte du catalogue d’exercices incorrecte.")
+    return manifest, catalog
+
+
+def verify_exercises(folder: Optional[Path], *, expanded=True) -> int:
+    manifest, catalog = _read_catalog(folder, exercises.ROUTE, 1, "catalog.json", exercises.MAX_BYTES)
+    if exercises.catalog_manifest(catalog) != manifest:
+        raise ValueError("Version du catalogue d’exercices incorrecte.")
+    if expanded:
+        metadata, packed = _read_catalog(folder, bank.ROUTE, 2, "catalog.zip", bank.MAX_BYTES)
+        if metadata["version"] != manifest["version"]:
+            raise ValueError("Les deux formats du catalogue doivent annoncer la même édition.")
+        bank.validate(packed, catalog)
     return manifest["version"]
 
 
@@ -82,7 +95,7 @@ def verify(folder: Optional[Path]) -> None:
     with resource(folder, "provision.png") as stream:
         if stream.read(8) != b"\x89PNG\r\n\x1a\n":
             raise ValueError("Image PNG d’inscription absente ou invalide.")
-    catalog_version = verify_exercises(folder)
+    catalog_version = verify_exercises(folder, expanded=True)
 
     with tempfile.TemporaryDirectory() as tmp:
         apk = Path(tmp) / filename
@@ -110,7 +123,8 @@ if __name__ == "__main__":
         parser.error("Définissez ANDROID_HOME pour accéder au SDK Android.")
     try:
         if args.exercises_only:
-            print(f"Catalogue d’exercices vérifié · v{verify_exercises(args.dossier)}")
+            print(f"Catalogue d’exercices vérifié · v{verify_exercises(args.dossier, expanded=True)}"
+                  f" · {len(bank.SUBJECTS) * bank.ROWS} exercices par niveau")
         else:
             verify(args.dossier)
     except (ValueError, OSError, RecursionError, http.client.HTTPException, subprocess.CalledProcessError) as error:
