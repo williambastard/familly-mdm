@@ -36,8 +36,9 @@ import kotlin.math.roundToInt
 
 /** One local consent, one virtual display. Neither the grant nor the images go to disk. */
 class ScreenShareService : Service() {
-    private class Consent(var data: Intent?) {
-        val deadline = SystemClock.elapsedRealtime() + 120_000L
+    private class Consent(var data: Intent?, val id: Long, untilLock: Boolean) {
+        val session = ScreenShareSession(untilLock, SystemClock.elapsedRealtime())
+        fun valid() = current === this && !session.expired(SystemClock.elapsedRealtime())
     }
 
     companion object {
@@ -49,12 +50,14 @@ class ScreenShareService : Service() {
 
         // The worker serializes the final close with the next session's first upload.
         private val worker = Executors.newSingleThreadExecutor()
+        private var nextId = 0L
         @Volatile private var current: Consent? = null
         val active: Boolean get() = current != null
+        val untilLock: Boolean get() = current?.session?.untilLock == true
         @Volatile var failure: String? = null
             private set
 
-        @Synchronized fun start(context: Context, resultCode: Int, data: Intent) {
+        @Synchronized fun start(context: Context, resultCode: Int, data: Intent, untilLock: Boolean) {
             check(!active) { "Un partage est déjà en cours." }
             failure = null
             check(resultCode == Activity.RESULT_OK) { "Partage refusé." }
@@ -63,12 +66,12 @@ class ScreenShareService : Service() {
                 NotificationChannel(CHANNEL, "Partage d’écran", NotificationManager.IMPORTANCE_LOW)
             )
             check(notificationsAllowed(context)) { NO_NOTIFICATION }
-            val consent = Consent(data)
+            val consent = Consent(data, ++nextId, untilLock)
             current = consent
             try {
                 // Only a reference to the in-memory request travels through Android's service queue.
                 checkNotNull(context.startForegroundService(
-                    Intent(context, ScreenShareService::class.java).putExtra("deadline", consent.deadline)
+                    Intent(context, ScreenShareService::class.java).putExtra("sessionId", consent.id)
                 ))
             } catch (_: RuntimeException) {
                 current = null
@@ -100,8 +103,10 @@ class ScreenShareService : Service() {
     private var consent: Consent? = null
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
+    private var size = 0 to 0
     @Volatile private var reader: ImageReader? = null
     private var publisher: ScreenPublisher? = null // worker only
+    private var emptySince: Long? = null // worker only
     private var busy = false
     private var closed = false
     private val screenOff = object : BroadcastReceiver() {
@@ -122,20 +127,20 @@ class ScreenShareService : Service() {
         if (consent != null) return START_NOT_STICKY
         val request = current
         val data = request?.data
-        if (request == null || data == null || request.deadline != intent?.getLongExtra("deadline", 0)) {
+        if (request == null || data == null || request.id != intent?.getLongExtra("sessionId", 0)) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
         consent = request
         request.data = null
         try {
-            val remaining = request.deadline - SystemClock.elapsedRealtime()
+            val remaining = request.session.remaining(SystemClock.elapsedRealtime())
             startForeground(7105, notification(remaining), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-            check(remaining > 0 && current === request && ScreenTime.interactive(this))
+            check(request.valid() && ScreenTime.interactive(this))
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, filter, RECEIVER_NOT_EXPORTED)
             else registerReceiver(screenOff, filter)
-            main.postDelayed({ end() }, remaining)
+            if (remaining != null) main.postDelayed({ end() }, remaining)
             val manager = getSystemService(MediaProjectionManager::class.java)
             projection = checkNotNull(manager.getMediaProjection(Activity.RESULT_OK, data))
             projection!!.registerCallback(callback, main)
@@ -147,21 +152,25 @@ class ScreenShareService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notification(remaining: Long): Notification {
+    private fun notification(remaining: Long?): Notification {
         val stop = PendingIntent.getService(this, 0,
             Intent(this, ScreenShareService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_request)
-            .setContentTitle("Partage d’écran en cours")
-            .setContentText("Ton parent peut voir ton écran. Arrêt automatique après 2 minutes.")
-            .setWhen(System.currentTimeMillis() + remaining)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setContentTitle(if (remaining == null && reader == null) "Partage d’écran disponible" else "Partage d’écran en cours")
+            .setContentText(if (remaining == null) "Ton parent peut voir ton écran jusqu’au verrouillage."
+                else "Ton parent peut voir ton écran pendant 2 minutes maximum.")
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setDeleteIntent(stop)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_request),
                 "Arrêter", stop).build())
             .apply {
+                if (remaining != null) {
+                    setWhen(System.currentTimeMillis() + remaining)
+                    setUsesChronometer(true)
+                    setChronometerCountDown(true)
+                }
                 if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             }.build()
     }
@@ -191,55 +200,91 @@ class ScreenShareService : Service() {
 
     private fun resize(width: Int, height: Int) {
         if (closed || width <= 0 || height <= 0) return
-        val (w, h) = ScreenFrame.size(width, height)
-        val old = reader
-        if (old?.width == w && old.height == h) return
+        val next = ScreenFrame.size(width, height)
+        if (size == next) return
+        size = next
+        val (w, h) = size
         val dpi = resources.configuration.densityDpi
         try {
-            val next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-            reader = next
-            if (old != null) worker.execute { old.close() }
             val virtual = display
             if (virtual == null) {
                 display = checkNotNull(projection!!.createVirtualDisplay(
-                    "Familly MDM", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.surface, null, main
+                    "Familly MDM", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, main
                 ))
+                if (consent?.session?.untilLock == false) replaceReader(true)
             } else {
                 virtual.resize(w, h, dpi)
-                virtual.surface = next.surface
+                if (reader != null) replaceReader(true)
             }
         } catch (_: RuntimeException) {
             end(CAPTURE_ERROR)
         }
     }
 
-    private fun sample() {
-        val session = consent ?: return
-        if (closed) return
-        if (current !== session || SystemClock.elapsedRealtime() >= session.deadline || !ScreenTime.interactive(this)) {
-            return end()
+    // Keep the one authorized display, but detach its surface when nobody is reading.
+    // A new reader on return cannot deliver frames queued before the pause.
+    private fun replaceReader(publish: Boolean) {
+        val request = consent ?: return
+        if (closed || !request.valid()) return
+        val old = reader
+        try {
+            val (w, h) = size
+            val next = if (publish) ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2) else null
+            reader = next
+            display!!.surface = next?.surface
+            if (request.session.untilLock && (old == null) == publish) {
+                getSystemService(NotificationManager::class.java).notify(7105, notification(null))
+            }
+        } catch (_: RuntimeException) {
+            end(CAPTURE_ERROR)
+        } finally {
+            if (old != null && old !== reader) worker.execute { old.close() }
         }
+    }
+
+    private fun sample() {
+        val request = consent ?: return
+        if (closed) return
+        if (!request.valid() || !ScreenTime.interactive(this)) return end()
         if (!notificationsAllowed(this)) return end(NO_NOTIFICATION)
         if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) return end(SEND_ERROR)
         main.postDelayed(::sample, 500L)
-        val source = reader ?: return
+        val source = reader
         if (busy) return // No backlog of old frames if the connection slows down.
         busy = true
         worker.execute {
-            var failureMessage = CAPTURE_ERROR
+            var failureMessage = SEND_ERROR
             try {
-                if (current !== session || source !== reader) return@execute
-                val frame = source.acquireLatestImage()?.use { jpeg(it) }
-                failureMessage = SEND_ERROR
-                // A static screen may not produce a new image. Still stop on loss of eligibility.
-                if (frame == null) {
-                    check(ScreenPublisher.eligible(applicationContext))
+                if (!request.valid() || source !== reader) return@execute
+                val sink = publisher ?: ScreenPublisher(applicationContext, request::valid).also { publisher = it }
+                sink.checkAccess()
+                val publish = request.session.shouldPublish(SystemClock.elapsedRealtime(), sink::hasViewer)
+                if (!request.valid() || source !== reader) return@execute
+                if (publish != (source != null)) {
+                    emptySince = null
+                    main.post { replaceReader(publish) }
                     return@execute
                 }
-                if (current !== session || source !== reader || SystemClock.elapsedRealtime() >= session.deadline ||
-                    !ScreenTime.interactive(this)) return@execute
-                val sink = publisher ?: ScreenPublisher(applicationContext).also { publisher = it }
+                if (source == null) return@execute
+                failureMessage = CAPTURE_ERROR
+                val frame = source.acquireLatestImage()?.use { jpeg(it) }
+                if (frame == null) {
+                    // A still screen can stop producing images. Request a fresh draw before the
+                    // relay expires the last frame, without retaining or re-dating an old JPEG.
+                    val now = SystemClock.elapsedRealtime()
+                    val since = emptySince ?: now.also { emptySince = it }
+                    if (now - since >= 2_000L) {
+                        emptySince = null
+                        main.post { if (source === reader) replaceReader(true) }
+                    }
+                    return@execute
+                }
+                emptySince = null
+                if (!request.valid() || source !== reader || !ScreenTime.interactive(this)) return@execute
+                failureMessage = SEND_ERROR
                 sink.send(frame)
+            } catch (e: FamilyRelay.RelayError) {
+                main.post { end(e.message ?: SEND_ERROR) }
             } catch (_: Exception) {
                 main.post { end(failureMessage) }
             } finally {

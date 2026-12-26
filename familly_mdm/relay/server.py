@@ -25,16 +25,18 @@ except ImportError:
 MAX_BYTES = 8192
 MAX_PER_BOX = 32
 MAX_TOTAL = 2048
+ANSWER_WAIT_SECONDS = 20
 TTL = 7 * 24 * 60 * 60
 ROUTE = re.compile(r"/v1/([0-9a-f]{32})/(requests|answers|push)(?:/([0-9a-f]{32}))?")
 
-SCREEN_ROUTE = re.compile(r"/v1/([0-9a-f]{32})/screen")
+SCREEN_ROUTE = re.compile(r"/v1/([0-9a-f]{32})/screen(/viewer)?")
 SCREEN_TYPE = "application/octet-stream"
 MIN_FRAME_BYTES = 37
 MAX_FRAME_BYTES = 262144
 MAX_SCREENS = 32
 MAX_SCREEN_TRANSFERS = 8
 FRAME_TTL = 5
+VIEWER_TTL = 4
 
 MAX_DEVICES = 8
 MAX_SUBSCRIPTIONS = 1024
@@ -49,12 +51,16 @@ class ScreenFrames:
         self.lock = threading.Lock()
         self.frames = {}
         self.uploads = {}
+        self.viewers = {}
         self.transfers = threading.BoundedSemaphore(MAX_SCREEN_TRANSFERS)
 
     def _expire(self, now):
         for channel, (deadline, _) in list(self.frames.items()):
             if deadline <= now:
                 del self.frames[channel]
+        for channel, deadline in list(self.viewers.items()):
+            if deadline <= now:
+                del self.viewers[channel]
 
     def expire(self):
         with self.lock:
@@ -85,14 +91,25 @@ class ScreenFrames:
 
     def get(self, channel):
         with self.lock:
-            self._expire(self.clock())
+            now = self.clock()
+            self._expire(now)
+            # Only a frame read counts, including a parent waiting for the first image.
+            if channel not in self.viewers and len(self.viewers) >= MAX_SCREENS:
+                return None
+            self.viewers[channel] = now + VIEWER_TTL
             frame = self.frames.get(channel)
             return frame[1] if frame else b""
+
+    def has_viewer(self, channel):
+        with self.lock:
+            self._expire(self.clock())
+            return channel in self.viewers
 
     def delete(self, channel):
         with self.lock:
             self.uploads.pop(channel, None)
             self.frames.pop(channel, None)
+            self.viewers.pop(channel, None)
 
 
 class Mailboxes:
@@ -102,6 +119,9 @@ class Mailboxes:
         self.clock = clock
         self.notifier = notifier
         self.lock = threading.Lock()
+        self.answers_changed = threading.Condition(self.lock)
+        self.wait_slots = threading.BoundedSemaphore(32)
+        self.closed = False
         self.db = sqlite3.connect(database, check_same_thread=False)
         self.db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -215,6 +235,10 @@ class Mailboxes:
             now = self.clock()
             self._expire(now)
             self.position += 1
+            # Waiters cannot read until this transaction releases the lock. Wake
+            # for replacements too, since an earlier envelope can be invalid.
+            if box.endswith("/answers"):
+                self.answers_changed.notify_all()
             changed = self.db.execute(
                 "UPDATE messages SET body=?, written=?, position=? WHERE box=? AND id=?",
                 (text, now, self.position, box, message_id),
@@ -268,9 +292,40 @@ class Mailboxes:
     def get(self, box):
         with self.lock, self.db:
             self._expire(self.clock())
-            return [row[0] for row in self.db.execute(
-                "SELECT body FROM messages WHERE box=? ORDER BY position DESC", (box,)
-            )]
+            return self._messages(box)
+
+    def _messages(self, box):
+        return [row[0] for row in self.db.execute(
+            "SELECT body FROM messages WHERE box=? ORDER BY position DESC", (box,)
+        )]
+
+    def wait_answers(self, box, previous):
+        deadline = time.monotonic() + ANSWER_WAIT_SECONDS
+        if not self.wait_slots.acquire(blocking=False):
+            return 429, b"", None
+        try:
+            with self.answers_changed:
+                while not self.closed:
+                    with self.db:
+                        self._expire(self.clock())
+                        body = json.dumps(self._messages(box)).encode("ascii")
+                    tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                    if previous != tag:
+                        return 200, body, tag
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return 304, b"", tag
+                    # Atomically release the lock while waiting for the next PUT.
+                    self.answers_changed.wait(remaining)
+                return 503, b"", None
+        finally:
+            self.wait_slots.release()
+
+    def close(self):
+        with self.answers_changed:
+            self.closed = True
+            self.answers_changed.notify_all()
+            self.db.close()
 
     def poll(self, channel, device):
         if self.notifier is None:
@@ -324,16 +379,18 @@ class Handler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         self.reply(code)
 
-    def reply(self, status, body=b"", content_type="application/json"):
+    def reply(self, status, body=b"", content_type="application/json", etag=None):
         self.close_connection = True
         self.send_response_only(status)
         self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
+        if etag:
+            self.send_header("ETag", etag)
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
         if body:
             self.send_header("Content-Type", content_type)
-        if status != 204:
+        if status not in (204, 304):
             self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -352,10 +409,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(413)
         return int(lengths[0])
 
-    def handle_screen(self, channel):
+    def handle_screen(self, channel, viewer):
         if "Transfer-Encoding" in self.headers:
             return self.reply(400)
         screens = self.server.screens
+        if viewer and self.command != "GET":
+            return self.reply(404)
         if self.command == "PUT":
             size = self.body_size(SCREEN_TYPE, MAX_FRAME_BYTES)
             if size is None:
@@ -364,6 +423,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400)
         elif self.headers.get_all("Content-Length", []) not in ([], ["0"]):
             return self.reply(400)
+        if viewer:
+            if screens.has_viewer(channel):
+                return self.reply(200, b"active", "text/plain")
+            return self.reply(204)
         if self.command == "DELETE":
             screens.delete(channel)
             return self.reply(204)
@@ -373,6 +436,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.command == "GET":
                 body = screens.get(channel)
+                if body is None:
+                    return self.reply(429)
                 return self.reply(200 if body else 204, body, SCREEN_TYPE)
             return self.reply(screens.receive(channel, self.rfile, size))
         finally:
@@ -393,7 +458,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if screen:
             try:
-                return self.handle_screen(screen[1])
+                return self.handle_screen(screen[1], screen[2])
             except ConnectionError:
                 # Stopping a live share can close an in-flight transfer.
                 self.close_connection = True
@@ -413,6 +478,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(503)
             return self.reply(200, b"request", "text/plain") if message else self.reply(204)
         if self.command == "GET":
+            if route[2] == "answers" and self.headers.get("Prefer") == "wait=20":
+                status, body, tag = self.server.boxes.wait_answers(box, self.headers.get("If-None-Match"))
+                return self.reply(status, body, etag=tag)
             messages = self.server.boxes.get(box)
             return self.reply(200, json.dumps(messages).encode("ascii"))
 
@@ -471,7 +539,7 @@ class Relay(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
-        self.boxes.db.close()
+        self.boxes.close()
 
     def service_actions(self):
         self.screens.expire()

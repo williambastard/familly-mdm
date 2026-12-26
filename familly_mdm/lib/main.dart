@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'device_access.dart';
 import 'pairing.dart';
 import 'play_listing.dart';
 import 'requests.dart';
@@ -247,13 +248,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         notify('Partage annulé.');
       }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'setChildAccess') {
+        notify(
+          args?['blocked'] == true
+              ? 'Demande de blocage envoyée. En attente de confirmation.'
+              : 'Demande de déblocage envoyée. En attente de confirmation.',
+        );
+      }
       if (method == 'answerExercise') notify(result as String);
       if (method == 'requestPlay' || method == 'pick' && result == true) {
         notify('Demande enregistrée sur ce téléphone.');
       }
       if ([
             'unlock',
-            'respond',
             'relay',
             'addChild',
             'requestPlay',
@@ -338,9 +345,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             : 'Autoriser cette version ?',
         play
             ? "${item['label']}\n${item['packageName']}\n\n"
-                  "${approve ? 'Après cet accord, le prochain clic sur « Installer » autorise temporairement les installations d’applications pendant cinq minutes maximum. Les installations depuis des sources inconnues restent bloquées.' : 'La demande sera clôturée sans installation.'}"
+                  "${approve ? 'Android tentera de restaurer cette application si elle est déjà sur le téléphone. Si elle doit être téléchargée, un parent pourra poursuivre dans Google Play. Cette étape ouvre les installations pendant cinq minutes maximum.' : 'La demande sera clôturée sans installation.'}"
             : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
-                  '${approve ? 'Vérifiez la source de l’APK avant de donner votre accord. Le nom seul ne garantit pas son origine.' : 'Cette demande sera clôturée sans installation.'}',
+                  '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}',
         const [],
         action: approve ? 'Autoriser' : 'Refuser',
       ),
@@ -358,7 +365,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await prompt(
       Prompt(
         parent ? 'Recevoir une demande' : 'Recevoir une réponse',
-        parent ? 'Collez le message chiffré envoyé par l’enfant.' : 'Collez la réponse du parent. Seul un APK approuvé s’installe automatiquement.',
+        parent ? 'Collez le message chiffré envoyé par l’enfant.' : 'Collez la réponse du parent. Un APK approuvé s’installe dès réception sur un téléphone géré.',
         const ['Message chiffré'],
         allowPaste: true,
         action: 'Importer',
@@ -400,6 +407,31 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (mounted) notify('Commande de désinstallation envoyée.');
   }
 
+  Future<void> manageAccess(bool blocked) async {
+    if (!parent || !admin || busy || children.isEmpty) return;
+    if (!online) {
+      notify('Configurez le relais familial dans Réglages sur les deux appareils.');
+      return;
+    }
+    final started = epoch;
+    final targets = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => DevicePicker(
+        devices: blocked
+            ? children
+            : children.where((d) => d['accessBlocked'] == true).toList(),
+        title: blocked ? 'Bloquer l’accès' : 'Rétablir l’accès',
+        description: blocked
+            ? 'Les appareils Android entièrement gérés seront bloqués dès réception, jusqu’à ce qu’un parent rétablisse l’accès. Les appels autorisés et d’urgence restent disponibles.'
+            : 'Le temps d’écran restant et les limites habituelles s’appliqueront dès réception.',
+        action: blocked ? 'Bloquer' : 'Rétablir',
+      ),
+    );
+    if (targets == null || targets.isEmpty || !mounted || started != epoch ||
+        !parent || !admin || !online) return;
+    await execute('setChildAccess', {'channels': targets, 'blocked': blocked});
+  }
+
   Future<void> manageChildTime(RowData child) async {
     final settings = child['settings'] as RowData?;
     final time = settings?['time'] as RowData?;
@@ -414,34 +446,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (values == null || !mounted || !admin) return;
     final targets = await showDialog<List<String>>(
       context: context,
-      builder: (context) {
-        final selected = <String>{child['channel'] as String};
-        return StatefulBuilder(builder: (context, update) => AlertDialog(
-          title: const Text('Appliquer à quels téléphones ?'),
-          content: SizedBox(
-            width: 360,
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              for (final device in children)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(device['name'] as String),
-                  value: selected.contains(device['channel']),
-                  onChanged: (value) => update(() {
-                    final channel = device['channel'] as String;
-                    if (value == true) { selected.add(channel); } else { selected.remove(channel); }
-                  }),
-                ),
-            ]),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
-            FilledButton(
-              onPressed: selected.isEmpty ? null : () => Navigator.pop(context, selected.toList()),
-              child: const Text('Appliquer'),
-            ),
-          ],
-        ));
-      },
+      builder: (_) => DevicePicker(
+        devices: children,
+        title: 'Appliquer à quels téléphones ?',
+        action: 'Appliquer',
+        initialChannel: child['channel'] as String,
+      ),
     );
     if (targets == null || !mounted || !admin) return;
     final copyProtection = settings?['protected'] == true;
@@ -610,23 +620,20 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       return;
     }
     final started = epoch;
-    final confirmed = await prompt(
-      const Prompt(
-        'Partager mon écran ?',
-        'Les parents associés pourront voir ce que tu affiches pendant deux minutes au maximum, sans le son. '
-            'Choisis une seule application si Android le propose. Évite de montrer des mots de passe ou des messages privés.\n\n'
-            'Pour arrêter, utilise la notification ou reviens ici.',
-        [],
-        action: 'Continuer',
-      ),
+    final duration = await showDialog<ShareDuration>(
+      context: context,
+      builder: (_) => const ScreenShareDialog(),
     );
-    if (confirmed != null &&
+    if (duration != null &&
         mounted &&
         started == epoch &&
         online &&
         !admin &&
+        !sharing &&
         !parent) {
-      await execute('startScreenShare');
+      await execute('startScreenShare', {
+        'untilLock': duration == ShareDuration.untilLock,
+      });
     }
   }
 
@@ -725,6 +732,16 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (time?['warning'] case final String warning when warning.isNotEmpty)
         BannerPanel('Protection incomplète', warning, warning: true),
       if (time != null) RemainingTime(time!, paused: admin),
+      if (admin && !parent && time?['accessBlocked'] == true) ...[
+        FilledButton.icon(
+          onPressed: () => execute('restoreAccess'),
+          icon: const Icon(Icons.lock_open_rounded),
+          label: const Text('Rétablir l’accès à ce téléphone'),
+        ),
+        space,
+      ],
+      if (parent && admin && children.isNotEmpty)
+        AccessActions(devices: children, onChange: manageAccess),
       if (parent && children.isEmpty)
         FilledButton.icon(
           onPressed: addChild,
@@ -733,8 +750,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
       if (!parent && !admin) ...[
         if (sharing) ...[
-          const Text(
-            'Partage en cours. Ouvre l’application à montrer. Les écrans protégés peuvent apparaître en noir.',
+          Text(
+            state?['screenUntilLock'] == true
+                ? 'Les parents associés peuvent voir ton écran à tout moment jusqu’au verrouillage. Ouvre l’application à montrer.'
+                : 'Partage en cours pour 2 minutes maximum. Ouvre l’application à montrer.',
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 8),
@@ -766,6 +785,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       }),
                       child: const Text('Demander cette application'),
                     ),
+                    OutlinedButton(
+                      onPressed: () => execute('pick', {'packageName': name}),
+                      child: const Text('Choisir son APK pour l’installation automatique'),
+                    ),
                     TextButton(
                       onPressed: () => execute('dismissPlay'),
                       child: const Text('Annuler'),
@@ -794,7 +817,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Choisis un fichier APK complet dans tes téléchargements.',
+          'APK complet · Installation automatique après accord sur téléphone géré.',
           textAlign: TextAlign.center,
         ),
         space,
@@ -862,6 +885,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   List<Widget> get devices => [
     const SectionTitle('Téléphones des enfants'),
+    if (children.isNotEmpty)
+      AccessActions(devices: children, onChange: manageAccess),
     for (final child in children)
       Panel(
         child: Padding(
@@ -880,6 +905,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   icon: const Icon(Icons.link_off_rounded),
                 ),
               ]),
+              if (child['accessBlocked'] == true || child['accessPending'] == true)
+                Text(accessLabel(child), style: const TextStyle(color: amber)),
               TextButton.icon(
                 onPressed: () => viewScreen(child),
                 icon: const Icon(Icons.screen_share_outlined),

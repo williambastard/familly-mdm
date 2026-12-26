@@ -3,6 +3,28 @@ package org.familly.mdm
 import android.content.Context
 import org.json.JSONObject
 
+/** An invalid envelope or an APK refused by Android must not block other decisions. */
+internal fun applyDecisions(
+    link: FamilyLink,
+    answers: List<String>,
+    rows: List<Map<String, Any>>,
+    decide: (String, Boolean) -> Unit,
+) {
+    var pending = rows.filter { it["status"] == "pending" }
+    var failure: Exception? = null
+    for (answer in answers) {
+        if (pending.isEmpty()) break
+        val (id, approve) = runCatching { link.readAnswer(answer, pending) }.getOrNull() ?: continue
+        try {
+            decide(id, approve)
+        } catch (e: Exception) {
+            if (failure == null) failure = e
+        }
+        pending = pending.filterNot { it["id"] == id }
+    }
+    failure?.let { throw it }
+}
+
 /** All mutations are executed on MainActivity's single serial worker. */
 internal class RemoteApprovals(private val context: Context) {
     private val prefs = context.getSharedPreferences("family_links", Context.MODE_PRIVATE)
@@ -67,6 +89,9 @@ internal class RemoteApprovals(private val context: Context) {
                 .forEach { editor.remove(it) }
         }
         check(editor.commit())
+        if (channel == "local" && ScreenTime.managed(context)) {
+            ScreenTime.updateAccess(context, DeviceAccess())
+        }
         if (channel != "local") push.remove(channel, credential!!)
     }
 
@@ -78,7 +103,9 @@ internal class RemoteApprovals(private val context: Context) {
             } } ?: emptyList()
         val settings = runCatching { JSONObject(appRules.getString("device-state:$channel", "{}")!!).toMap() }
             .getOrDefault(emptyMap())
-        mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings)
+        val access = childAccess(channel)
+        mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings,
+            "accessBlocked" to access.blocked, "accessPending" to prefs.getBoolean("accessPending:$channel", false))
     }
     fun relayCredential(channel: String) = peer(channel).relayCredential
 
@@ -118,9 +145,15 @@ internal class RemoteApprovals(private val context: Context) {
         val key = "item:$channel:$id"
         val row = JSONObject(prefs.getString(key, null) ?: error("Demande inconnue."))
         check(row.getString("status") == "pending") { "Décision déjà enregistrée." }
-        val answer = peer(channel).answer(row, approve)
+        val link = peer(channel)
+        val answer = link.answer(row, approve)
         row.put("status", if (approve) "approved" else "denied").put("answer", answer)
         check(prefs.edit().putString(key, row.toString()).commit())
+        // Persist first so syncParent can retry the same decision after a lost response.
+        if (relay.configured) {
+            relay.put(channel, "answers", id.replace("-", ""), answer, link.relayCredential)
+            prefs.edit().putString(key, row.put("sent", true).toString()).apply()
+        }
         return answer
     }
 
@@ -129,18 +162,46 @@ internal class RemoteApprovals(private val context: Context) {
         ApprovedInstaller(context).decide(id, approve)
     }
 
-    fun syncChild(playOnly: Boolean = false) {
-        fun rows() = queue.list().filter { !playOnly || it["source"] == "play" }
+    fun applyAnswers(link: FamilyLink, answers: List<String>) {
+        val installer = ApprovedInstaller(context)
+        applyDecisions(link, answers, queue.list(), installer::decide)
+    }
+
+    // Access commands must also work with an empty install queue and while in lock task mode.
+    fun applyAccess(link: FamilyLink, answers: List<String>) {
+        if (!ScreenTime.managed(context)) return
+        val command = link.latestAccess(answers) ?: return
+        ScreenTime.updateAccess(context, command)
+        val access = ScreenTime.sample(context).access
+        if (access.version == 0L || lastReceipt == access) return
+        relay.put(link.channel, "requests", DeviceAccess.MESSAGE_ID,
+            link.deviceAccess(access, receipt = true), link.relayCredential)
+        lastReceipt = access
+    }
+
+    private var lastReceipt: DeviceAccess? = null
+
+    fun restoreAccess() {
+        check(ScreenTime.managed(context))
+        val access = ScreenTime.sample(context).access
+        if (!access.blocked) return
+        val restored = access.next(false)
+        ScreenTime.updateAccess(context, restored)
+        if (linked && relay.configured) {
+            val link = local()
+            relay.put(link.channel, "requests", DeviceAccess.MESSAGE_ID,
+                link.deviceAccess(restored, receipt = true), link.relayCredential)
+        }
+    }
+
+    fun syncChild(requestsOnly: Boolean = false) {
         val link = local()
-        if (!playOnly) {
+        val answers = relay.get(link.channel, "answers", link.relayCredential)
+        applyAccess(link, answers)
+        if (!requestsOnly) {
             val familyPolicy = FamilyPolicy(context)
             if (familyPolicy.owner) {
-                val inventory = familyPolicy.apps()
-                relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
-                val time = ScreenTime.snapshot(context, true)
-                relay.put(link.channel, "requests", "00000000000000000000000000000002",
-                    link.deviceState(mapOf("protected" to familyPolicy.enabled, "time" to time)), link.relayCredential)
-                for (token in relay.get(link.channel, "answers", link.relayCredential)) {
+                for (token in answers) {
                     if (!token.startsWith("F1.${link.channel}.")) continue
                     val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
                     val previous = appRules.getLong("version", 0L)
@@ -149,7 +210,7 @@ internal class RemoteApprovals(private val context: Context) {
                         if (policy.first > previous) appRules.edit().putLong("version", policy.first).commit()
                     }
                 }
-                for (token in relay.get(link.channel, "answers", link.relayCredential)) {
+                for (token in answers) {
                     val (version, settings) = runCatching { link.readDeviceSettings(token) }.getOrNull() ?: continue
                     val previous = appRules.getLong("deviceVersion", 0L)
                     if (version <= previous) continue
@@ -167,23 +228,27 @@ internal class RemoteApprovals(private val context: Context) {
                 }
             }
         }
-        for (answer in relay.get(link.channel, "answers", link.relayCredential)) {
-            // Ignore old, forged and already-applied envelopes individually.
-            val decision = runCatching { link.readAnswer(answer, rows()) }.getOrNull() ?: continue
-            ApprovedInstaller(context).decide(decision.first, decision.second)
+        applyAnswers(link, answers)
+        for (row in queue.list().filter { it["status"] == "pending" }) {
+            val id = (row["id"] as String).replace("-", "")
+            relay.put(link.channel, "requests", id, link.request(row), link.relayCredential)
         }
-        for (command in relay.get(link.channel, "answers", link.relayCredential)) {
+        if (requestsOnly) return
+        val familyPolicy = FamilyPolicy(context)
+        for (command in answers) {
             val (id, packageName) = runCatching { link.readUninstallCommand(command) }.getOrNull() ?: continue
             if (handledUninstalls.getBoolean(id, false)) continue
-            val familyPolicy = FamilyPolicy(context)
             if (familyPolicy.owner && familyPolicy.apps().any { it["packageName"] == packageName }) {
                 familyPolicy.uninstallApp(packageName)
             }
             handledUninstalls.edit().putBoolean(id, true).apply()
         }
-        for (row in rows().filter { it["status"] == "pending" }) {
-            val id = (row["id"] as String).replace("-", "")
-            relay.put(link.channel, "requests", id, link.request(row), link.relayCredential)
+        if (familyPolicy.owner) {
+            val inventory = familyPolicy.apps()
+            relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
+            val time = ScreenTime.snapshot(context, true)
+            relay.put(link.channel, "requests", "00000000000000000000000000000002",
+                link.deviceState(mapOf("protected" to familyPolicy.enabled, "time" to time)), link.relayCredential)
         }
     }
 
@@ -204,6 +269,7 @@ internal class RemoteApprovals(private val context: Context) {
             val version = appRules.getLong("version:$channel", 0L).coerceAtLeast(1L)
             val policyId = "${version.toString(16).padStart(32, '0').takeLast(32)}"
             val delivered = relay.get(channel, "answers", credential)
+            syncAccess(peer(channel), requests, delivered)
             if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
                 relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version), credential)
             }
@@ -247,6 +313,51 @@ internal class RemoteApprovals(private val context: Context) {
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {
         error("Choisissez un téléphone enfant pour modifier cette application.")
+    }
+
+    private fun childAccess(channel: String) = DeviceAccess(
+        prefs.getLong("accessVersion:$channel", 0), prefs.getBoolean("accessBlocked:$channel", false))
+
+    private fun android.content.SharedPreferences.Editor.putAccess(
+        channel: String, access: DeviceAccess, pending: Boolean,
+    ) = putLong("accessVersion:$channel", access.version)
+        .putBoolean("accessBlocked:$channel", access.blocked)
+        .putBoolean("accessPending:$channel", pending)
+
+    private fun sendAccess(link: FamilyLink, access: DeviceAccess) {
+        relay.put(link.channel, "answers", DeviceAccess.MESSAGE_ID, link.deviceAccess(access), link.relayCredential)
+    }
+
+    fun setChildAccess(targets: List<String>, blocked: Boolean, requireSession: () -> Unit) {
+        check(relay.configured) { "Configurez le relais familial." }
+        val known = channels()
+        require(targets.size in 1..10 && targets.all { it in known }) { "Sélection de téléphones invalide." }
+        val commands = targets.distinct().associateWith { childAccess(it).next(blocked) }
+        val edit = prefs.edit()
+        for ((channel, access) in commands) edit.putAccess(channel, access, pending = true)
+        check(edit.commit()) { "Impossible d’enregistrer le blocage." }
+        val failed = mutableListOf<String>()
+        for ((channel, access) in commands) {
+            requireSession()
+            runCatching { sendAccess(peer(channel), access) }.onFailure { failed.add(name(channel)) }
+        }
+        check(failed.isEmpty()) {
+            "Envoi en attente pour ${failed.joinToString()}. Nouvel essai à la prochaine synchronisation."
+        }
+    }
+
+    private fun syncAccess(link: FamilyLink, requests: List<String>, answers: List<String>) {
+        val channel = link.channel
+        val saved = childAccess(channel)
+        val sent = link.latestAccess(answers)
+        val receipt = link.latestAccess(requests, receipt = true)
+        val latest = listOfNotNull(receipt, sent, saved).maxBy { it.version }
+        val pending = latest != receipt && (latest.version > saved.version ||
+            prefs.getBoolean("accessPending:$channel", false))
+        if (latest != saved || pending != prefs.getBoolean("accessPending:$channel", false)) {
+            check(prefs.edit().putAccess(channel, latest, pending).commit())
+        }
+        if (pending && latest != sent) sendAccess(link, latest)
     }
 
     fun setChildApp(channel: String, packageName: String, blocked: Boolean) {

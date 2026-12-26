@@ -43,6 +43,7 @@ class ScreenTimeService : Service() {
     private val policy by lazy { getSystemService(DevicePolicyManager::class.java) }
     private val activities by lazy { getSystemService(ActivityManager::class.java) }
     private var locked: Boolean? = null
+    private var accessBlocked: Boolean? = null
     private var lastFilter: Boolean? = null
     private val wake = Runnable { update() }
     private val receiver = object : BroadcastReceiver() {
@@ -75,6 +76,9 @@ class ScreenTimeService : Service() {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, filter)
+        // Resume waiting for pending approvals after a reboot or process restart.
+        val context = applicationContext
+        MainActivity.worker.execute { PlaySyncJob.refresh(context) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -97,7 +101,7 @@ class ScreenTimeService : Service() {
         try {
             val b = ScreenTime.sample(this, pause)
             val filter = b.locked && TimeoutCalls.hasFilter(this)
-            val transition = b.locked != locked || filter != lastFilter
+            val transition = b.locked != locked || b.access.blocked != accessBlocked || filter != lastFilter
             if (transition || warning.isNotEmpty()) {
                 val oldWarning = warning
                 // A policy rejected by one manufacturer must not disable the other protections.
@@ -116,6 +120,7 @@ class ScreenTimeService : Service() {
                 applyPolicy("verrouillage") { configureKiosk(b.locked) }
                 warning = if (failures.isEmpty()) "" else "Restrictions refusées par Android • ${failures.joinToString()}."
                 locked = b.locked
+                accessBlocked = b.access.blocked
                 lastFilter = filter
                 if (transition || warning != oldWarning) MainActivity.foreground?.timeChanged()
             }
@@ -136,6 +141,7 @@ class ScreenTimeService : Service() {
             // SCREEN_ON may precede the dismissal of a non-secure keyguard.
             if (!pause && getSystemService(android.os.PowerManager::class.java).isInteractive) {
                 val deadline = when {
+                    b.access.blocked -> 2_000L
                     b.locked -> b.renewAt - System.currentTimeMillis()
                     b.runningSince >= 0 -> min(b.remaining, b.renewAt - System.currentTimeMillis())
                     else -> 1_000L

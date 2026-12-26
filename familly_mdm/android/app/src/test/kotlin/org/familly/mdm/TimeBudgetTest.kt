@@ -26,6 +26,40 @@ class TimeBudgetTest {
     private fun expired(rules: TimeRules = withBonus) =
         TimeBudget(rules).at(0).at(rules.minutes * minute)
 
+    @Test fun remoteBlockPausesUsageSurvivesRenewalAndPreservesTimeSettings() {
+        val paused = TimeBudget(withBonus).at(0).at(7 * minute, active = false)
+        val block = DeviceAccess().next(true, nine)
+        val held = paused.copy(access = block).at(hour).at(2 * hour, bootId = 2)
+        assertTrue(held.locked)
+        assertEquals(23 * minute, held.remaining)
+        assertEquals(-1L, held.runningSince)
+        assertTrue(held.configure(withBonus.copy(minutes = 60)).locked)
+        val release = block.next(false, nine - 1)
+        assertTrue(release.version > block.version)
+        val resumed = held.copy(access = release).at(3 * hour).at(3 * hour + minute)
+        assertFalse(resumed.locked)
+        assertEquals(22 * minute, resumed.remaining)
+        val tomorrow = held.at(day).at(day + hour)
+        assertTrue(tomorrow.locked)
+        assertEquals(block, tomorrow.access)
+        assertEquals(0L, tomorrow.renewAt)
+        assertEquals(withBonus, tomorrow.rules)
+        assertEquals(30 * minute, tomorrow.copy(access = release).at(day + hour).remaining)
+    }
+
+    @Test fun exercisesCannotBypassRemoteBlockAndReleaseCannotBypassDailyLimit() {
+        val out = expired().solve(4)
+        val turn = checkNotNull(out.turn(testCatalog))
+        val held = out.copy(access = DeviceAccess(1, true))
+        assertFalse(held.canEarn)
+        assertNull(held.turn(testCatalog))
+        assertThrows(IllegalStateException::class.java) { held.answer(turn.id, turn.exercise.correct, turn) }
+        val released = held.copy(access = DeviceAccess(2, false))
+        assertTrue(released.locked)
+        assertTrue(released.canEarn)
+        assertEquals(4, released.successes)
+    }
+
     @Test fun validatesLimitsAndDisablesRewardsByDefault() {
         assertEquals(30 * minute, TimeBudget().remaining)
         assertTrue(TimeRules().numbers.isEmpty())

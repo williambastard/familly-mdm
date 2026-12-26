@@ -42,6 +42,7 @@ internal object ScreenTime {
         seed = p.getLong("seed", 0),
         index = p.getInt("index", 0),
         successes = p.getInt("successes", 0),
+        access = DeviceAccess(p.getLong("accessVersion", 0), p.getBoolean("accessBlocked", false)),
     )
 
     private fun save(context: Context, budget: TimeBudget, sync: Boolean, answered: Boolean = false) {
@@ -61,6 +62,8 @@ internal object ScreenTime {
             .putLong("seed", budget.seed)
             .putInt("index", budget.index)
             .putInt("successes", budget.successes)
+            .putLong("accessVersion", budget.access.version)
+            .putBoolean("accessBlocked", budget.access.blocked)
         if (answered) {
             // Advance the shuffle atomically with the answer, independently of daily bonus resets.
             val key = "position.${budget.rules.level}"
@@ -87,6 +90,18 @@ internal object ScreenTime {
             save(context, budget, sync = false)
         }
         return budget
+    }
+
+    @Synchronized
+    fun updateAccess(context: Context, access: DeviceAccess) {
+        check(managed(context))
+        // Revision zero is reserved for revocation of the local pairing.
+        if (access.version != 0L && access.version <= read(prefs(context)).access.version) return
+        val paused = sample(context, pause = true)
+        save(context, paused.copy(access = access), sync = true)
+        displayed = null
+        if (access.blocked && ScreenShareService.active) ScreenShareService.stop(context)
+        ScreenTimeService.refresh(context)
     }
 
     @Synchronized
@@ -122,6 +137,7 @@ internal object ScreenTime {
             put("earned", b.earned)
             put("renewAt", b.renewAt)
             put("locked", b.locked)
+            put("accessBlocked", b.access.blocked)
             put("warning", ScreenTimeService.warning)
             put("bonus", b.rules.bonusMinutes)
             put("level", b.rules.level)

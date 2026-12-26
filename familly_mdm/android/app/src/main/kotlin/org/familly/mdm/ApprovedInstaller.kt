@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 
@@ -23,11 +24,15 @@ class ApprovedInstaller(private val context: Context) {
         val request = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
             ?: error("Demande déjà traitée.")
         if (request["source"] == "play") {
-            // A Play URL does not identify a signed APK. A remote decision must
-            // never clear DISALLOW_INSTALL_APPS for the entire store.
+            // Validate and consume the exact listing before touching Android. A
+            // Play approval never authorizes an arbitrary downloaded APK.
             check(queue.transition(id, "pending", "approved",
-                "Accord reçu. Un parent doit terminer l’installation sur ce téléphone.")) {
+                "Application à télécharger. Un parent peut continuer dans Google Play depuis l’historique.")) {
                 "Partagez la fiche Google Play avant de donner votre accord."
+            }
+            val name = request["packageName"] as String
+            if (policy.restorePlayApp(name)) {
+                queue.transition(id, "approved", "installed", "Application disponible sur ce téléphone.")
             }
             return
         }
@@ -40,6 +45,10 @@ class ApprovedInstaller(private val context: Context) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(request["packageName"] as String)
         params.setSize(apk.length())
+        params.setInstallReason(PackageManager.INSTALL_REASON_POLICY)
+        if (Build.VERSION.SDK_INT >= 31) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
         check(queue.transition(id, "pending", "installing")) { "Demande déjà traitée." }
         var sessionId = -1
         try {
@@ -56,6 +65,7 @@ class ApprovedInstaller(private val context: Context) {
                 val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val result = PendingIntent.getBroadcast(context, sessionId, callback,
                     mutable or PendingIntent.FLAG_UPDATE_CURRENT)
+                check(policy.guarded)
                 session.commit(result.intentSender)
             }
         } catch (e: Exception) {
@@ -106,5 +116,6 @@ class ApprovedInstaller(private val context: Context) {
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         ApprovedInstaller(context).receive(intent)
+        MainActivity.foreground?.requestsChanged()
     }
 }

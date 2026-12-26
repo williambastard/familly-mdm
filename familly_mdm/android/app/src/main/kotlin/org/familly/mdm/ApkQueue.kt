@@ -16,14 +16,14 @@ import java.util.UUID
 class ApkQueue(private val context: Context) {
     private val store = ApkStore(File(context.noBackupFilesDir, "requests"))
 
-    fun submit(uri: Uri) {
+    fun submit(uri: Uri, expectedPackage: String? = null) {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Sélectionnez un fichier APK." }
         try {
             store.submit({
                 checkNotNull(context.contentResolver.openInputStream(uri)) {
                     "Impossible d’ouvrir ce fichier."
                 }
-            }, ::inspect)
+            }, expectedPackage, ::inspect)
         } catch (e: IOException) {
             throw IllegalStateException("Import impossible. Vérifiez le fichier et l’espace disponible.", e)
         } catch (e: SecurityException) {
@@ -139,7 +139,11 @@ internal class ApkStore(private val directory: File) {
     }
 
     // Serialize imports separately. Slow document providers must not stall installer callbacks.
-    fun submit(open: () -> InputStream, inspect: (File) -> Map<String, String>) = synchronized(importLock) {
+    fun submit(
+        open: () -> InputStream,
+        expectedPackage: String? = null,
+        inspect: (File) -> Map<String, String>,
+    ) = synchronized(importLock) {
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
         val active = list().filter { it["status"] !in terminal }
         // Recover files left behind by a crash between file creation/deletion and index update.
@@ -163,6 +167,9 @@ internal class ApkStore(private val directory: File) {
                 }
             }
             val metadata = inspect(file)
+            require(expectedPackage == null || metadata["packageName"] == expectedPackage) {
+                "Cet APK ne correspond pas à la fiche Google Play partagée."
+            }
             val request = metadata + mapOf(
                 "id" to id, "status" to "pending", "createdAt" to System.currentTimeMillis(),
                 "size" to file.length(), "sha256" to digest,

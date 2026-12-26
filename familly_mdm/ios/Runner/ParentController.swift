@@ -118,7 +118,6 @@ final class ParentController {
     }
 
     var next = try requireSession(started)
-    var result: String?
     switch method {
     case "addChild":
       try next.data.inbox.addChild(name: string("name"), code: string("code"))
@@ -142,8 +141,20 @@ final class ParentController {
       return nil
     case "respond":
       guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
-      result = try next.data.inbox.respond(
-        channel: string("channel"), id: string("id"), approve: approve)
+      let channel = try string("channel")
+      let id = try string("id")
+      let answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
+      // Save the original envelope before sending. A later sync can retry it unchanged.
+      try save(next)
+      if let relay = next.data.relay {
+        let auth = try next.data.inbox.relayCredential(channel: channel)
+        try await relay.put(channel: channel, id: id.replacingOccurrences(of: "-", with: ""),
+          message: answer, auth: auth, session: network)
+        _ = try requireSession(started)
+        next.data.inbox.markSent(channel: channel, id: id)
+        try save(next)
+      }
+      return answer
     case "uninstallChildApp":
       let channel = try string("channel")
       let packageName = try string("packageName")
@@ -163,6 +174,29 @@ final class ParentController {
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
+    case "setChildAccess":
+      guard let channels = arguments["channels"] as? [String],
+        let blocked = arguments["blocked"] as? Bool, let relay = next.data.relay else {
+        throw ParentError("Sélectionnez des téléphones et configurez le relais familial.")
+      }
+      try next.data.inbox.setChildAccess(channels: channels, blocked: blocked)
+      try save(next)
+      var failed = [String]()
+      for channel in Set(channels) {
+        _ = try requireSession(started)
+        do {
+          try await sendAccess(channel: channel, inbox: next.data.inbox, relay: relay)
+        } catch is ParentError {
+          if let name = next.data.inbox.children.first(where: { $0["channel"] as? String == channel })?["name"] as? String {
+            failed.append(name)
+          }
+        }
+      }
+      _ = try requireSession(started)
+      if !failed.isEmpty {
+        throw ParentError("Envoi en attente pour \(failed.joined(separator: ", ")). Nouvel essai à la prochaine synchronisation.")
+      }
+      return nil
     case "setChildSettings":
       guard let channels = arguments["channels"] as? [String],
         let settings = arguments["settings"] as? [String: Any],
@@ -207,7 +241,7 @@ final class ParentController {
       throw ParentError("Action indisponible sur le téléphone du parent.")
     }
     try save(next)
-    return result
+    return nil
   }
 
   private func save(_ next: ParentStore.Session) throws {
@@ -276,6 +310,12 @@ final class ParentController {
     }
   }
 
+  private func sendAccess(channel: String, inbox: ParentInbox, relay: ParentRelay) async throws {
+    guard let command = try inbox.accessCommand(channel: channel) else { return }
+    let auth = try inbox.relayCredential(channel: channel)
+    try await relay.put(channel: channel, id: command.id, message: command.message, auth: auth, session: network)
+  }
+
   private func sync(channel: String, relay: ParentRelay, started: Int) async throws {
     let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
     let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
@@ -298,6 +338,13 @@ final class ParentController {
 
     let policy = try next.data.inbox.appPolicy(channel: channel)
     let deliveredPolicies = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
+    _ = try requireSession(started)
+    let access = try next.data.inbox.syncAccess(channel: channel, requests: messages, answers: deliveredPolicies)
+    if access.changed { try save(next) }
+    if access.retry {
+      try await sendAccess(channel: channel, inbox: next.data.inbox, relay: relay)
+      _ = try requireSession(started)
+    }
     if !deliveredPolicies.contains(where: { next.data.inbox.appPolicyVersion($0, channel: channel) == policy.version }) {
       _ = try requireSession(started)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)

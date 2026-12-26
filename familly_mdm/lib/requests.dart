@@ -106,11 +106,11 @@ class AppRequest extends StatelessWidget {
             else if (play) ...[
               if (item['status'] == 'pending')
                 const Text(
-                  'Après accord, l’enfant pourra terminer l’installation dans Google Play.',
+                  'Après accord, Android tentera de restaurer cette application. Un nouveau téléchargement nécessite Google Play.',
                 )
               else if (item['status'] == 'approved' && item['child'] != null)
                 const Text(
-                  'Accord donné. L’enfant peut toucher à nouveau « Installer » dans Google Play.',
+                  'Accord donné. Si Android ne peut pas restaurer cette application, terminez son installation dans Google Play sur le téléphone de l’enfant.',
                 ),
               if (openPlay != null)
                 TextButton.icon(

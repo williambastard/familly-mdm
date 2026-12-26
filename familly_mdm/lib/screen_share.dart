@@ -6,6 +6,47 @@ import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
 
+enum ShareDuration { twoMinutes, untilLock }
+
+class ScreenShareDialog extends StatelessWidget {
+  const ScreenShareDialog({super.key});
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Partager mon écran ?'),
+    scrollable: true,
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Pendant le partage, les parents associés peuvent ouvrir et rouvrir le direct sans te redemander ton accord. Ils voient ton écran sans le son.\n\n'
+          'Choisis une seule application si Android le propose. Évite de montrer des mots de passe ou des messages privés.\n\n'
+          'Pour arrêter, éteins l’écran ou touche « Arrêter » dans la notification.',
+        ),
+        space,
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context, ShareDuration.twoMinutes),
+          child: const Text('Pendant 2 minutes'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context, ShareDuration.untilLock),
+          child: const Text(
+            'Jusqu’au verrouillage',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Annuler'),
+      ),
+    ],
+  );
+}
+
 /// Frames belong to this unlocked view only. Never put them into the image cache.
 class SharedScreen extends StatefulWidget {
   const SharedScreen({super.key, required this.name, required this.readFrame});
@@ -155,7 +196,7 @@ class _SharedScreenState extends State<SharedScreen>
                           : 'Partage interrompu',
                     ),
                     Text(
-                      error ?? 'Sur le téléphone de l’enfant, touchez « Partager mon écran » puis acceptez la demande Android. Ouvrez ensuite l’application à montrer.',
+                      error ?? 'Si le partage est actif, le direct s’affichera automatiquement. Sinon, sur le téléphone de l’enfant, touchez « Partager mon écran », choisissez une durée et confirmez dans Android.',
                       textAlign: TextAlign.center,
                     ),
                     if (error != null) ...[
@@ -186,7 +227,11 @@ class _SharedScreenState extends State<SharedScreen>
                 ),
                 const Padding(
                   padding: EdgeInsets.all(12),
-                  child: Text('En direct · Lecture seule · Sans son'),
+                  child: Text(
+                    'En direct · Lecture seule · Sans son\n'
+                    'Vous pouvez rouvrir le direct tant que le partage reste actif.',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ],
             ),

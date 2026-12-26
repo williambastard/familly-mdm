@@ -35,11 +35,13 @@ internal data class TimeBudget(
     val seed: Long = 0,
     val index: Int = 0,
     val successes: Int = 0,
+    val access: DeviceAccess = DeviceAccess(),
 ) {
     private val baseRemaining get() = (MINUTES.toMillis(rules.minutes.toLong()) - (used - bonusUsed)).coerceAtLeast(0)
     val remaining get() = baseRemaining + earned - bonusUsed
-    val locked get() = remaining == 0L
-    val canEarn get() = locked && rules.bonusMinutes > 0 && (rules.repeatBonus || earned == 0L)
+    val locked get() = access.blocked || remaining == 0L
+    val canEarn get() = !access.blocked && remaining == 0L && rules.bonusMinutes > 0 &&
+        (rules.repeatBonus || earned == 0L)
     private val exerciseKey get() = "$renewAt/${rules.level}/$index"
 
     fun turn(
@@ -53,21 +55,22 @@ internal data class TimeBudget(
     fun tick(
         now: Long, elapsed: Long, bootCount: Int, active: Boolean, zone: ZoneId, newSeed: () -> Long,
     ): TimeBudget {
-        val wasRunning = runningSince >= 0 && boot == bootCount && elapsed >= runningSince
+        val counting = active && !access.blocked
+        val wasRunning = !access.blocked && runningSince >= 0 && boot == bootCount && elapsed >= runningSince
         val delta = if (wasRunning) elapsed - runningSince else 0
         if (renewAt == 0L || now >= renewAt) {
             // Si l'écran est resté actif au passage de l'échéance, compter aussi
             // les secondes entre cette échéance et la réception du signal.
             val carry = if (renewAt > 0) minOf(delta, now - renewAt) else 0L
-            if (!active && carry == 0L) return TimeBudget(rules)
+            if (!counting && carry == 0L) return TimeBudget(rules, access = access)
             val start = Instant.ofEpochMilli(now - carry).atZone(zone)
             val fresh = TimeBudget(
                 rules = rules, renewAt = start.plusDays(1).toInstant().toEpochMilli(),
-                seed = newSeed(), boot = bootCount,
+                seed = newSeed(), boot = bootCount, access = access,
             )
-            return fresh.meter(carry, active, elapsed)
+            return fresh.meter(carry, counting, elapsed)
         }
-        return copy(boot = bootCount).meter(delta, active, elapsed)
+        return copy(boot = bootCount).meter(delta, counting, elapsed)
     }
 
     private fun meter(delta: Long, active: Boolean, elapsed: Long) = copy(

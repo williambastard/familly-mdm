@@ -2,8 +2,10 @@ import io
 import json
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from http.client import HTTPConnection
+from unittest.mock import patch
 
 from server import MAX_BYTES, MAX_PER_BOX, MAX_TOTAL, TTL, Mailboxes, Relay
 
@@ -75,6 +77,54 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.call("PUT", ANSWERS + FIRST, b"yes"), (204, b""))
         self.assertEqual(self.get(ANSWERS), ["yes"])
         self.assertEqual(self.get(REQUESTS), ["edited", "two"])
+
+    def wait_answers(self, tag=None):
+        headers = {**AUTH, "Prefer": "wait=20"}
+        if tag is not None:
+            headers["If-None-Match"] = tag
+        connection = HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            connection.request("GET", ANSWERS, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read(), response.getheader("ETag")
+        finally:
+            connection.close()
+
+    def test_wait_answers_wakes_on_new_decision_or_replacement(self):
+        status, body, tag = self.wait_answers()
+        self.assertEqual((status, body), (200, b"[]"))
+        self.assertRegex(tag, '^"[a-f0-9]{64}"$')
+        changed = self.server.boxes.answers_changed
+        wait = changed.wait
+        started = threading.Event()
+
+        def notified(timeout):
+            started.set()
+            return wait(timeout)
+
+        with patch.object(changed, "wait", notified), ThreadPoolExecutor() as pool:
+            for value in ("yes", "replacement"):
+                started.clear()
+                waiting = pool.submit(self.wait_answers, tag)
+                self.assertTrue(started.wait(1))
+                self.call("PUT", ANSWERS.replace("a" * 32, "b" * 32) + FIRST, b"unrelated")
+                self.assertFalse(waiting.done())
+                self.assertEqual(self.call("PUT", ANSWERS + FIRST, value.encode()), (204, b""))
+                status, body, new_tag = waiting.result(timeout=2)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body), [value])
+                self.assertNotEqual(tag, new_tag)
+                tag = new_tag
+        self.assertEqual(self.get(ANSWERS), ["replacement"])
+
+    def test_unchanged_answers_and_limited_concurrency(self):
+        _, _, tag = self.wait_answers()
+        with patch("server.ANSWER_WAIT_SECONDS", 0):
+            self.assertEqual(self.wait_answers(tag), (304, b"", tag))
+        with patch.object(self.server.boxes, "wait_slots", threading.BoundedSemaphore(0)):
+            self.assertEqual(self.wait_answers(tag), (429, b"", None))
+            self.assertEqual(self.get(ANSWERS), [])
+        self.assertEqual(self.call("GET", ANSWERS, headers={"Prefer": "wait=20"})[0], 401)
 
     def test_strict_routes(self):
         for path in (REQUESTS + FIRST, REQUESTS + "?foo", REQUESTS.upper(), REQUESTS[:-1]):

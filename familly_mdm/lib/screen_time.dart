@@ -103,16 +103,19 @@ class TimeOut extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final exercise = time['exercise'] as RowData?;
+    final blocked = time['accessBlocked'] == true;
+    final exercise = blocked ? null : time['exercise'] as RowData?;
     final numbers = (time['numbers'] as List).cast<String>();
     final done = time['successes'] as int;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         BannerPanel(
-          'Time Out !',
-          'Ton temps d’écran est écoulé. ${_renewal(time)}',
-          icon: Icons.hourglass_bottom_rounded,
+          blocked ? 'Accès bloqué' : 'Time Out !',
+          blocked
+              ? 'Un parent a bloqué ce téléphone. Il peut rétablir l’accès à distance.'
+              : 'Ton temps d’écran est écoulé. ${_renewal(time)}',
+          icon: blocked ? Icons.lock_outline : Icons.hourglass_bottom_rounded,
         ),
         const SectionTitle('Appels'),
         if (time['filter'] == true)
@@ -182,7 +185,7 @@ class TimeOut extends StatelessWidget {
               ),
             ),
           ),
-        ] else if (time['earned'] != 0) ...[
+        ] else if (!blocked && time['earned'] != 0) ...[
           space,
           const Text('Tu as déjà utilisé ton bonus pour cette journée.'),
         ],

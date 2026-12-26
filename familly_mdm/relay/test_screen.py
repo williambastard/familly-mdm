@@ -5,13 +5,14 @@ from contextlib import redirect_stderr
 from http.client import HTTPConnection
 from unittest.mock import patch
 
-from server import MAX_SCREEN_TRANSFERS, MAX_SCREENS, Relay, ScreenFrames
+from server import MAX_SCREEN_TRANSFERS, MAX_SCREENS, VIEWER_TTL, Relay, ScreenFrames
 
 
 TOKEN = "ab" * 16
 HEADERS = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/octet-stream"}
 CHANNEL = "a" * 32
 SCREEN = "/v1/" + CHANNEL + "/screen"
+VIEWER = SCREEN + "/viewer"
 OTHER = "/v1/" + "b" * 32 + "/screen"
 FRAME = b"\x00\xff" + b"x" * 35
 
@@ -60,6 +61,28 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual(self.call("DELETE"), (204, b""))
         self.assertEqual(self.call("GET"), (204, b""))
         self.assertEqual(self.call("GET", OTHER), (200, FRAME))
+
+    def test_only_a_valid_frame_read_signals_interest_and_queries_never_renew_it(self):
+        now = 0
+        self.relay.screens.clock = lambda: now
+        self.assertEqual(self.call("GET", VIEWER, headers={}), (401, b""))
+        self.assertEqual(self.call("GET", VIEWER, body=b"x"), (400, b""))
+        for method in ("PUT", "DELETE"):
+            self.assertEqual(self.call(method, VIEWER), (404, b""))
+        self.assertEqual(self.call("GET", headers={}), (401, b""))
+        self.assertEqual(self.call("GET", body=b"x"), (400, b""))
+        self.assertEqual(self.call("GET", VIEWER), (204, b""))
+        self.assertEqual(self.call("GET"), (204, b""))
+        self.assertEqual(self.call("GET", OTHER + "/viewer"), (204, b""))
+        now = VIEWER_TTL - 1
+        self.assertEqual(self.call("GET", VIEWER), (200, b"active"))
+        self.assertEqual(self.call("PUT", body=FRAME), (204, b""))
+        now = VIEWER_TTL
+        self.assertEqual(self.call("GET", VIEWER), (204, b""))
+        self.assertEqual(self.call("GET"), (200, FRAME))
+        self.assertEqual(self.call("GET", VIEWER), (200, b"active"))
+        self.assertEqual(self.call("DELETE"), (204, b""))
+        self.assertEqual(self.call("GET", VIEWER), (204, b""))
 
     def test_authentication_and_no_logging(self):
         logs = io.StringIO()
@@ -139,6 +162,18 @@ class ScreenFrameTest(unittest.TestCase):
 
     def write(self, channel, data=FRAME):
         return self.screens.receive(channel, io.BytesIO(data), len(data))
+
+    def test_waiting_viewers_are_bounded_and_reclaimed_without_uploads(self):
+        for i in range(MAX_SCREENS):
+            self.assertEqual(self.screens.get(str(i)), b"")
+        self.assertIsNone(self.screens.get("extra"))
+        self.now += 1
+        self.assertEqual(self.screens.get("0"), b"")
+        self.now = VIEWER_TTL
+        self.screens.expire()
+        self.assertEqual(list(self.screens.viewers), ["0"])
+        self.assertEqual(self.screens.get("extra"), b"")
+        self.assertFalse(self.screens.frames)
 
     def test_expiry_runs_from_last_write_and_reads_do_not_extend_it(self):
         self.write(CHANNEL)

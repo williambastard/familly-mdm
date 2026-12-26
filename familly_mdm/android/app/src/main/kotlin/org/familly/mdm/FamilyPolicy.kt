@@ -84,6 +84,31 @@ class FamilyPolicy(private val context: Context) {
         clearPlayInstallWindow()
     }
 
+    /** Restore only an existing system/Play package. Never open an interactive
+     * install window or remove a parent's suspension for a remote decision. */
+    @Suppress("DEPRECATION")
+    internal fun restorePlayApp(name: String): Boolean = synchronized(FamilyPolicy::class.java) {
+        require(PlayStore.validPackage(name))
+        if (!guarded) return@synchronized false
+        try {
+            val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            if (app.flags and ApplicationInfo.FLAG_SYSTEM == 0 &&
+                pm.getInstallerPackageName(name) != PlayStore.STORE) return@synchronized false
+            if (dpm.isApplicationHidden(admin, name) && InitialCleanup(context).wasHidden(name)) {
+                if (!dpm.setApplicationHidden(admin, name, false)) return@synchronized false
+            } else if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
+                if (!dpm.installExistingPackage(admin, name)) return@synchronized false
+            }
+            val installed = pm.getApplicationInfo(name, 0)
+            installed.enabled && installed.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
+                !dpm.isApplicationHidden(admin, name)
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
     /** A local click on the exact Play listing approved by a parent grants a short install window. */
     fun allowApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
         requireOwner()

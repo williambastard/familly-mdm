@@ -56,6 +56,45 @@ final class ParentRelayTests: XCTestCase {
     }
   }
 
+  @MainActor
+  func testRespondSavesAndSendsWithoutSync() async throws {
+    let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
+    let payload = try JSONSerialization.data(withJSONObject: [
+      "id": id, "label": "Dessin", "packageName": "org.example.dessin",
+      "version": "1", "status": "pending", "createdAt": 1_800_000_000_000, "size": 20,
+      "sha256": String(repeating: "a", count: 64), "signerSha256": String(repeating: "b", count: 64),
+    ])
+    let box = try AES.GCM.seal(payload, using: SymmetricKey(data: Data(0...15)),
+      authenticating: Data("familly/1/\(pairedChannel)/request".utf8))
+    let token = "F1.\(pairedChannel)." + (try XCTUnwrap(box.combined)).base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "=", with: "")
+    for offline in [false, true] {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      let store = ParentStore(directory: directory)
+      let control = ParentController(store: store, push: TestPushDevice(), network: session)
+      let password = "un mot de passe"
+      var data = ParentData()
+      data.relay = try relay(relayBase + (offline ? "/offline" : ""))
+      try data.inbox.addChild(name: "Enfant", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+      let paired = try await store.newSession(password: password, data: data)
+      try store.save(paired)
+      _ = try await control.handle("unlock", ["password": password])
+      _ = try await control.handle("import", ["token": token])
+      do {
+        _ = try await control.handle("respond", ["channel": pairedChannel, "id": id, "approve": true])
+        XCTAssertFalse(offline)
+      } catch is ParentError {
+        XCTAssertTrue(offline)
+      }
+      let saved = try await store.unlock(password)
+      let answer = try XCTUnwrap(saved.data.inbox.answers(channel: pairedChannel).first)
+      XCTAssertEqual(answer.id, id)
+      XCTAssertEqual(answer.sent, !offline)
+    }
+  }
+
   func testScreenReadIsBoundedAndTreatsNoContentAsIdle() async throws {
     let idle = try await relay().screen(channel: channel, session: session)
     XCTAssertNil(idle)
@@ -235,6 +274,10 @@ private final class StubRelay: URLProtocol {
       headers["Content-Type"] = "application/octet-stream"
     }
     switch url.path {
+    case "/family/v1/\(pairedChannel)/answers/00f3c78fb10b40738dbd90b3423f7f2c",
+         "/family/offline/v1/\(pairedChannel)/answers/00f3c78fb10b40738dbd90b3423f7f2c":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      status = url.path.contains("/offline/") ? 503 : 204
     case "/family/v1/\(pairedChannel)/screen":
       var now = Int64(Date().timeIntervalSince1970 * 1000).bigEndian
       let content = withUnsafeBytes(of: &now) { Data($0) } + Data([0xff, 0xd8, 0xff, 0xd9])

@@ -150,6 +150,7 @@ internal class InitialCleanup(private val context: Context) {
     }
 
     fun summary(): String = cleanupSummary(results.all, System.currentTimeMillis())
+    fun wasHidden(name: String) = results.getString(name, null) == HIDDEN
 }
 
 internal fun cleanupSummary(results: Map<String, *>, now: Long): String {

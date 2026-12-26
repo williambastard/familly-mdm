@@ -65,10 +65,14 @@ Chaque appel comporte `Authorization: Familly <preuve-du-canal>`; les anciens cl
 | --- | --- |
 | `PUT /v1/{channel}/{direction}/{id}` | Écrit ou remplace un message et renvoie le statut 204. |
 | `GET /v1/{channel}/{direction}` | Renvoie le statut 200 et un tableau JSON de chaînes, de la dernière écriture à la plus ancienne. Une file vide renvoie `[]`. La lecture conserve les messages. |
+| `GET /v1/{channel}/answers` avec `Prefer: wait=20` | Renvoie un tableau et son `ETag`. Avec `If-None-Match` et le même contenu, attend jusqu’à 20 secondes une modification sur ce canal. Le statut 304 indique que le contenu reste identique. Le relais accepte 32 lectures de ce type simultanées et renvoie 429 au-delà. |
 | `PUT /v1/{channel}/push/{device}` | Inscrit ou actualise un appareil avec `redis:poll`, `apns:<jeton hexadécimal>` ou `apns-sandbox:<jeton hexadécimal>`. Le corps `off` désinscrit cet appareil. Renvoie le statut 204. |
 | `PUT /v1/{channel}/screen` | Remplace l’image du canal par une enveloppe chiffrée `application/octet-stream` de 37 à 262 144 octets. Renvoie le statut 204. |
-| `GET /v1/{channel}/screen` | Sans paramètres ni corps. Renvoie le statut 200 et l’enveloppe binaire `application/octet-stream` ou le statut 204 en l’absence d’image récente. |
-| `DELETE /v1/{channel}/screen` | Sans paramètres ni corps. Efface l’image et annule les envois du canal en cours de réception. Renvoie le statut 204 même si l’image est déjà absente. |
+| `GET /v1/{channel}/screen` | Renvoie le statut 200 avec l’enveloppe binaire `application/octet-stream` ou 204 en l’absence d’image récente. Ces deux réponses signalent une consultation pendant quatre secondes, uniquement en mémoire. |
+| `GET /v1/{channel}/screen/viewer` | Renvoie le statut 200 et le texte `active` si une vue a demandé une image dans les quatre dernières secondes, sinon 204. Cette lecture ne prolonge ni le signal ni la durée de vie de l’image. |
+| `DELETE /v1/{channel}/screen` | Efface l’image et le signal de consultation et annule les envois en cours de réception. Renvoie le statut 204 même si l’image est déjà absente. |
+
+Ces lectures et suppressions sont sans paramètres ni corps. En mode **Jusqu’au verrouillage**, l’Android de l’enfant vérifie le signal de consultation toutes les deux secondes pendant la session autorisée. Sans consultation récente, il suspend la production et l’envoi d’images. La limite est de 32 canaux de consultation simultanés, y compris en attente. Déployez le relais avant la mise à jour Android. Si la route `/screen/viewer` est absente, le partage prolongé s’arrête. Le mode de deux minutes ne dépend pas de cette route.
 
 Le relais accepte jusqu’à 32 canaux de partage simultanés (8 Mio d’images au maximum) et huit transferts d’images à la fois. Si un plafond est atteint, la suppression d’une image reste disponible. L’arrêt du partage sur le téléphone émetteur doit interrompre la capture et les envois avant la requête de suppression. Le relais ne peut pas déclencher une capture et ne conserve aucun historique du partage.
 

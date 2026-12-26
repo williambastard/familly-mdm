@@ -21,10 +21,11 @@ struct ParentInbox: Codable {
     var reportedSettings: DeviceSettings?
     var desiredSettings: DeviceSettings?
     var settingsVersion: Int64 = 0
+    var access: DeviceAccess?
 
     private enum CodingKeys: String, CodingKey {
       case name, key, items, apps, uninstall, policyVersion, rules
-      case reportedSettings, desiredSettings, settingsVersion
+      case reportedSettings, desiredSettings, settingsVersion, access
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
          uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
@@ -47,7 +48,14 @@ struct ParentInbox: Codable {
       reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
       settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
+      access = try values.decodeIfPresent(DeviceAccess.self, forKey: .access)
     }
+  }
+
+  private struct DeviceAccess: Codable, Equatable {
+    let version: Int64
+    let blocked: Bool
+    let pending: Bool
   }
 
   private struct DeviceSettings: Codable, Equatable {
@@ -144,6 +152,7 @@ struct ParentInbox: Codable {
   var children: [[String: Any]] {
     phones.sorted { $0.value.name < $1.value.name }
       .map { ["channel": $0.key, "name": $0.value.name, "apps": $0.value.apps.map(\.row),
+        "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
   }
 
@@ -234,6 +243,48 @@ struct ParentInbox: Codable {
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
+  }
+
+  mutating func setChildAccess(channels: [String], blocked: Bool) throws {
+    guard (1...10).contains(channels.count), channels.allSatisfy({ phones[$0] != nil }) else {
+      throw ParentError("Sélection de téléphones invalide.")
+    }
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    for channel in Set(channels) {
+      let version = max(now, (phones[channel]?.access?.version ?? 0) + 1)
+      phones[channel]?.access = DeviceAccess(version: version, blocked: blocked, pending: true)
+    }
+  }
+
+  func accessCommand(channel: String) throws -> (id: String, message: String)? {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    guard let access = phone.access, access.pending else { return nil }
+    let message = try seal(["blocked": access.blocked, "version": access.version],
+      channel: channel, key: phone.key, purpose: "device-access")
+    return ("ac000000000000000000000000000001", message)
+  }
+
+  // Only an authenticated receipt from the phone can confirm a pending command.
+  mutating func syncAccess(channel: String, requests: [String], answers: [String]) throws
+    -> (changed: Bool, retry: Bool) {
+    guard var phone = phones[channel] else { throw Self.invalid }
+    func latest(_ messages: [String], receipt: Bool) -> DeviceAccess? {
+      messages.compactMap { token -> DeviceAccess? in
+        guard let body = try? open(token, channel: channel, key: phone.key,
+          purpose: receipt ? "device-access-state" : "device-access"),
+          let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
+          let blocked = body["blocked"] as? Bool else { return nil }
+        return DeviceAccess(version: version, blocked: blocked, pending: !receipt)
+      }.max { $0.version < $1.version }
+    }
+    let previous = phone.access
+    let sent = latest(answers, receipt: false)
+    if let sent, sent.version > (phone.access?.version ?? 0) { phone.access = sent }
+    if let receipt = latest(requests, receipt: true), receipt.version >= (phone.access?.version ?? 0) {
+      phone.access = receipt
+    }
+    phones[channel] = phone
+    return (phone.access != previous, phone.access?.pending == true && sent != phone.access)
   }
 
   mutating func setDeviceSettings(channels: [String], values: [String: Any]) throws {

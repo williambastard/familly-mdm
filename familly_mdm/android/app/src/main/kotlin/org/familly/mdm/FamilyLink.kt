@@ -72,6 +72,25 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
 
+    fun deviceAccess(access: DeviceAccess, receipt: Boolean = false): String {
+        require(access.version > 0)
+        return seal(if (receipt) "device-access-state" else "device-access",
+            JSONObject().put("version", access.version).put("blocked", access.blocked))
+    }
+
+    fun latestAccess(messages: List<String>, receipt: Boolean = false): DeviceAccess? {
+        val purpose = if (receipt) "device-access-state" else "device-access"
+        return messages.mapNotNull { token ->
+            runCatching {
+                val body = open(purpose, token)
+                val version = body.get("version")
+                require(version is Int || version is Long)
+                DeviceAccess((version as Number).toLong(), body.get("blocked") as Boolean)
+                    .takeIf { it.version > 0 }
+            }.getOrNull()
+        }.maxByOrNull { it.version }
+    }
+
     fun appPolicy(packages: Map<String, Boolean>, version: Long): String =
         seal("app-policy", JSONObject().put("version", version).put("packages", JSONObject(packages)))
 

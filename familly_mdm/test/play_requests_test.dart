@@ -129,6 +129,9 @@ Future<List<MethodCall>> _start(
         state['admin'] = true;
       case 'respond':
         return 'message';
+      case 'pick':
+        state['playShare'] = '';
+        return true;
       case 'enablePush':
         state['pushEnabled'] = true;
         state['pushStatus'] = 'Inscription réussie';
@@ -187,6 +190,16 @@ void main() {
     expect(calls.single.arguments, {'link': _link});
   });
 
+  testWidgets('Une fiche peut servir à sélectionner un APK précis avant accord', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'playShare': _package});
+    await _tap(tester, 'Choisir son APK pour l’installation automatique');
+    expect(calls.map((c) => c.method), ['pick', 'sync']);
+    expect(calls.first.arguments, {'packageName': _package});
+    expect(find.text('Demander cette application'), findsNothing);
+  });
+
   testWidgets('La surveillance du Play Store exige un accord explicite', (
     tester,
   ) async {
@@ -232,13 +245,12 @@ void main() {
       await _tap(tester, 'Autoriser');
       expect(find.text('Autoriser cette application ?'), findsOneWidget);
       await _tap(tester, 'Autoriser');
-      expect(calls[calls.length - 2].method, 'respond');
-      expect(calls[calls.length - 2].arguments, {
+      expect(calls.map((c) => c.method), ['unlock', 'sync', 'respond']);
+      expect(calls.last.arguments, {
         'channel': _childChannel,
         'id': _play['id'],
         'approve': true,
       });
-      expect(calls.last.method, 'sync');
     },
   );
 
@@ -258,7 +270,7 @@ void main() {
     await _tap(tester, 'Refuser');
     await _tap(tester, 'Refuser');
     expect(calls.first.arguments['approve'], false);
-    expect(calls.last.method, 'sync');
+    expect(calls.single.method, 'respond');
   });
 
   for (final ios in [true, false]) {

@@ -71,6 +71,26 @@ class FamilyRelay internal constructor(
     fun get(channel: String, direction: String, auth: String = channel): List<String> =
         exchange(route(channel, direction), null, auth)
 
+    internal data class Answers(val messages: List<String>, val tag: String?)
+
+    internal fun waitForAnswers(channel: String, auth: String, server: String, tag: String?): Answers {
+        val validTag = Regex("\"[0-9a-f]{64}\"")
+        require(tag == null || validTag.matches(tag))
+        return exchange(route(channel, "answers"), "GET", null, "text/plain", 7000, server, auth,
+            prepare = { connection ->
+                connection.readTimeout = 27_000
+                connection.setRequestProperty("Prefer", "wait=20")
+                if (tag != null) connection.setRequestProperty("If-None-Match", tag)
+            }) { connection, status ->
+            when {
+                status == 304 && tag != null -> Answers(emptyList(), tag)
+                status == 200 -> Answers(readMessages(connection),
+                    connection.getHeaderField("ETag")?.takeIf(validTag::matches))
+                else -> throw RelayError("Réponse inattendue du relais (HTTP $status).")
+            }
+        }
+    }
+
     /** A null installation ID removes just this parent's subscription. */
     internal fun push(channel: String, device: String, installation: String?, auth: String = channel) {
         require(ID.matches(channel) && ID.matches(device))
@@ -134,6 +154,22 @@ class FamilyRelay internal constructor(
 
     internal fun getScreen(channel: String, auth: String = channel) = screen(channel, "GET", null, null, auth)
 
+    internal fun hasScreenViewer(channel: String, server: String, auth: String): Boolean {
+        require(ID.matches(channel)) { "Téléphone inconnu." }
+        return exchange("/v1/$channel/screen/viewer", "GET", null, "text/plain", 3000, server, auth) { connection, status ->
+            when (status) {
+                204 -> false
+                200 -> {
+                    if (connection.contentType?.substringBefore(';') != "text/plain" ||
+                        !readBody(connection, 6, 3_000_000_000L).contentEquals("active".toByteArray())) throw RelayError()
+                    true
+                }
+                404 -> throw RelayError("Mettez à jour le relais pour le partage prolongé ou choisissez 2 minutes.")
+                else -> throw RelayError("Partage indisponible sur ce relais (HTTP $status).")
+            }
+        }
+    }
+
     private fun screen(channel: String, method: String, frame: ByteArray?, server: String?, auth: String): ByteArray? {
         require(ID.matches(channel)) { "Téléphone inconnu." }
         return exchange("/v1/$channel/screen", method, frame, "application/octet-stream", 3000, server, auth) { connection, status ->
@@ -162,6 +198,7 @@ class FamilyRelay internal constructor(
 
     private fun <T> exchange(
         path: String, method: String, body: ByteArray?, type: String, timeout: Int, expectedServer: String?, auth: String,
+        prepare: (HttpsURLConnection) -> Unit = {},
         response: (HttpsURLConnection, Int) -> T,
     ): T {
         require(auth.matches(Regex("[0-9a-f]{32}|[0-9a-f]{64}"))) { "Association invalide." }
@@ -178,6 +215,7 @@ class FamilyRelay internal constructor(
                 connection.setRequestProperty(
                     "Authorization", config.secret?.let { "Bearer $it" } ?: "Familly $auth"
                 )
+                prepare(connection)
                 if (body != null) {
                     connection.doOutput = true
                     connection.setRequestProperty("Content-Type", type)

@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 /** Opt-in, Play Store clicks only. No window access, screen captures or automated taps. */
 class PlayAttemptService : AccessibilityService() {
@@ -74,21 +75,73 @@ class PlayAttemptService : AccessibilityService() {
     override fun onInterrupt() = Unit
 }
 
-/** The Play Store usually remains in front. Retry delivery and check for a reply
- * even if Flutter isn't running. Background work can never approve a local APK. */
+/** Keep the existing persisted job ID and component across upgrades. The live
+ * listener handles both APK and Play decisions while the managed service runs. */
 class PlaySyncJob : JobService() {
     companion object {
         private const val JOB_ID = 7104
+        private val network = Executors.newSingleThreadExecutor()
+        private val main = Handler(Looper.getMainLooper())
+        private var watching = false
 
         // All queue and pairing operations use the same serial worker as the app.
+        private fun canWatch(context: Context, remote: RemoteApprovals) =
+            remote.linked && remote.relay.configured && ScreenTime.managed(context)
+
         private fun pending(context: Context, remote: RemoteApprovals) =
-            remote.linked && remote.relay.configured && ScreenTime.managed(context) &&
-                FamilyPolicy(context).guarded && ApkQueue(context).list().any {
-                    it["source"] == "play" && it["status"] == "pending"
+            canWatch(context, remote) && FamilyPolicy(context).enabled &&
+                ApkQueue(context).list().any { it["status"] == "pending" }
+
+        // Never hold the installer/pairing worker during the long HTTP read. Recheck
+        // the pairing, relay and pending requests before applying a late response.
+        private fun watch(context: Context, remote: RemoteApprovals, tag: String? = null) {
+            if (watching || !canWatch(context, remote)) return
+            val link = remote.local()
+            val server = remote.relay.server
+            watching = true
+            network.execute {
+                val batch = runCatching {
+                    remote.relay.waitForAnswers(link.channel, link.relayCredential, server, tag)
+                }.getOrNull()
+                MainActivity.worker.execute handleBatch@{
+                    watching = false
+                    if (!canWatch(context, remote)) return@handleBatch
+                    if (remote.local().channel != link.channel || remote.relay.server != server) {
+                        watch(context, remote)
+                        return@handleBatch
+                    }
+                    var next = batch?.tag
+                    if (batch != null && batch.messages.isNotEmpty()) {
+                        if (pending(context, remote)) {
+                            val before = ApkQueue(context).list()
+                            runCatching { remote.applyAnswers(link, batch.messages) }.onFailure { next = null }
+                            if (before != ApkQueue(context).list()) {
+                                main.post { MainActivity.foreground?.requestsChanged() }
+                            }
+                        }
+                        runCatching { remote.applyAccess(link, batch.messages) }.onFailure { next = null }
+                    }
+                    // Legacy relays ignore Prefer. Avoid a tight loop on them or on errors.
+                    val delay = when {
+                        batch == null -> 10_000L
+                        next == null -> if (pending(context, remote)) 3_000L else 15_000L
+                        else -> 100L
+                    }
+                    main.postDelayed({
+                        MainActivity.worker.execute {
+                            if (canWatch(context, remote)) {
+                                val same = remote.local().channel == link.channel && remote.relay.server == server
+                                watch(context, remote, if (same) next else null)
+                            }
+                        }
+                    }, delay)
                 }
+            }
+        }
 
         fun refresh(context: Context, immediate: Boolean = false) {
             val remote = RemoteApprovals(context)
+            watch(context, remote)
             if (!pending(context, remote)) return
             runCatching {
                 val scheduler = context.getSystemService(JobScheduler::class.java)
@@ -101,7 +154,7 @@ class PlaySyncJob : JobService() {
                         .build())
                 }
             }
-            if (immediate) runCatching { remote.syncChild(playOnly = true) }
+            if (immediate) runCatching { remote.syncChild(requestsOnly = true) }
         }
     }
 
@@ -113,7 +166,10 @@ class PlaySyncJob : JobService() {
             val context = applicationContext
             val remote = RemoteApprovals(context)
             val retry = runCatching {
-                if (pending(context, remote)) remote.syncChild(playOnly = true)
+                if (pending(context, remote)) {
+                    watch(context, remote)
+                    remote.syncChild(requestsOnly = true)
+                }
                 pending(context, remote)
             }.getOrDefault(true)
             Handler(Looper.getMainLooper()).post {

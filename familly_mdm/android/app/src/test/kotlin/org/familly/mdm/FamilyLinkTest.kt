@@ -11,6 +11,22 @@ class FamilyLinkTest {
     private val now = 1_800_000_000_000L
     private fun answer(allowed: Boolean) = parent.answer(parent.readRequest(request), allowed, now)
 
+    @Test fun deviceAccessIsPerPhoneAndReceiptsCannotActAsCommands() {
+        val held = DeviceAccess(now, true)
+        val released = held.next(false, now)
+        val block = parent.deviceAccess(held)
+        val release = parent.deviceAccess(released)
+        val receipt = child.deviceAccess(held, receipt = true)
+        assertTrue(Regex("[0-9a-f]{32}").matches(DeviceAccess.MESSAGE_ID))
+        assertEquals(held, child.latestAccess(listOf(block)))
+        assertEquals(released, child.latestAccess(listOf(release, "invalid", block, answer(true))))
+        assertEquals(held, parent.latestAccess(listOf(block, receipt, release), receipt = true))
+        assertNull(child.latestAccess(listOf(receipt, request, parent.appPolicy(emptyMap(), now))))
+        assertNull(FamilyLink.generate().latestAccess(listOf(block)))
+        assertNull(child.latestAccess(listOf(release.dropLast(12) + "aaaaaaaaaaaa")))
+        assertThrows(IllegalArgumentException::class.java) { parent.deviceAccess(DeviceAccess()) }
+    }
+
     @Test fun acceptsBothDecisionsForThePairedPhone() {
         for (allowed in listOf(true, false)) {
             assertEquals("a" to allowed, child.readAnswer(answer(allowed), listOf(row), now))

@@ -46,6 +46,63 @@ class ApkStoreTest {
         assertEquals(1, folder.root.listFiles()!!.count { it.extension == "apk" })
     }
 
+    @Test fun apkFromSharedListingMustMatchAndGetsItsOwnApproval() {
+        val name = "org.example.game"
+        assertThrows(IllegalArgumentException::class.java) {
+            store.submit({ "abc".byteInputStream() }, name) { mapOf("packageName" to "org.other.app") }
+        }
+        assertTrue(store.list().isEmpty())
+        assertTrue(folder.root.listFiles()!!.none { it.extension == "apk" })
+        store.submit({ "abc".byteInputStream() }, name) { mapOf("packageName" to name) }
+        val row = store.list().single()
+        assertEquals("pending", row["status"])
+        assertFalse(row["sha256"] == PlayStore.digest(name))
+        assertTrue(store.verifiedFile(row["id"] as String).exists())
+    }
+
+    @Test fun backgroundAnswersInstallOnlyTheApprovedApkAndConsumeEachDecisionOnce() {
+        val link = FamilyLink.generate()
+        val apk = submit()
+        val other = submit("org.example.other")
+        store.submitPlay("org.example.game")
+        val play = store.list().first()["id"] as String
+        val answers = store.list().map {
+            link.answer(link.readRequest(link.request(it)), it["id"] != other)
+        }
+        val applied = mutableListOf<String>()
+        repeat(2) {
+            applyDecisions(link, listOf("invalid") + answers + answers, store.list()) { id, approve ->
+                applied.add(id)
+                val next = when {
+                    !approve -> "denied"
+                    id == play -> "approved"
+                    else -> {
+                        assertEquals("abc", store.verifiedFile(id).readText())
+                        "installing"
+                    }
+                }
+                assertTrue(store.transition(id, "pending", next))
+            }
+        }
+        assertEquals(listOf(play, other, apk), applied)
+        assertEquals(listOf("approved", "denied", "installing"), store.list().map { it["status"] })
+    }
+
+    @Test fun invalidatedApkDoesNotBlockAnotherApproval() {
+        val link = FamilyLink.generate()
+        val good = submit()
+        val bad = submit("org.example.other")
+        val answers = store.list().map { link.answer(link.readRequest(link.request(it)), true) }
+        store.verifiedFile(bad).writeText("xyz")
+        assertThrows(IllegalStateException::class.java) {
+            applyDecisions(link, answers, store.list()) { id, _ ->
+                store.verifiedFile(id)
+                assertTrue(store.transition(id, "pending", "installing"))
+            }
+        }
+        assertEquals("installing", store.list().first { it["id"] == good }["status"])
+    }
+
     @Test fun aDecisionConsumesTheRequestAndClearingHistoryKeepsPendingRequests() {
         val id = submit()
         val file = store.verifiedFile(id)

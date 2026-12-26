@@ -49,7 +49,9 @@ class MainActivity : FlutterActivity() {
     private val parent get() = !policy.owner && auth.configured && config.getBoolean("parent", false)
 
     private var picker: MethodChannel.Result? = null
-    private var shareRequest: MethodChannel.Result? = null
+    private var expectedPackage: String? = null
+    private class ShareRequest(val result: MethodChannel.Result, val untilLock: Boolean)
+    private var shareRequest: ShareRequest? = null
     private var awaitingConsent = false
     @Volatile private var sharedPackage = ""
     private class ParentPermission(val permission: String, val result: MethodChannel.Result) {
@@ -133,8 +135,8 @@ class MainActivity : FlutterActivity() {
         control = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
         control.setMethodCallHandler { call, result ->
             when (call.method) {
-                "pick" -> pick(result)
-                "startScreenShare" -> requestScreenShare(result)
+                "pick" -> pick(result, call.argument<String>("packageName"))
+                "startScreenShare" -> requestScreenShare(result, call.argument<Boolean>("untilLock") == true)
                 "stopScreenShare" -> {
                     ScreenShareService.stop(this)
                     result.success(null)
@@ -234,13 +236,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestScreenShare(result: MethodChannel.Result) {
+    private fun requestScreenShare(result: MethodChannel.Result, untilLock: Boolean) {
         if (foreground !== this || shareRequest != null || ScreenShareService.active ||
             parent || auth.unlocked || !ScreenPublisher.eligible(this)) {
             result.error("mdm", "Partage indisponible. Vérifiez l’association et le relais familial.", null)
             return
         }
-        shareRequest = result
+        shareRequest = ShareRequest(result, untilLock)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             try {
@@ -255,7 +257,7 @@ class MainActivity : FlutterActivity() {
 
     private fun failScreenShare(message: String) {
         awaitingConsent = false
-        shareRequest?.error("mdm", message, null)
+        shareRequest?.result?.error("mdm", message, null)
         shareRequest = null
     }
 
@@ -351,12 +353,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun pick(result: MethodChannel.Result) {
+    private fun pick(result: MethodChannel.Result, name: String?) {
         if (picker != null || !auth.configured || parent || ScreenTime.allowedDuringTimeout(this) != null) {
             result.error("mdm", "Import indisponible.", null)
             return
         }
         picker = result
+        expectedPackage = name
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/vnd.android.package-archive")
@@ -364,6 +367,7 @@ class MainActivity : FlutterActivity() {
             startActivityForResult(intent, PICK_APK)
         } catch (_: Exception) {
             picker = null
+            expectedPackage = null
             result.error("mdm", "Aucun sélecteur de fichiers disponible.", null)
         }
     }
@@ -371,7 +375,8 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == SHARE_SCREEN) {
-            val result = shareRequest ?: return
+            val request = shareRequest ?: return
+            val result = request.result
             shareRequest = null
             if (resultCode != RESULT_OK || data == null) {
                 result.success(false)
@@ -379,7 +384,7 @@ class MainActivity : FlutterActivity() {
             }
             try {
                 check(!parent && !auth.unlocked && ScreenPublisher.eligible(this)) { "Partage indisponible." }
-                ScreenShareService.start(this, resultCode, data)
+                ScreenShareService.start(this, resultCode, data, request.untilLock)
                 result.success(true)
             } catch (e: RuntimeException) {
                 val message = (e as? IllegalStateException)?.message
@@ -390,10 +395,14 @@ class MainActivity : FlutterActivity() {
         if (requestCode != PICK_APK) return
         val result = picker ?: return
         picker = null
+        val name = expectedPackage
+        expectedPackage = null
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null || ScreenTime.allowedDuringTimeout(this) != null) result.success(false)
         else run(result) {
-            queue.submit(uri)
+            queue.submit(uri, name)
+            if (name != null && sharedPackage == name) sharedPackage = ""
+            PlaySyncJob.refresh(applicationContext)
             true
         }
     }
@@ -409,6 +418,7 @@ class MainActivity : FlutterActivity() {
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
             "screenSharing" to ScreenShareService.active,
+            "screenUntilLock" to ScreenShareService.untilLock,
             "screenFailure" to ScreenShareService.failure.orEmpty(),
             "server" to if (admin) remote.relay.server else "",
             "pushEnabled" to (admin && parent && remote.push.enabled),
@@ -520,6 +530,10 @@ class MainActivity : FlutterActivity() {
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
+                "setChildAccess" -> remote.setChildAccess(
+                    call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
+                    bool("blocked"), auth::requireUnlocked,
+                )
                 "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
                 "setChildSettings" -> remote.setChildSettings(
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
@@ -529,6 +543,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         return when (call.method) {
+            "restoreAccess" -> remote.restoreAccess()
             "switchToParent" -> saveRole(true)
             "setTime" -> {
                 ScreenTime.configure(this, TimeRules(
@@ -540,9 +555,12 @@ class MainActivity : FlutterActivity() {
                 ))
                 ScreenTimeService.refresh(this)
             }
-            "pairCode" -> remote.pairCode()
+            "pairCode" -> remote.pairCode().also { PlaySyncJob.refresh(applicationContext) }
             "decide" -> installer.decide(string("id"), bool("approve"))
-            "protection" -> policy.setProtection(bool("active"))
+            "protection" -> {
+                policy.setProtection(bool("active"))
+                PlaySyncJob.refresh(applicationContext)
+            }
             "apps" -> policy.apps()
             "suspend" -> policy.suspendApp(string("packageName"), bool("blocked"))
             "clear" -> queue.clearHistory()

@@ -107,6 +107,29 @@ class FamilyRelayTest {
         assertFalse(::connection.isInitialized)
     }
 
+    @Test fun waitsOnlyForAuthenticatedAnswersOnTheOriginalRelay() {
+        val tag = "\"" + "b".repeat(64) + "\""
+        val client = relay()
+        client.configure(base, "")
+        val auth = "a".repeat(64)
+        status = 304
+        assertThrows(IllegalArgumentException::class.java) {
+            client.waitForAnswers(id, auth, base, "$tag\n")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            client.waitForAnswers(id, auth, "https://other.example", tag)
+        }
+        assertFalse(::connection.isInitialized)
+        assertEquals(FamilyRelay.Answers(emptyList(), tag), client.waitForAnswers(id, auth, base, tag))
+        assertEquals("$base/v1/$id/answers", connection.url.toString())
+        assertEquals("Familly $auth", connection.getRequestProperty("Authorization"))
+        assertEquals("wait=20", connection.getRequestProperty("Prefer"))
+        assertEquals(tag, connection.getRequestProperty("If-None-Match"))
+        assertTrue(connection.readTimeout > 20_000)
+        assertTrue(connection.closed)
+        assertThrows(IllegalStateException::class.java) { client.waitForAnswers(id, auth, base, null) }
+    }
+
     @Test fun rejectRedirectsAuthFailuresAndUnboundedResponses() {
         relay().configure(base, token)
         for (code in listOf(302, 401, 200)) {
