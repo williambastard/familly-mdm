@@ -57,6 +57,32 @@ final class ParentRelayTests: XCTestCase {
   }
 
   @MainActor
+  func testDeviceAccessSendsImmediatelyAndPersistsUntilConfirmation() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice(), network: session)
+    let password = "un mot de passe"
+    _ = try await control.handle("create", ["password": password])
+    _ = try await control.handle("relay", ["server": relayBase, "token": relayToken])
+    _ = try await control.handle("addChild", [
+      "name": "Enfant", "code": "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45",
+    ])
+    let action: [String: Any] = ["channels": [pairedChannel], "blocked": true]
+    let sent = expectation(forNotification: accessSent, object: nil)
+    _ = try await control.handle("setChildAccess", action)
+    await fulfillment(of: [sent], timeout: 2)
+    let saved = try await store.unlock(password)
+    XCTAssertEqual(saved.data.inbox.children.first?["accessPending"] as? Bool, true)
+    XCTAssertEqual(saved.data.inbox.children.first?["accessBlocked"] as? Bool, true)
+    control.lock()
+    do {
+      _ = try await control.handle("setChildAccess", action)
+      XCTFail("Session verrouillée")
+    } catch is ParentError {}
+  }
+
+  @MainActor
   func testRespondSavesAndSendsWithoutSync() async throws {
     let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
     let payload = try JSONSerialization.data(withJSONObject: [
@@ -255,6 +281,8 @@ private final class TestPushDevice: PushDevice {
   func unregister() { removals += 1 }
 }
 
+private let accessSent = Notification.Name("StubRelay.accessSent")
+
 private final class StubRelay: URLProtocol {
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -274,6 +302,10 @@ private final class StubRelay: URLProtocol {
       headers["Content-Type"] = "application/octet-stream"
     }
     switch url.path {
+    case "/family/v1/\(pairedChannel)/answers/ac000000000000000000000000000001":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      NotificationCenter.default.post(name: accessSent, object: nil)
+      status = 204
     case "/family/v1/\(pairedChannel)/answers/00f3c78fb10b40738dbd90b3423f7f2c",
          "/family/offline/v1/\(pairedChannel)/answers/00f3c78fb10b40738dbd90b3423f7f2c":
       XCTAssertEqual(request.httpMethod, "PUT")

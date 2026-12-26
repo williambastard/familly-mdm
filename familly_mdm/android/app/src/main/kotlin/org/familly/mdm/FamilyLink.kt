@@ -72,6 +72,22 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
 
+    fun automaticUpdates(rule: AutomaticUpdates): String {
+        require(rule.version > 0)
+        return seal("automatic-updates", JSONObject()
+            .put("version", rule.version).put("allowed", rule.allowed))
+    }
+
+    fun latestUpdates(messages: List<String>): AutomaticUpdates? = messages.mapNotNull { token ->
+        runCatching {
+            val body = open("automatic-updates", token)
+            val version = body.get("version")
+            require(version is Int || version is Long)
+            AutomaticUpdates((version as Number).toLong(), body.get("allowed") as Boolean)
+                .takeIf { it.version > 0 }
+        }.getOrNull()
+    }.maxByOrNull { it.version }
+
     fun deviceAccess(access: DeviceAccess, receipt: Boolean = false): String {
         require(access.version > 0)
         return seal(if (receipt) "device-access-state" else "device-access",
@@ -130,7 +146,11 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val numbers = time.getJSONArray("numbers")
         require(numbers.length() <= 20)
         val cleanNumbers = (0 until numbers.length()).map { numbers.getString(it) }
-        return mapOf("protected" to body.getBoolean("protected"), "time" to mapOf(
+        val updates = if (body.has("autoUpdates")) AutomaticUpdates(
+            body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean,
+        ) else AutomaticUpdates()
+        return mapOf("protected" to body.getBoolean("protected"),
+            "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
             "minutes" to time.getInt("minutes"), "numbers" to cleanNumbers,
             "level" to time.getInt("level"), "bonus" to time.getInt("bonus"),
             "repeat" to time.getBoolean("repeat"), "filter" to time.optBoolean("filter", false),

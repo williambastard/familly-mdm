@@ -16,6 +16,54 @@ final class ParentInboxTests: XCTestCase {
     + "rWqBR1gArAVXG9d6GZX6mxwxmA91Aia2UOzV4j8Fr55iWMZEwY2D-D5Jd6aHXcRhewjpX69Jks-q4xT-"
     + "7Oye-xdecwD8rEio8PqPFqIIM073If4mU8o"
 
+  func testDeviceAccessValidatesAllTargetsAndConfirmsOnlyTheLatestCommand() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Alice", code: code)
+    let otherKey = Data(16...31)
+    let other = SHA256.hash(data: otherKey).prefix(16).map { String(format: "%02x", $0) }.joined()
+    try inbox.addChild(name: "Basile", code: otherKey.map { String(format: "%02x", $0) }.joined() + other.prefix(4))
+    for bad in [[], [channel, "unknown"], Array(repeating: channel, count: 11)] {
+      XCTAssertThrowsError(try inbox.setChildAccess(channels: bad, blocked: true))
+      XCTAssertNil(try inbox.accessCommand(channel: channel))
+    }
+
+    try inbox.setChildAccess(channels: [channel, other], blocked: true)
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    let block = try XCTUnwrap(inbox.accessCommand(channel: channel))
+    XCTAssertEqual(block.id, "ac000000000000000000000000000001")
+    XCTAssertTrue(block.message.hasPrefix("F1.\(channel)."))
+    XCTAssertTrue(try XCTUnwrap(inbox.accessCommand(channel: other)).message.hasPrefix("F1.\(other)."))
+    XCTAssertTrue(try inbox.syncAccess(channel: channel, requests: [block.message], answers: []).retry)
+    XCTAssertFalse(try inbox.syncAccess(channel: channel, requests: [], answers: [block.message]).retry)
+    let key = SymmetricKey(data: Data(0...15))
+    func receipt(for command: String, blocked: Bool) throws -> String {
+      var payload = String(command.dropFirst(36)).replacingOccurrences(of: "-", with: "+")
+        .replacingOccurrences(of: "_", with: "/")
+      while !payload.count.isMultiple(of: 4) { payload.append("=") }
+      let box = try AES.GCM.SealedBox(combined: XCTUnwrap(Data(base64Encoded: payload)))
+      let body = try AES.GCM.open(box, using: key, authenticating: Data("familly/1/\(channel)/device-access".utf8))
+      let row = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+      XCTAssertEqual(row["blocked"] as? Bool, blocked)
+      XCTAssertNotNil(row["version"] as? Int64)
+      let result = try AES.GCM.seal(body, using: key,
+        authenticating: Data("familly/1/\(channel)/device-access-state".utf8))
+      return "F1.\(channel)." + (try XCTUnwrap(result.combined)).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    }
+    let oldReceipt = try receipt(for: block.message, blocked: true)
+    try inbox.setChildAccess(channels: [channel], blocked: false)
+    XCTAssertTrue(try inbox.syncAccess(channel: channel, requests: [oldReceipt], answers: [block.message]).retry)
+    let release = try XCTUnwrap(inbox.accessCommand(channel: channel))
+    let confirmation = try receipt(for: release.message, blocked: false)
+    XCTAssertTrue(try inbox.syncAccess(channel: channel, requests: [confirmation, oldReceipt], answers: []).changed)
+    XCTAssertNil(try inbox.accessCommand(channel: channel))
+    XCTAssertEqual(inbox.children[0]["accessBlocked"] as? Bool, false)
+    XCTAssertEqual(inbox.children[0]["accessPending"] as? Bool, false)
+    XCTAssertEqual(inbox.children[1]["accessBlocked"] as? Bool, true)
+    XCTAssertEqual(inbox.children[1]["accessPending"] as? Bool, true)
+  }
+
   func testAndroidRequestAndBothAnswers() throws {
     for approve in [false, true] {
       var inbox = ParentInbox()

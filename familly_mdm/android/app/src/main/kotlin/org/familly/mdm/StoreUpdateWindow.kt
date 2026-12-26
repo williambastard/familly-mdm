@@ -1,0 +1,99 @@
+package org.familly.mdm
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.BatteryManager
+import android.os.PowerManager
+import android.os.SystemClock
+import android.os.UserManager
+import android.util.Log
+
+/**
+ * Android checks DISALLOW_INSTALL_APPS before it knows whether the store is
+ * replacing a package. Only the foreground service listening for wake and
+ * package events may start a maintenance window. Serialized by FamilyPolicy.
+ */
+@Suppress("DEPRECATION")
+internal class StoreUpdateWindow(private val context: Context) {
+    companion object {
+        const val EXPIRE = "org.familly.mdm.EXPIRE_STORE_UPDATES"
+        private const val BASELINE = "installed"
+    }
+
+    private val state = context.getSharedPreferences("store_updates", Context.MODE_PRIVATE)
+    private val dpm = context.getSystemService(DevicePolicyManager::class.java)
+    private val admin = ComponentName(context, FamilyAdminReceiver::class.java)
+    private val pm = context.packageManager
+    private val alarm get() = PendingIntent.getBroadcast(context, 0,
+        Intent(context, PlayInstallGateReceiver::class.java).setAction(EXPIRE),
+        PendingIntent.FLAG_IMMUTABLE)
+    val active get() = state.contains(BASELINE)
+
+    fun eligible(rule: AutomaticUpdates, protected: Boolean) = rule.permitsStoreUpdates(
+        protected, context.getSystemService(PowerManager::class.java).isInteractive,
+        context.getSystemService(BatteryManager::class.java).isCharging)
+
+    // Include preinstalled Google apps, suspended apps and packages without a launcher.
+    // A reinstall after removal has a new firstInstallTime.
+    private fun inventory() = pm.getInstalledPackages(0).associate {
+        it.packageName to "${it.packageName}:${it.firstInstallTime}"
+    }
+
+    fun open() {
+        if (active) return
+        val before = inventory()
+        check(context.packageName in before)
+        check(state.edit().putStringSet(BASELINE, before.values.toSet()).commit())
+        try {
+            // Backup if the service dies. The normal close happens on SCREEN_ON.
+            context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 30 * 60_000L, alarm)
+            if (context.getSystemService(PowerManager::class.java).isInteractive) {
+                close(true)
+                return
+            }
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
+            check(context.getSystemService(UserManager::class.java)
+                .hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY))
+        } catch (e: Exception) {
+            close(true)
+            throw e
+        }
+    }
+
+    fun close(protected: Boolean) {
+        val before = state.getStringSet(BASELINE, null) ?: return
+        if (protected) {
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
+            check(context.getSystemService(UserManager::class.java)
+                .hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS))
+            // Recover even when Android missed a broadcast or restarted the process.
+            for ((name, identity) in inventory()) if (identity !in before) checkNewPackage(name)
+        }
+        check(state.edit().remove(BASELINE).commit())
+        context.getSystemService(AlarmManager::class.java).cancel(alarm)
+    }
+
+    fun checkNewPackage(name: String) {
+        if (name == context.packageName) return
+        val app = try {
+            pm.getApplicationInfo(name, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return
+        }
+        // Never disable an OS component. A Google-looking package name alone is no exemption.
+        if (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
+            pm.getInstallerPackageName(name) == context.packageName || pm.isPackageSuspended(name)) return
+        // A newly installed app stays unavailable until a parent enables it in Applications.
+        if (dpm.setPackagesSuspended(admin, arrayOf(name), true).isNotEmpty()) {
+            Log.e("FamillyMDM", "Android a refusé la suspension d’une nouvelle application.")
+            error("Vérifiez les applications installées avant de rendre le téléphone.")
+        }
+    }
+}

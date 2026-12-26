@@ -67,12 +67,13 @@ internal class ManagedUpdate(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    fun run() {
+    fun run(manual: Boolean = false) {
         if (!available(policy) || !running.compareAndSet(false, true)) return
         try {
             val current = installed()
             val release = checkManifest(current) ?: return
-            if (Thread.currentThread().isInterrupted || !policy.guarded) return
+            if (Thread.currentThread().isInterrupted || !policy.enabled ||
+                (!manual && !policy.automaticUpdates.allowed)) return
 
             // Only our own package can be the target of an update session. Leave approvals alone.
             for (info in installer.mySessions) {
@@ -87,8 +88,11 @@ internal class ManagedUpdate(private val context: Context) {
                 val archive = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES))
                 require(archive.splitNames.isNullOrEmpty())
                 release.verifyArchive(archive.identity())
-                if (Thread.currentThread().isInterrupted || !policy.guarded || installed() != current) return
-                install(release, apk)
+                if (Thread.currentThread().isInterrupted || installed() != current ||
+                    (!manual && !policy.automaticUpdates.allowed)) return
+                policy.closeStoreUpdates()
+                if (!policy.guarded) return
+                install(release, apk, manual)
             } finally {
                 apk.delete()
             }
@@ -111,7 +115,7 @@ internal class ManagedUpdate(private val context: Context) {
             flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
     }
 
-    private fun install(release: ManagedRelease, apk: File) {
+    private fun install(release: ManagedRelease, apk: File, manual: Boolean) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             setSize(release.sizeBytes)
@@ -132,7 +136,8 @@ internal class ManagedUpdate(private val context: Context) {
                     check(digest.digest().updateHex() == release.sha256)
                     session.fsync(output)
                 }
-                check(!Thread.currentThread().isInterrupted && policy.guarded)
+                check(!Thread.currentThread().isInterrupted && policy.guarded &&
+                    (manual || policy.automaticUpdates.allowed))
                 val callback = Intent(context, ManagedUpdateResultReceiver::class.java)
                     .setData(Uri.parse("familly://update/$id"))
                 // Android fills in the session ID and status on this explicit, private callback.

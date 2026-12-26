@@ -26,7 +26,7 @@ private val optionalSystemApps = setOf(
     "com.android.chrome", "com.google.android.youtube", "com.google.android.apps.youtube.music",
     "com.google.android.videos", "com.google.android.play.games", "com.google.android.apps.books",
     "com.google.android.music", "com.google.android.apps.magazines",
-    "com.google.android.gm", "com.google.android.apps.photos", "com.google.android.apps.maps",
+    "com.google.android.gm", "com.google.android.apps.maps",
     "com.google.android.apps.tachyon", "com.google.android.apps.docs", "com.google.android.keep",
     "com.google.android.apps.docs.editors.docs", "com.google.android.apps.docs.editors.sheets",
     "com.google.android.apps.docs.editors.slides", "com.google.android.apps.podcasts",
@@ -36,7 +36,7 @@ private val optionalSystemApps = setOf(
 internal fun cleanupAction(
     name: String, flags: Int, category: Int, launchable: Boolean, essential: Set<String>,
 ): CleanupAction = when {
-    name == "com.android.vending" || name in essential -> CleanupAction.KEEP
+    name == "com.android.vending" || name in photoPackages || name in essential -> CleanupAction.KEEP
     flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 ->
         CleanupAction.REMOVE
     launchable && (name in optionalSystemApps || category == ApplicationInfo.CATEGORY_GAME ||
@@ -66,6 +66,7 @@ internal class InitialCleanup(private val context: Context) {
         add(context.packageName)
         add("com.google.android.gms")
         add("com.google.android.gsf")
+        addAll(systemPhotoPackages(pm))
         dpm.activeAdmins.orEmpty().forEach { add(it.packageName) }
         dpm.getAlwaysOnVpnPackage(admin)?.let(::add)
         val telecom = context.getSystemService(TelecomManager::class.java)
@@ -151,6 +152,9 @@ internal class InitialCleanup(private val context: Context) {
 
     fun summary(): String = cleanupSummary(results.all, System.currentTimeMillis())
     fun wasHidden(name: String) = results.getString(name, null) == HIDDEN
+    fun markRestored(name: String) {
+        if (wasHidden(name)) results.edit().remove(name).apply()
+    }
 }
 
 internal fun cleanupSummary(results: Map<String, *>, now: Long): String {

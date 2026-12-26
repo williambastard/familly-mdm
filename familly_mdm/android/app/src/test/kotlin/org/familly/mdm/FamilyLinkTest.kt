@@ -27,6 +27,18 @@ class FamilyLinkTest {
         assertThrows(IllegalArgumentException::class.java) { parent.deviceAccess(DeviceAccess()) }
     }
 
+    @Test fun acceptsAccessCommandsFromFamillyParentOnIOS() {
+        // Generated with ParentInbox.accessCommand using the same test key as ParentInboxTests.
+        val phone = FamilyLink.parse("0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+        val block = "F1.be45cb2605bf36bebde684841a28f0fd." +
+            "8WIALnWVyUVi0VAw1gBl-FF00C4bNkJjpKygIKRuyyMfzp-7a3k56EPvwcOAIRWJW6wH3DHgbMTpsLTBoRqm37w3sC8"
+        val release = "F1.be45cb2605bf36bebde684841a28f0fd." +
+            "aGc-Bz5ADEukaZqKfkoHz3I90CZRSV5eLMY32Pi-AIIx8B5Eoeq1QVQELsS-k2ySpLDCXIk4EuecqOMl6Jq464Al_V7O"
+        assertEquals(true, phone.latestAccess(listOf(block))?.blocked)
+        assertEquals(false, phone.latestAccess(listOf(release, block))?.blocked)
+        assertNull(phone.latestAccess(listOf(block, release), receipt = true))
+    }
+
     @Test fun acceptsBothDecisionsForThePairedPhone() {
         for (allowed in listOf(true, false)) {
             assertEquals("a" to allowed, child.readAnswer(answer(allowed), listOf(row), now))

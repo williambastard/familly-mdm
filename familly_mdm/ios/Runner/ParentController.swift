@@ -174,6 +174,16 @@ final class ParentController {
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
+    case "setChildUpdates":
+      let channel = try string("channel")
+      guard let allowed = arguments["allowed"] as? Bool, let relay = next.data.relay else {
+        throw ParentError("Vérifiez le relais familial et le réglage des mises à jour.")
+      }
+      try next.data.inbox.setChildUpdates(channel: channel, allowed: allowed)
+      try save(next)
+      try await sendUpdates(channel: channel, inbox: next.data.inbox, relay: relay)
+      _ = try requireSession(started)
+      return nil
     case "setChildAccess":
       guard let channels = arguments["channels"] as? [String],
         let blocked = arguments["blocked"] as? Bool, let relay = next.data.relay else {
@@ -310,6 +320,12 @@ final class ParentController {
     }
   }
 
+  private func sendUpdates(channel: String, inbox: ParentInbox, relay: ParentRelay) async throws {
+    guard let command = try inbox.updatesCommand(channel: channel) else { return }
+    let auth = try inbox.relayCredential(channel: channel)
+    try await relay.put(channel: channel, id: command.id, message: command.message, auth: auth, session: network)
+  }
+
   private func sendAccess(channel: String, inbox: ParentInbox, relay: ParentRelay) async throws {
     guard let command = try inbox.accessCommand(channel: channel) else { return }
     let auth = try inbox.relayCredential(channel: channel)
@@ -340,7 +356,12 @@ final class ParentController {
     let deliveredPolicies = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
     _ = try requireSession(started)
     let access = try next.data.inbox.syncAccess(channel: channel, requests: messages, answers: deliveredPolicies)
-    if access.changed { try save(next) }
+    let updates = try next.data.inbox.syncUpdates(channel: channel, answers: deliveredPolicies)
+    if access.changed || updates.changed { try save(next) }
+    if updates.retry {
+      try await sendUpdates(channel: channel, inbox: next.data.inbox, relay: relay)
+      _ = try requireSession(started)
+    }
     if access.retry {
       try await sendAccess(channel: channel, inbox: next.data.inbox, relay: relay)
       _ = try requireSession(started)

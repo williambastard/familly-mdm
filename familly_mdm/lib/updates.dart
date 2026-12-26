@@ -25,6 +25,41 @@ class LastCheck extends StatelessWidget {
   }
 }
 
+class AutomaticUpdatesTile extends StatelessWidget {
+  const AutomaticUpdatesTile({
+    super.key,
+    required this.allowed,
+    required this.onChanged,
+    this.pending = false,
+    this.protected = true,
+    this.remote = false,
+  });
+
+  final bool allowed;
+  final bool pending;
+  final bool protected;
+  final bool remote;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    contentPadding: remote ? EdgeInsets.zero : null,
+    title: const Text('Mises à jour automatiques'),
+    subtitle: Text([
+      if (pending) 'En attente de confirmation du téléphone.',
+      if (remote && onChanged == null)
+        'Configurez le relais familial.'
+      else if (!protected)
+        'Activez le contrôle des installations pour appliquer ce choix.'
+      else
+        'Applications déjà installées, y compris les applications Google et Familly MDM. '
+            'Les boutiques peuvent les mettre à jour pendant la charge, écran éteint.',
+    ].join('\n')),
+    value: allowed,
+    onChanged: onChanged,
+  );
+}
+
 class AppUpdatePanel extends StatelessWidget {
   const AppUpdatePanel({
     super.key,
@@ -32,6 +67,7 @@ class AppUpdatePanel extends StatelessWidget {
     required this.status,
     required this.owner,
     required this.guarded,
+    required this.autoUpdates,
     required this.checking,
     required this.onCheck,
   });
@@ -40,6 +76,7 @@ class AppUpdatePanel extends StatelessWidget {
   final RowData status;
   final bool owner;
   final bool guarded;
+  final bool autoUpdates;
   final bool checking;
   final VoidCallback onCheck;
 
@@ -59,9 +96,11 @@ class AppUpdatePanel extends StatelessWidget {
             Text(
               !owner
                   ? 'Installation manuelle de l’APK.'
-                  : guarded
+                  : !guarded
+                  ? 'Installation en pause tant que le contrôle des installations est désactivé.'
+                  : autoUpdates
                   ? 'Installation automatique des mises à jour signées.'
-                  : 'Installation en pause tant que le contrôle des installations est désactivé.',
+                  : 'Installation sur votre demande uniquement.',
             ),
             if (checked) ...[
               const SizedBox(height: 8),

@@ -105,6 +105,8 @@ internal class RemoteApprovals(private val context: Context) {
             .getOrDefault(emptyMap())
         val access = childAccess(channel)
         mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings,
+            "autoUpdates" to childUpdates(channel).allowed,
+            "autoUpdatesPending" to prefs.getBoolean("updatesPending:$channel", false),
             "accessBlocked" to access.blocked, "accessPending" to prefs.getBoolean("accessPending:$channel", false))
     }
     fun relayCredential(channel: String) = peer(channel).relayCredential
@@ -194,9 +196,33 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
 
+    private var lastUpdatesReport: AutomaticUpdates? = null
+
+    private fun reportSettings(link: FamilyLink, policy: FamilyPolicy) {
+        val updates = policy.automaticUpdates
+        val report = link.deviceState(mapOf("protected" to policy.enabled,
+            "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
+            "time" to ScreenTime.snapshot(context, true)))
+        relay.put(link.channel, "requests", "00000000000000000000000000000002", report, link.relayCredential)
+        lastUpdatesReport = updates
+    }
+
+    fun applyUpdates(link: FamilyLink, answers: List<String>, report: Boolean = true) {
+        val command = link.latestUpdates(answers) ?: return
+        if (!ScreenTime.managed(context)) return
+        val policy = FamilyPolicy(context)
+        if (command.version > policy.automaticUpdates.version) {
+            policy.setAutomaticUpdates(command)
+            ScreenTimeService.refresh(context)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { MainActivity.foreground?.requestsChanged() }
+        }
+        if (report && lastUpdatesReport != policy.automaticUpdates) reportSettings(link, policy)
+    }
+
     fun syncChild(requestsOnly: Boolean = false) {
         val link = local()
         val answers = relay.get(link.channel, "answers", link.relayCredential)
+        applyUpdates(link, answers, report = requestsOnly)
         applyAccess(link, answers)
         if (!requestsOnly) {
             val familyPolicy = FamilyPolicy(context)
@@ -246,9 +272,7 @@ internal class RemoteApprovals(private val context: Context) {
         if (familyPolicy.owner) {
             val inventory = familyPolicy.apps()
             relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
-            val time = ScreenTime.snapshot(context, true)
-            relay.put(link.channel, "requests", "00000000000000000000000000000002",
-                link.deviceState(mapOf("protected" to familyPolicy.enabled, "time" to time)), link.relayCredential)
+            reportSettings(link, familyPolicy)
         }
     }
 
@@ -262,6 +286,9 @@ internal class RemoteApprovals(private val context: Context) {
             }
             for (token in requests) {
                 val report = runCatching { peer(channel).readDeviceState(token) }.getOrNull() ?: continue
+                val updates = AutomaticUpdates((report["autoUpdatesVersion"] as Number).toLong(),
+                    report["autoUpdates"] as Boolean)
+                if (updates.version >= childUpdates(channel).version) saveUpdates(channel, updates, pending = false)
                 appRules.edit().putString("device-state:$channel", JSONObject(report).toString()).apply()
             }
             val stored = JSONObject(appRules.getString("rules:$channel", "{}")!!)
@@ -269,6 +296,13 @@ internal class RemoteApprovals(private val context: Context) {
             val version = appRules.getLong("version:$channel", 0L).coerceAtLeast(1L)
             val policyId = "${version.toString(16).padStart(32, '0').takeLast(32)}"
             val delivered = relay.get(channel, "answers", credential)
+            val sent = peer(channel).latestUpdates(delivered)
+            val updates = childUpdates(channel)
+            if (sent != null && sent.version > updates.version) {
+                saveUpdates(channel, sent, pending = true)
+            } else if (prefs.getBoolean("updatesPending:$channel", false) && sent != updates) {
+                sendUpdates(peer(channel), updates)
+            }
             syncAccess(peer(channel), requests, delivered)
             if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
                 relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version), credential)
@@ -313,6 +347,28 @@ internal class RemoteApprovals(private val context: Context) {
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {
         error("Choisissez un téléphone enfant pour modifier cette application.")
+    }
+
+    private fun childUpdates(channel: String) = AutomaticUpdates(
+        prefs.getLong("updatesVersion:$channel", 0), prefs.getBoolean("updatesAllowed:$channel", true))
+
+    private fun saveUpdates(channel: String, updates: AutomaticUpdates, pending: Boolean) {
+        check(prefs.edit().putLong("updatesVersion:$channel", updates.version)
+            .putBoolean("updatesAllowed:$channel", updates.allowed)
+            .putBoolean("updatesPending:$channel", pending).commit())
+    }
+
+    private fun sendUpdates(link: FamilyLink, updates: AutomaticUpdates) {
+        relay.put(link.channel, "answers", AutomaticUpdates.MESSAGE_ID,
+            link.automaticUpdates(updates), link.relayCredential)
+    }
+
+    fun setChildUpdates(channel: String, allowed: Boolean) {
+        check(relay.configured) { "Configurez le relais familial." }
+        val link = peer(channel)
+        val updates = childUpdates(channel).next(allowed)
+        saveUpdates(channel, updates, pending = true)
+        sendUpdates(link, updates)
     }
 
     private fun childAccess(channel: String) = DeviceAccess(

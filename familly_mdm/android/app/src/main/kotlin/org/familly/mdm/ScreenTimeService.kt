@@ -42,13 +42,37 @@ class ScreenTimeService : Service() {
     private val admin by lazy { ComponentName(this, FamilyAdminReceiver::class.java) }
     private val policy by lazy { getSystemService(DevicePolicyManager::class.java) }
     private val activities by lazy { getSystemService(ActivityManager::class.java) }
+    private val installations by lazy { FamilyPolicy(applicationContext) }
     private var locked: Boolean? = null
     private var accessBlocked: Boolean? = null
     private var lastFilter: Boolean? = null
     private val wake = Runnable { update() }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT, Intent.ACTION_SHUTDOWN,
+                Intent.ACTION_POWER_DISCONNECTED -> updateStores(close = true)
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_POWER_CONNECTED -> updateStores()
+            }
             update(pause = intent.action == Intent.ACTION_SCREEN_OFF || intent.action == Intent.ACTION_SHUTDOWN)
+        }
+    }
+
+    private val packages = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_PACKAGE_ADDED ||
+                intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            val name = intent.data?.schemeSpecificPart ?: return
+            runCatching { installations.packageAdded(name) }.onFailure { updateStores(close = true) }
+        }
+    }
+
+    private fun updateStores(close: Boolean = false) {
+        try {
+            if (close) installations.closeStoreUpdates() else installations.refreshStoreUpdates()
+        } catch (e: Exception) {
+            Log.e(TAG, "Erreur de protection des installations.", e)
+            warning = "Vérifiez le contrôle des installations et les applications installées."
         }
     }
 
@@ -69,6 +93,8 @@ class ScreenTimeService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -76,18 +102,24 @@ class ScreenTimeService : Service() {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, filter)
+        val added = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(packages, added, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(packages, added)
         // Resume waiting for pending approvals after a reboot or process restart.
         val context = applicationContext
         MainActivity.worker.execute { PlaySyncJob.refresh(context) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ScreenTime.managed(this)) updateStores()
         update()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        updateStores(close = true)
         handler.removeCallbacks(wake)
+        unregisterReceiver(packages)
         unregisterReceiver(receiver)
         super.onDestroy()
     }

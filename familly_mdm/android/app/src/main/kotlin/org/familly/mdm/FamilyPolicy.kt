@@ -17,6 +17,21 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 
+// Opening the store or allowing installations must never unlock the phone's settings.
+internal fun managedRestrictions(installationsBlocked: Boolean, debug: Boolean, sdk: Int) = buildMap {
+    put(UserManager.DISALLOW_FACTORY_RESET, true)
+    put(UserManager.DISALLOW_NETWORK_RESET, true)
+    put(UserManager.DISALLOW_AIRPLANE_MODE, true)
+    put(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, true)
+    put(UserManager.DISALLOW_INSTALL_APPS, installationsBlocked)
+    put(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, installationsBlocked)
+    put(UserManager.DISALLOW_ADD_USER, installationsBlocked)
+    // Newer Android versions already prevent adding managed profiles on fully managed devices.
+    @Suppress("DEPRECATION")
+    if (sdk == 29) put(UserManager.DISALLOW_ADD_MANAGED_PROFILE, installationsBlocked)
+    if (!debug) put(UserManager.DISALLOW_DEBUGGING_FEATURES, installationsBlocked)
+}
+
 /** This policy never targets the user's personal profile from a work profile. */
 class FamilyPolicy(private val context: Context) {
     companion object {
@@ -32,6 +47,41 @@ class FamilyPolicy(private val context: Context) {
     private val pm = context.packageManager
     private val settings = context.getSharedPreferences("policy", Context.MODE_PRIVATE)
     private val playInstall = context.getSharedPreferences("play_install", Context.MODE_PRIVATE)
+    private val storeUpdates = StoreUpdateWindow(context)
+
+    internal val automaticUpdates get() = AutomaticUpdates(
+        settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true))
+
+    internal fun setAutomaticUpdates(rule: AutomaticUpdates) = synchronized(FamilyPolicy::class.java) {
+        requireOwner()
+        if (rule.version <= automaticUpdates.version) return@synchronized
+        if (!rule.allowed) closeStoreUpdates()
+        check(settings.edit().putLong("autoUpdatesVersion", rule.version)
+            .putBoolean("autoUpdates", rule.allowed).commit())
+    }
+
+    internal fun refreshStoreUpdates() = synchronized(FamilyPolicy::class.java) {
+        if (!owner) return@synchronized
+        if (!storeUpdates.eligible(automaticUpdates, enabled)) {
+            closeStoreUpdates()
+        } else if (guarded && !playInstall.contains("packageName")) {
+            storeUpdates.open()
+        }
+    }
+
+    internal fun closeStoreUpdates() = synchronized(FamilyPolicy::class.java) {
+        if (owner && storeUpdates.active) storeUpdates.close(enabled)
+    }
+
+    internal fun packageAdded(name: String) = synchronized(FamilyPolicy::class.java) {
+        if (owner && name in photoPackages) protectPhotoApp(name)
+        if (!enabled) return@synchronized
+        if (playInstall.getString("packageName", null) == name) {
+            completeApprovedPlayInstall(name)
+        } else if (storeUpdates.active) {
+            storeUpdates.checkNewPackage(name)
+        }
+    }
 
     val owner get() = dpm.isDeviceOwnerApp(context.packageName)
     val debug get() = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -41,16 +91,6 @@ class FamilyPolicy(private val context: Context) {
         users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) &&
         (debug || users.hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES))
 
-    private val rules get() = buildList {
-        add(UserManager.DISALLOW_INSTALL_APPS)
-        add(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
-        add(UserManager.DISALLOW_ADD_USER)
-        // Android already prevents adding managed and private profiles on fully managed devices.
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT == 29) add(UserManager.DISALLOW_ADD_MANAGED_PROFILE)
-        if (!debug) add(UserManager.DISALLOW_DEBUGGING_FEATURES)
-    }
-
     private fun requireOwner() = check(owner) {
         "Android doit désigner Familly MDM comme propriétaire de l’appareil."
     }
@@ -58,10 +98,40 @@ class FamilyPolicy(private val context: Context) {
     fun restore() {
         // Checking the app version is independent of device ownership and installation rights.
         ManagedUpdateJob.configure(context)
-        if (owner) {
+        if (owner) synchronized(FamilyPolicy::class.java) {
             // A reboot or app replacement ends any interactive Play install window.
-            applyRestrictions()
-            clearPlayInstallWindow()
+            try {
+                applyRestrictions()
+            } finally {
+                closeStoreUpdates()
+                clearPlayInstallWindow()
+                for (name in photoPackages + systemPhotoPackages(pm)) protectPhotoApp(name)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun protectPhotoApp(name: String) {
+        try {
+            val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            val cleanup = InitialCleanup(context)
+            if (cleanup.wasHidden(name) && dpm.isApplicationHidden(admin, name)) {
+                check(dpm.setApplicationHidden(admin, name, false))
+            } else if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
+                // QR provisioning can leave an OEM gallery on the system image only.
+                if (app.flags and ApplicationInfo.FLAG_SYSTEM == 0) return
+                if (guarded) withInstallPermission { dpm.enableSystemApp(admin, name) }
+                else dpm.enableSystemApp(admin, name)
+            }
+            if (!dpm.isUninstallBlocked(admin, name)) dpm.setUninstallBlocked(admin, name, true)
+            if (pm.isPackageSuspended(name)) {
+                check(dpm.setPackagesSuspended(admin, arrayOf(name), false).isEmpty())
+            }
+            cleanup.markRestored(name)
+        } catch (_: PackageManager.NameNotFoundException) {
+            // Only protect apps that exist on this model. Never download an APK here.
+        } catch (e: RuntimeException) {
+            Log.e("FamillyMDM", "Impossible de protéger l’application photo $name.", e)
         }
     }
 
@@ -69,16 +139,27 @@ class FamilyPolicy(private val context: Context) {
         requireOwner()
         val active = enabled
         val current = dpm.getUserRestrictions(admin)
-        for (rule in rules) {
-            if (active == current.getBoolean(rule)) continue
-            if (active) dpm.addUserRestriction(admin, rule)
-            else dpm.clearUserRestriction(admin, rule)
+        val rules = managedRestrictions(active, debug, Build.VERSION.SDK_INT)
+        for ((rule, required) in rules) {
+            if (required == current.getBoolean(rule)) continue
+            try {
+                if (required) dpm.addUserRestriction(admin, rule)
+                else dpm.clearUserRestriction(admin, rule)
+            } catch (e: RuntimeException) {
+                // Still apply the other rules if a manufacturer rejects one.
+                Log.e("FamillyMDM", "Restriction refusée par Android : $rule", e)
+            }
         }
-        check(!active || guarded) { "Android n’a pas activé le blocage des installations." }
+        val applied = dpm.getUserRestrictions(admin)
+        check(rules.all { (rule, required) -> applied.getBoolean(rule) == required &&
+            (!required || users.hasUserRestriction(rule)) }) {
+            "Android n’a pas appliqué toutes les restrictions du téléphone."
+        }
     }
 
-    fun setProtection(active: Boolean) {
+    fun setProtection(active: Boolean) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
+        closeStoreUpdates()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
         clearPlayInstallWindow()
@@ -97,14 +178,16 @@ class FamilyPolicy(private val context: Context) {
             if (dpm.isApplicationHidden(admin, name) && InitialCleanup(context).wasHidden(name)) {
                 if (!dpm.setApplicationHidden(admin, name, false)) return@synchronized false
             } else if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
-                if (!dpm.installExistingPackage(admin, name)) return@synchronized false
+                val restored = withInstallPermission { dpm.installExistingPackage(admin, name) }
+                if (!restored) return@synchronized false
             }
             val installed = pm.getApplicationInfo(name, 0)
             installed.enabled && installed.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
                 !dpm.isApplicationHidden(admin, name)
         } catch (_: PackageManager.NameNotFoundException) {
             false
-        } catch (_: RuntimeException) {
+        } catch (e: RuntimeException) {
+            if (!guarded) throw e
             false
         }
     }
@@ -112,6 +195,7 @@ class FamilyPolicy(private val context: Context) {
     /** A local click on the exact Play listing approved by a parent grants a short install window. */
     fun allowApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
+        closeStoreUpdates()
         check(PlayStore.validPackage(packageName)) { "Fiche Google Play invalide." }
         check(ApkQueue(context).list().any {
             it["source"] == "play" && it["packageName"] == packageName && it["status"] == "approved"
@@ -172,16 +256,18 @@ class FamilyPolicy(private val context: Context) {
             .set(AlarmManager.ELAPSED_REALTIME_WAKEUP, expiresAt, pending)
     }
 
-    // Android also rejects the owner's createSession() under DISALLOW_INSTALL_APPS.
-    // Restore it before writing any bytes. Other restrictions stay in effect.
+    // Both createSession and installExistingPackage reject DISALLOW_INSTALL_APPS.
+    // Only the single Android call runs here, never a download or a store intent.
     fun openSession(params: PackageInstaller.SessionParams): Int =
+        withInstallPermission { pm.packageInstaller.createSession(params) }
+
+    private fun <T> withInstallPermission(action: () -> T): T =
         synchronized(FamilyPolicy::class.java) {
             requireOwner()
             check(guarded) { "Réactivez le contrôle des installations pour traiter cette demande." }
-            val installer = pm.packageInstaller
             try {
                 dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
-                installer.createSession(params)
+                action()
             } finally {
                 dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
                 check(guarded) { "Vérifiez immédiatement la protection des installations." }
@@ -195,7 +281,8 @@ class FamilyPolicy(private val context: Context) {
         return pm.queryIntentActivities(launcher, 0)
             .map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }
-            .filter { it.packageName != context.packageName && it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+            .filter { it.packageName != context.packageName && it.packageName !in photoPackages &&
+                it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
             .sortedBy { it.loadLabel(pm).toString().lowercase() }
             .map {
                 mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),
@@ -258,6 +345,10 @@ class PlayInstallGateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val policy = FamilyPolicy(context)
         when (intent.action) {
+            StoreUpdateWindow.EXPIRE -> {
+                policy.closeStoreUpdates()
+                ScreenTimeService.refresh(context)
+            }
             "org.familly.mdm.EXPIRE_PLAY_INSTALL" -> policy.expirePlayInstallWindow()
             Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REPLACED ->
                 intent.data?.schemeSpecificPart?.let(policy::completeApprovedPlayInstall)

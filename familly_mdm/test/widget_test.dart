@@ -250,6 +250,26 @@ void main() {
     expect(phone.actions.single.arguments['cleanup'], isFalse);
   });
 
+  testWidgets('Le blocage parental garde les appels et masque les exercices', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = {..._timeout, 'accessBlocked': true, 'earned': 60000};
+    await phone.start(tester);
+    expect(find.text('Accès bloqué'), findsOneWidget);
+    expect(find.text('Time Out !'), findsNothing);
+    expect(find.text('Bloquer l’accès'), findsNothing);
+    expect(find.text('Rétablir l’accès à ce téléphone'), findsNothing);
+    expect(find.text('Demander une application'), findsNothing);
+    expect(find.textContaining('bonnes réponses'), findsNothing);
+    expect(find.textContaining('ton bonus'), findsNothing);
+    await _tap(tester, '0612345678');
+    await _tap(tester, 'Appel d’urgence');
+    expect(phone.actions.map((c) => c.method), ['call', 'emergency']);
+    await _unlock(tester);
+    expect(find.text('Rétablir l’accès à ce téléphone'), findsOneWidget);
+  });
+
   testWidgets(
     'Time Out limite les actions, le canal valide le cinquième succès',
     (tester) async {

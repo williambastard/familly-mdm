@@ -209,7 +209,7 @@ class MainActivity : FlutterActivity() {
                             check(policy.owner && policy.guarded) {
                                 "Activez le contrôle des installations sur le téléphone géré."
                             }
-                            ManagedUpdate(applicationContext).run()
+                            ManagedUpdate(applicationContext).run(manual = true)
                         } else {
                             ManagedUpdate(applicationContext).checkForUpdate()
                         }
@@ -413,6 +413,7 @@ class MainActivity : FlutterActivity() {
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
+            "autoUpdates" to policy.automaticUpdates.allowed,
             "managedUpdates" to updates,
             "appUpdate" to if (updates) ManagedUpdate.snapshot(this) else emptyMap<String, Any>(),
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
@@ -530,6 +531,7 @@ class MainActivity : FlutterActivity() {
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
+                "setChildUpdates" -> remote.setChildUpdates(string("channel"), bool("allowed"))
                 "setChildAccess" -> remote.setChildAccess(
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
                     bool("blocked"), auth::requireUnlocked,
@@ -557,6 +559,10 @@ class MainActivity : FlutterActivity() {
             }
             "pairCode" -> remote.pairCode().also { PlaySyncJob.refresh(applicationContext) }
             "decide" -> installer.decide(string("id"), bool("approve"))
+            "autoUpdates" -> {
+                policy.setAutomaticUpdates(policy.automaticUpdates.next(bool("allowed")))
+                ScreenTimeService.refresh(applicationContext)
+            }
             "protection" -> {
                 policy.setProtection(bool("active"))
                 PlaySyncJob.refresh(applicationContext)

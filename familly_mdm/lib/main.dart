@@ -428,7 +428,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       ),
     );
     if (targets == null || targets.isEmpty || !mounted || started != epoch ||
-        !parent || !admin || !online) return;
+        !parent || !admin || !online) {
+      return;
+    }
     await execute('setChildAccess', {'channels': targets, 'blocked': blocked});
   }
 
@@ -930,6 +932,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 value: (child['settings'] as RowData?)?['protected'] == true,
                 onChanged: (value) => setChildProtection(child, value),
               ),
+              AutomaticUpdatesTile(
+                remote: true,
+                allowed: child['autoUpdates'] != false,
+                pending: child['autoUpdatesPending'] == true,
+                protected: (child['settings'] as RowData?)?['protected'] != false,
+                onChanged: online
+                    ? (allowed) => execute('setChildUpdates', {
+                        'channel': child['channel'],
+                        'allowed': allowed,
+                      })
+                    : null,
+              ),
               const Divider(),
               const Text('Applications installées'),
               if (child['apps'] is! List || (child['apps'] as List).isEmpty)
@@ -1074,7 +1088,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             subtitle: Text(
               state?['debug'] == true
                   ? 'Version de test avec débogage autorisé.'
-                  : 'Bloque aussi les mises à jour des boutiques et le débogage.',
+                  : 'Exige votre accord pour les nouvelles applications et bloque le débogage.',
             ),
             value: guarded,
             onChanged: protection,
@@ -1082,6 +1096,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         )
       else
         status,
+      if (owner)
+        Panel(
+          child: AutomaticUpdatesTile(
+            allowed: state?['autoUpdates'] != false,
+            protected: guarded,
+            onChanged: (allowed) => execute('autoUpdates', {'allowed': allowed}),
+          ),
+        ),
       if (owner && (guarded || state?['playConsent'] == true))
         Panel(
           child: SwitchListTile(
@@ -1104,7 +1126,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         status: state?['appUpdate'] as RowData? ?? const {},
         owner: owner,
         guarded: guarded,
-        checking: pendingChecks.contains('checkAppUpdate'),
+        autoUpdates: state?['autoUpdates'] != false,
+        checking: pendingChecks.contains('checkAppUpdate') ||
+            pendingChecks.contains('forceAppUpdate'),
         onCheck: () => checkUpdates(
           owner && guarded ? 'forceAppUpdate' : 'checkAppUpdate',
         ),

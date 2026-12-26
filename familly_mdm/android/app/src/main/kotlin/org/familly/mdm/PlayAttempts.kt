@@ -120,6 +120,7 @@ class PlaySyncJob : JobService() {
                             }
                         }
                         runCatching { remote.applyAccess(link, batch.messages) }.onFailure { next = null }
+                        runCatching { remote.applyUpdates(link, batch.messages) }.onFailure { next = null }
                     }
                     // Legacy relays ignore Prefer. Avoid a tight loop on them or on errors.
                     val delay = when {

@@ -20,6 +20,7 @@ class ApprovedInstaller(private val context: Context) {
             return
         }
         val policy = FamilyPolicy(context)
+        policy.closeStoreUpdates()
         check(policy.guarded) { "Le blocage des installations doit être actif sur ce téléphone." }
         val request = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
             ?: error("Demande déjà traitée.")

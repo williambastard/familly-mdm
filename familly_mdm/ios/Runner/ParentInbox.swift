@@ -22,10 +22,11 @@ struct ParentInbox: Codable {
     var desiredSettings: DeviceSettings?
     var settingsVersion: Int64 = 0
     var access: DeviceAccess?
+    var updates: AutomaticUpdates?
 
     private enum CodingKeys: String, CodingKey {
       case name, key, items, apps, uninstall, policyVersion, rules
-      case reportedSettings, desiredSettings, settingsVersion, access
+      case reportedSettings, desiredSettings, settingsVersion, access, updates
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
          uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
@@ -49,7 +50,14 @@ struct ParentInbox: Codable {
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
       settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
       access = try values.decodeIfPresent(DeviceAccess.self, forKey: .access)
+      updates = try values.decodeIfPresent(AutomaticUpdates.self, forKey: .updates)
     }
+  }
+
+  private struct AutomaticUpdates: Codable, Equatable {
+    let version: Int64
+    let allowed: Bool
+    let pending: Bool
   }
 
   private struct DeviceAccess: Codable, Equatable {
@@ -153,6 +161,7 @@ struct ParentInbox: Codable {
     phones.sorted { $0.value.name < $1.value.name }
       .map { ["channel": $0.key, "name": $0.value.name, "apps": $0.value.apps.map(\.row),
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
+        "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
   }
 
@@ -239,10 +248,45 @@ struct ParentInbox: Codable {
       let protected = body["protected"] as? Bool else { throw Self.invalid }
     let settings = try DeviceSettings(minutes: minutes, numbers: numbers, level: level,
       bonus: bonus, repeatBonus: repeatBonus, protected: protected, filter: time["filter"] as? Bool ?? false)
-    let changed = phone.reportedSettings != settings
+    let previous = phone.updates
+    if let version = body["autoUpdatesVersion"] as? Int64,
+      (1...8_640_000_000_000_000).contains(version), version >= (previous?.version ?? 0),
+      let allowed = body["autoUpdates"] as? Bool {
+      phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false)
+    }
+    let changed = phone.reportedSettings != settings || previous != phone.updates
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
+  }
+
+  mutating func setChildUpdates(channel: String, allowed: Bool) throws {
+    guard var phone = phones[channel] else { throw Self.invalid }
+    let version = max(Int64(Date().timeIntervalSince1970 * 1000), (phone.updates?.version ?? 0) + 1)
+    phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: true)
+    phones[channel] = phone
+  }
+
+  func updatesCommand(channel: String) throws -> (id: String, message: String)? {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    guard let updates = phone.updates, updates.pending else { return nil }
+    let message = try seal(["allowed": updates.allowed, "version": updates.version],
+      channel: channel, key: phone.key, purpose: "automatic-updates")
+    return ("ad000000000000000000000000000001", message)
+  }
+
+  mutating func syncUpdates(channel: String, answers: [String]) throws -> (changed: Bool, retry: Bool) {
+    guard var phone = phones[channel] else { throw Self.invalid }
+    let sent = answers.compactMap { token -> AutomaticUpdates? in
+      guard let body = try? open(token, channel: channel, key: phone.key, purpose: "automatic-updates"),
+        let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
+        let allowed = body["allowed"] as? Bool else { return nil }
+      return AutomaticUpdates(version: version, allowed: allowed, pending: true)
+    }.max { $0.version < $1.version }
+    let previous = phone.updates
+    if let sent, sent.version > (previous?.version ?? 0) { phone.updates = sent }
+    phones[channel] = phone
+    return (phone.updates != previous, phone.updates?.pending == true && sent != phone.updates)
   }
 
   mutating func setChildAccess(channels: [String], blocked: Bool) throws {
