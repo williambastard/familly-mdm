@@ -49,6 +49,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
         const val OVERHEAD = NONCE + 16
         const val DOMAIN = "familly/apks/v1"
         const val INVALID = "Archive d’application invalide."
+        const val REVOKED = "Le transfert de cette application n’est plus autorisé."
         val random = SecureRandom()
         val hex32 = Regex("[0-9a-f]{32}")
         val hex64 = Regex("[0-9a-f]{64}")
@@ -117,7 +118,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
         return manifest(String(bytes, Charsets.UTF_8)).info
     }
 
-    fun upload(release: ArchiveRelease): Boolean {
+    fun upload(release: ArchiveRelease, stillAllowed: () -> Boolean = { true }): Boolean {
         require(PlayStore.validPackage(release.name) && release.version > 0 &&
             hex64.matches(release.signer.lowercase()) && release.files.size in 1..MAX_FILES) { INVALID }
         val files = release.files.toList()
@@ -146,6 +147,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
                     remaining -= read
                     if (used == buffer.size || i == files.lastIndex && remaining == 0L) {
                         val body = seal(buffer, used, transfer, index.toString())
+                        check(stillAllowed()) { REVOKED }
                         if (exchange("/${transfer.upload}/$index", body) == null) return false
                         index++
                         used = 0
@@ -175,6 +177,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
             .toString().toByteArray(Charsets.UTF_8)
         check(body.size < MAX_ROOT) { INVALID }
         // The root PUT is the only commit. A competing newer upload can win here.
+        check(stillAllowed()) { REVOKED }
         return exchange(body = body) != null
     }
 
@@ -241,7 +244,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
         }
     }
 
-    fun download(info: ArchiveInfo, directory: File): ArchiveRelease {
+    fun download(info: ArchiveInfo, directory: File, stillAllowed: () -> Boolean = { true }): ArchiveRelease {
         // Reauthenticate the snapshot even if a caller copied it or switched accounts.
         val archive = manifest(info.envelope)
         require(archive.info == info) { INVALID }
@@ -264,6 +267,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
                             check(index < archive.transfer.count) { INVALID }
                             val length = minOf(CHUNK, info.size.toInt() - index * CHUNK)
                             val path = "/${archive.transfer.upload}/$index"
+                            check(stillAllowed()) { REVOKED }
                             val body = checkNotNull(exchange(path, expected = length + OVERHEAD)) { INVALID }
                             buffer = open(body, archive.transfer, index.toString())
                             check(buffer.size == length) { INVALID }
@@ -280,6 +284,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
                 check(file.length() == part.size && MessageDigest.isEqual(hash.digest(), part.digest)) { INVALID }
             }
             check(offset == buffer.size && index == archive.transfer.count) { INVALID }
+            check(stillAllowed()) { REVOKED }
             complete = true
             return ArchiveRelease(info.name, info.version, info.signer, files)
         } finally {

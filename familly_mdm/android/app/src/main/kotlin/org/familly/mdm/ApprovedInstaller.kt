@@ -148,7 +148,7 @@ class ApprovedInstaller(private val context: Context) {
         if (Build.VERSION.SDK_INT >= 31) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
-        check(queue.transition(id, "pending", "installing")) { "Demande déjà traitée." }
+        check(queue.transition(id, "pending", "installing", automatic = update != null)) { "Demande déjà traitée." }
         var sessionId = -1
         try {
             sessionId = policy.openSession(params)

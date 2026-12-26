@@ -141,7 +141,10 @@ class ScreenTimeService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             val name = intent.data?.schemeSpecificPart ?: return
             if (intent.action == Intent.ACTION_PACKAGE_REMOVED) {
-                if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) MainActivity.foreground?.requestsChanged()
+                if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                    ArchiveSync.removed(applicationContext, name)
+                    MainActivity.foreground?.requestsChanged()
+                }
                 return
             }
             if (intent.action != Intent.ACTION_PACKAGE_ADDED) return

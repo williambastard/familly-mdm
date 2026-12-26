@@ -1,10 +1,12 @@
-# Relais familial, notifications push et partage d’écran
+# Relais familial, archives Android, notifications push et partage d’écran
 
 **Option Managed Google Play.** Le [guide d’inscription et de configuration](../docs/managed-google-play.md) décrit le mode Android Management API, désactivé par défaut. Pour ces accords uniquement, le relais reçoit aussi le nom du paquet en clair dans la connexion HTTPS, l’horodatage et une preuve d’autorisation. Il demande l’installation à Google à partir d’une association privée propre à cet appareil. La clé de chiffrement familiale ne doit jamais être fournie au serveur.
 
 Le relais transmet les demandes d’installation et les réponses chiffrées. À la première écriture d’une demande, il envoie une alerte générique aux parents inscrits sur ce canal. Le parent ouvre l’application, la déverrouille et consulte la demande pour accepter ou refuser. Les notifications ne contiennent ni le nom de l’enfant, ni le nom de l’application demandée, ni un lien de validation.
 
-L’application utilise par défaut `https://mdm.corevault.fr`. L’association familiale autorise automatiquement les échanges sur ce canal; aucun jeton de relais n’est à saisir sur les téléphones. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications. Le fichier APK reste sur le téléphone de l’enfant.
+L’application utilise par défaut `https://mdm.corevault.fr`. L’association familiale autorise automatiquement les échanges sur ce canal. Aucun jeton de relais n’est à saisir sur les téléphones. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications.
+
+Par défaut, le fichier APK reste sur le téléphone de l’enfant. Si le parent coche **Sauvegarder et installer sur tous les Android de la famille** lors de l’accord, l’appareil géré envoie au relais une [archive chiffrée](#archives-android) des APK de cette application et de ses mises à jour. Le parent confirme qu’il dispose des droits de copie et de réinstallation sur tous les appareils indiqués. L’archive exclut les données de l’application et les permissions accordées. Les autres Android gérés compatibles installent automatiquement la sauvegarde une fois celle-ci publiée.
 
 Lors d’un partage d’écran consenti sur le téléphone de l’enfant, le relais garde uniquement la dernière image chiffrée de chaque canal en mémoire vive. Elle expire après cinq secondes, même si le parent la consulte plusieurs fois. Le relais supprime aussi les images expirées quand aucun téléphone ne le contacte. Le partage ne crée ni enregistrement SQLite ni notification, même si le relais dispose d’un volume persistant.
 
@@ -20,7 +22,7 @@ python3 -B server.py
 
 Le serveur écoute sur `127.0.0.1:8080`. Sans `FAMILLY_RELAY_TOKEN`, il accepte l’authentification par canal fournie automatiquement par les applications associées. Un jeton global reste disponible pour la compatibilité avec les anciens clients et doit contenir au moins 32 caractères ASCII visibles sans espace.
 
-En local, `server.py` conserve sa base dans `~/.local/share/familly-mdm/push.sqlite3`. Pour choisir un autre fichier, définissez `FAMILLY_RELAY_DB`. Les images Docker utilisent `/var/lib/sqlite/push.sqlite3` et vérifient le montage avant de démarrer. Les archives utilisent la base SQLite voisine `push.sqlite3.archives`. Utilisez une seule instance et sauvegardez le volume complet.
+En local, `server.py` conserve sa base dans `~/.local/share/familly-mdm/push.sqlite3`. Pour choisir un autre fichier, définissez `FAMILLY_RELAY_DB`. Le relais ajoute le suffixe `.archives` au chemin effectif de cette base pour y conserver les archives Android. Les deux fichiers doivent rester ensemble lors d’une [sauvegarde ou migration](#sauvegarde-et-restauration).
 
 ## Synchronisation Pub/Sub
 
@@ -55,8 +57,10 @@ Pour [Coolify avec une seule application](../docs/coolify.md#relais-et-notificat
 
 Depuis le dossier `familly_mdm`, `docker compose up -d --build` démarre le site et le relais. Le volume nommé `relay-data` est réutilisé au nouveau chemin. Gardez le même projet Compose et évitez `down -v`. La construction demande `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD`. Le profil facultatif `--profile redis` active le service Redis pour Pub/Sub si vous définissez aussi `FAMILLY_RELAY_REDIS_URL=redis://familly-redis:6379/0`. Gardez le relais et Redis sur le réseau privé.
 
+Pour démarrer uniquement le relais depuis ce même dossier, utilisez les commandes suivantes.
+
 ```sh
-docker build -t familly-relay .
+docker build -t familly-relay ./relay
 docker run --rm --name familly-relay --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges -p 127.0.0.1:8080:8080 \
   -e FAMILLY_RELAY_TOKEN \
@@ -66,11 +70,49 @@ docker run --rm --name familly-relay --read-only --cap-drop=ALL \
 Pour la variante avec push Apple, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
 
 - Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
-- Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets et accepte jusqu’à 262 144 octets pour les envois d’images et les écritures du registre familial.
+- Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur ces routes. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets par défaut. Il accepte 262 144 octets pour les images et le registre familial, 66 560 pour la publication d’une archive et 4 194 332 pour chaque morceau. Si un autre proxy précède Caddy, appliquez les mêmes limites et transmettez aussi `X-Familly-Archive`.
 - Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server), réservé ici à un usage familial privé derrière le proxy. Le proxy fourni désactive ses journaux afin de ne pas conserver les identifiants de canal présents dans les chemins.
-- Protégez les volumes et leurs sauvegardes. Chaque canal est initialisé avec une preuve HMAC dérivée de la clé QR/code d’association; le relais ne stocke que son empreinte. Les anciennes installations peuvent encore s’authentifier avec un jeton global. L’application authentifie chaque décision et la rattache à la demande.
+- Protégez les volumes et leurs sauvegardes. Chaque canal est initialisé avec une preuve HMAC dérivée de la clé QR/code d’association. Le relais ne stocke que son empreinte. Les anciennes installations peuvent encore s’authentifier avec un jeton global. L’application authentifie chaque décision et la rattache à la demande.
+
+### Sauvegarde et restauration
+
+Utilisez une seule instance du relais. Les deux images Docker activent `FAMILLY_RELAY_REQUIRE_VOLUME=1`. Montez le répertoire entier `/var/lib/sqlite` sur un volume persistant pour le conteneur qui exécute `server.py`. Avec Compose, il s’agit de `familly-relay`. Le compte `65534:65534` doit pouvoir y créer et modifier les fichiers SQLite et leurs journaux. Les images préparent le répertoire avec les droits `0700`.
+
+1. Relevez le chemin affiché au démarrage du relais. Les images privilégient `/var/lib/sqlite/push.sqlite3`. Si seul l’ancien volume est monté avec une base existante, le relais peut encore utiliser `/data/push.sqlite3`.
+2. Arrêtez le relais et faites une sauvegarde chiffrée du volume complet hors du conteneur. Conservez ensemble `push.sqlite3` pour les associations, les messages et les autorisations, et `push.sqlite3.archives` pour les archives. Si vous migrez une ancienne installation, suivez la [procédure de copie SQLite](../docs/coolify.md#préserver-les-données-de-lancienne-image). Vérifiez la présence des deux copies si les deux fichiers existaient à la source.
+3. Restaurez le même instantané avec le relais arrêté, puis contrôlez les droits du compte de service. Vérifiez que `PRAGMA quick_check` renvoie `ok` sur chaque base. Dans la base des archives, `SELECT count(*), coalesce(sum(size), 0) FROM uploads WHERE publication IS NOT NULL` donne le nombre d’archives publiées et le volume de leurs morceaux en octets, sans afficher leurs identifiants.
+4. Redémarrez une seule instance, vérifiez le chemin annoncé et comparez les compteurs avec ceux de la sauvegarde. Les téléphones doivent toujours disposer des clés de déchiffrement pour utiliser les archives.
 
 ## Contrat HTTP
+
+### Archives Android
+
+Chaque requête utilise HTTPS, l’[authentification du canal](#canaux-des-appareils) et un unique en-tête `X-Familly-Archive` contenant 64 chiffres hexadécimaux minuscules. Cette preuve est distincte de la clé de chiffrement. L’emplacement `slot` correspond aux 32 premiers chiffres hexadécimaux du SHA-256 des 32 octets de la preuve. Des appareils sur des canaux différents peuvent lire et publier dans le même emplacement s’ils possèdent la même preuve. Le relais accepte les nouveaux canaux au premier accès. Limitez donc les créations et le trafic au niveau du proxy si le service est exposé publiquement.
+
+Le relais voit les identifiants de transfert, le numéro de version, les tailles et les dates. Le manifeste chiffré contient le nom du paquet et les empreintes du certificat et des fichiers. Le téléphone vérifie le contenu et la compatibilité avant l’installation.
+
+L’adresse de base est `/v1/{channel}/apks/{slot}`. Les identifiants `channel`, `slot` et `upload` comportent chacun 32 chiffres hexadécimaux minuscules. Chaque nouvel envoi utilise un identifiant `upload` aléatoire. Les écritures exigent une longueur explicite, sans compression ni `Transfer-Encoding`.
+
+| Méthode et chemin relatif | Comportement |
+| --- | --- |
+| `PUT /{upload}/{index}` | Dépose un morceau chiffré `application/octet-stream` de 1 à 4 194 332 octets, avec un index de 0 à 127. Renvoie 201 au premier dépôt, 204 pour une reprise identique avant publication ou 409 pour une tentative de remplacement. |
+| `PUT` à l’adresse de base | Publie un objet `application/json` de 66 560 octets au maximum. Renvoie 201 à la création ou 204 au remplacement. |
+| `GET` à l’adresse de base | Renvoie 200 et le dernier objet publié, ou 404 si aucune version n’est disponible. |
+| `GET /{upload}/{index}` | Renvoie 200 et le morceau binaire de la version courante. Les morceaux absents, incomplets ou remplacés renvoient 404. |
+
+L’objet de publication contient exactement `version` (entier positif signé sur 64 bits), `upload`, `chunks` (de 1 à 128) et `manifest` (texte base64url canonique sans remplissage de 1 à 65 535 caractères). Le relais vérifie que tous les index de zéro à `chunks - 1` sont présents, sans supplément. La version doit être strictement supérieure à celle déjà publiée. La publication et la suppression des morceaux précédents se font dans une même transaction. Les identifiants d’envois publiés restent réservés.
+
+| Limite | Valeur |
+| --- | --- |
+| Archive Android | 512 Mio avant chiffrement, répartis sur 128 morceaux au maximum, avec 28 octets supplémentaires par morceau |
+| Morceaux publiés | 6 Gio au total, 1 024 emplacements et 4 096 publications cumulées par emplacement |
+| Envois incomplets | 2 Gio au total, 64 envois dont 3 au maximum par emplacement |
+| Transferts HTTP d’archives | 4 à la fois, lectures et écritures confondues |
+| Fichier SQLite des archives | 9 Gio au maximum, hors journaux et base principale |
+
+Les envois incomplets expirent 24 heures après le premier morceau. Le nettoyage s’exécute au démarrage puis à intervalles d’une minute. La version publiée reste disponible jusqu’à son remplacement. La suppression d’une association ne purge pas cette archive. Aucune route de suppression d’archive n’est exposée.
+
+En cas de réponse **403**, vérifiez la preuve d’archive. Après un **409** ou la disparition d’un morceau en cours de lecture, relisez la version publiée avant de reprendre le transfert. Un **429** indique un plafond de transferts, d’envois, d’emplacements ou de versions. Un **507** indique un quota de stockage atteint ou un manque d’espace. Surveillez aussi l’espace libre du volume. Pour accepter un morceau, le relais réserve, en plus de sa taille, 128 Mio et deux fois la taille de la plus grande archive, en tenant compte de l’envoi en cours. Cette marge sert aux journaux et à la réorganisation de SQLite.
 
 ### Registre familial
 

@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -20,6 +19,8 @@ import java.util.concurrent.TimeUnit
  * Never persist its archive key in plaintext or return it through Flutter state. */
 internal object ArchiveSync {
     private val worker = Executors.newSingleThreadScheduledExecutor()
+    // Completing a broadcast must never wait for a long upload or download.
+    private val callbacks = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var timer: ScheduledFuture<*>? = null
     private val active = mutableSetOf<String>()
@@ -32,8 +33,8 @@ internal object ArchiveSync {
     }
 
     private fun current(context: Context, name: String, id: String): Map<String, Any>? =
-        ApkQueue(context).list().firstOrNull { it["packageName"] == name }?.takeIf {
-            it["id"] == id && it["delivery"] == null &&
+        ApkQueue(context).list().firstOrNull { it["packageName"] == name && it["automaticUpdate"] != "true" }?.takeIf {
+            it["id"] == id && it["delivery"] == null && it["withdrawn"] != "true" &&
                 it["status"] in setOf("approved", "installed", "installing")
         }
 
@@ -52,7 +53,7 @@ internal object ArchiveSync {
                 val version = grant.optString("version")
                 if (size !in 1..209715200L || version.length !in 1..80) continue
                 val consumed = context.getSharedPreferences("group_approvals", Context.MODE_PRIVATE)
-                if (consumed.contains(id)) continue
+                if (consumed.contains(id) && current(context, name, id) == null) continue
                 ApkQueue(context).acceptArchive(mapOf(
                     "id" to id, "packageName" to name, "label" to name, "archiveGroup" to "true",
                     "sha256" to grant.getString("sha256"), "createdAt" to grant.getLong("issued"),
@@ -81,7 +82,7 @@ internal object ArchiveSync {
                 val now = System.currentTimeMillis()
                 for (key in p.all.keys.filter { it.startsWith("app:") }) {
                     val id = p.getString(key, null) ?: continue
-                    if (now >= p.getLong("next:$id", 0L)) enqueue(app, key.removePrefix("app:"), id, false)
+                    if (now >= p.getLong("next:$id", 0L)) enqueue(app, key.removePrefix("app:"), id)
                 }
             }
         }, 0, 15, TimeUnit.SECONDS)
@@ -95,16 +96,30 @@ internal object ArchiveSync {
 
     fun changed(context: Context, name: String) {
         val id = prefs(context).getString("app:$name", null) ?: return
-        enqueue(context.applicationContext, name, id, false)
+        enqueue(context.applicationContext, name, id)
     }
 
-    fun manual(context: Context, id: String) {
+    fun removed(context: Context, name: String) {
+        val p = prefs(context)
+        val id = p.getString("app:$name", null) ?: return
+        p.edit().putBoolean("seen:$id", true).apply()
+        changed(context, name)
+    }
+
+    fun manual(context: Context, id: String, auth: AdminAuth) {
         val row = checkNotNull(ApkQueue(context).list().firstOrNull { it["id"] == id })
         val name = row["packageName"] as String
         check(current(context, name, id) != null && id == prefs(context).getString("app:$name", null) &&
             ScreenTime.managed(context) && ScreenTime.allowedDuringTimeout(context) == null &&
             FamilyPolicy(context).guarded) { "Cette installation n’est pas disponible." }
-        enqueue(context.applicationContext, name, id, true)
+        val installed = ArchiveInstaller(context).installed(name)
+        check(prefs(context).getLong("version:$id", 0L) > (installed?.version ?: 0L)) {
+            "Aucune version plus récente n’est disponible."
+        }
+        check(installed == null || auth.unlocked || FamilyPolicy(context).automaticUpdates.allowed) {
+            "Demande à ton parent d’autoriser les mises à jour."
+        }
+        enqueue(context.applicationContext, name, id, auth)
     }
 
     fun status(context: Context, id: String): Pair<Long, String>? {
@@ -120,14 +135,17 @@ internal object ArchiveSync {
         refresh()
     }
 
-    private fun enqueue(context: Context, name: String, id: String, manual: Boolean) {
-        if (!synchronized(active) { active.add(id) }) return
+    private fun enqueue(context: Context, name: String, id: String, auth: AdminAuth? = null) {
+        if (!synchronized(active) { active.add(id) }) {
+            check(auth == null) { "Une synchronisation est déjà en cours." }
+            return
+        }
         worker.execute {
             val p = prefs(context)
             try {
                 if (!p.contains("token:$id")) return@execute
                 p.edit().putLong("next:$id", System.currentTimeMillis() + INTERVAL).apply()
-                synchronize(context, name, id, manual)
+                synchronize(context, name, id, auth)
             } catch (_: Exception) {
                 if (p.contains("token:$id")) {
                     message(context, id, "Synchronisation impossible. Vérifie la connexion, la signature et la compatibilité.")
@@ -139,12 +157,15 @@ internal object ArchiveSync {
         }
     }
 
-    private fun synchronize(context: Context, name: String, id: String, manual: Boolean) {
+    private fun synchronize(context: Context, name: String, id: String, auth: AdminAuth?) {
+        val manual = auth != null
         val p = prefs(context)
         val remote = RemoteApprovals(context)
         val policy = FamilyPolicy(context)
         val row = current(context, name, id)
         if (row == null) {
+            // A freshly imported APK may still become a same-signer automatic update.
+            if (ApkQueue(context).list().firstOrNull { it["packageName"] == name }?.get("status") == "pending") return
             val edit = p.edit()
             p.all.keys.filter { it.endsWith(":$id") }.forEach { edit.remove(it) }
             if (p.getString("app:$name", null) == id) edit.remove("app:$name")
@@ -190,7 +211,7 @@ internal object ArchiveSync {
             check(local.version >= known && local.files.sumOf { it.length() } <= 512L * 1024 * 1024)
             message(context, id, "Sauvegarde chiffrée en cours…")
             check(allowed())
-            if (client.upload(local)) {
+            if (client.upload(local) { allowed() && installer.installed(name) == local }) {
                 if (!allowed()) return
                 p.edit().putLong("version:$id", local.version).putString("signer:$id", local.signer).apply()
                 message(context, id, "Sauvegarde à jour sur le relais.")
@@ -211,7 +232,9 @@ internal object ArchiveSync {
             return
         }
         val update = local != null
-        val required = !update && peer && !p.getBoolean("seen:$id", false)
+        // Two children can have matching pending requests of their own.
+        // Either can be the first to install and supply the approved files.
+        val required = !update && !p.getBoolean("seen:$id", false)
         val automatic = required || update && policy.automaticUpdates.allowed
         val inFlight = p.getInt("session:$id", -1)
         if (inFlight >= 0 && context.packageManager.packageInstaller.getSessionInfo(inFlight) != null) return
@@ -220,7 +243,7 @@ internal object ArchiveSync {
                 message(context, id, if (update) "Mise à jour disponible." else "Sauvegarde disponible.")
             return
         }
-        if (!policy.guarded || !ScreenTimeService.monitoring || ScreenTimeService.configuring ||
+        if (!policy.enabled || !ScreenTimeService.monitoring || ScreenTimeService.configuring ||
             ScreenTime.allowedDuringTimeout(context) != null || row["status"] == "installing") {
             p.edit().putLong("next:$id", now + 30_000).apply()
             return
@@ -229,19 +252,26 @@ internal object ArchiveSync {
         val temp = File(context.cacheDir, "restore-${UUID.randomUUID()}")
         try {
             message(context, id, "Téléchargement de la sauvegarde…")
-            val candidate = client.download(latest, temp)
+            fun mayInstall() = allowed() && !ScreenTimeService.configuring && ScreenTimeService.monitoring &&
+                ScreenTime.allowedDuringTimeout(context) == null &&
+                (if (update) policy.automaticUpdates.allowed || auth?.unlocked == true
+                else manual || !p.getBoolean("seen:$id", false))
+            val candidate = client.download(latest, temp, ::mayInstall)
             val intent = Intent(context, ArchiveResultReceiver::class.java)
                 .setData(Uri.fromParts("familly-archive", id, UUID.randomUUID().toString()))
             val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val callback = PendingIntent.getBroadcast(context, id.hashCode(), intent, flags)
-            val session = installer.install(candidate, callback.intentSender) {
-                allowed() && policy.guarded && !ScreenTimeService.configuring &&
-                    ScreenTime.allowedDuringTimeout(context) == null &&
-                    (manual || if (update) policy.automaticUpdates.allowed else !p.getBoolean("seen:$id", false)) &&
-                    installer.installed(name)?.version == local?.version
+            try {
+                installer.install(candidate, callback.intentSender, onSession = { session ->
+                    check(p.edit().putInt("session:$id", session).putLong("installing:$id", latest.version).commit())
+                    message(context, id, "Installation de la sauvegarde…")
+                }) {
+                    mayInstall() && policy.guarded && installer.installed(name)?.version == local?.version
+                }
+            } catch (_: IllegalArgumentException) {
+                p.edit().putLong("failed:$id", latest.version).apply()
+                message(context, id, "Sauvegarde incompatible avec cet appareil.")
             }
-            p.edit().putInt("session:$id", session).putLong("installing:$id", latest.version).apply()
-            message(context, id, "Installation de la sauvegarde…")
         } finally {
             temp.deleteRecursively()
         }
@@ -252,7 +282,7 @@ internal object ArchiveSync {
         context.packageManager.getInstallerPackageName(name) == context.packageName
 
     fun complete(context: Context, intent: Intent, done: () -> Unit) {
-        worker.execute {
+        callbacks.execute {
             try {
                 val id = intent.data?.schemeSpecificPart ?: return@execute
                 val p = prefs(context)
@@ -271,6 +301,8 @@ internal object ArchiveSync {
                     message(context, id, "Installation refusée par Android. Vérifie la compatibilité ou utilise Google Play.")
                 }
                 refresh()
+            } catch (error: Exception) {
+                android.util.Log.w("FamillyMDM", "Résultat de l’installation indisponible.", error)
             } finally {
                 done()
             }

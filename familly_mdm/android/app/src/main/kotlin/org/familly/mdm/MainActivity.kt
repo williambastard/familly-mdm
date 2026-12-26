@@ -720,7 +720,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "installArchive" -> {
                     check(foreground === this && policy.owner && policy.enabled) { "Installation indisponible." }
-                    ArchiveSync.manual(applicationContext, string("id"))
+                    ArchiveSync.manual(applicationContext, string("id"), auth)
                     return Unit
                 }
                 "openApprovedPlay" -> {

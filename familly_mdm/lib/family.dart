@@ -353,12 +353,12 @@ class FamilyApi {
       );
   Future<SecretKey> _parentKey(String master, String use) =>
       _derive(SecretKey(_decode(master)), use);
-  // A device receives only the capability for the approved app and group.
-  Future<String> archiveKey(FamilyAccount account, String group, String name) async {
+  // A device receives only the capability for the approved app in this family.
+  Future<String> archiveKey(FamilyAccount account, String name) async {
     if (!account.parent || account.roster == null || account.server != server || account.code != code) {
       throw const FamilyError('Compte parent indisponible.');
     }
-    final key = await _parentKey(account._master, 'archive/v1/$group/$name');
+    final key = await _parentKey(account._master, 'archive/v1/family/$name');
     return _digest(await key.extractBytes());
   }
 

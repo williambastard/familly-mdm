@@ -83,6 +83,20 @@ _Application? _application(_Request row, String? platform) {
   );
 }
 
+/// An existing request from another child can only receive the same decision
+/// when the store listing or the exact signed file matches.
+bool archiveRequest(
+  Map<Object?, Object?> original, {
+  Map<Object?, Object?>? matching,
+}) {
+  final app = _application(original, 'android');
+  return app != null &&
+      original['delivery'] == null &&
+      (matching == null ||
+          matching['delivery'] == null &&
+              app == _application(matching, 'android'));
+}
+
 /// Keep first appearance order, including unmatched requests, and never decide
 /// two requests from the same device with one action.
 List<List<Map<Object?, Object?>>> groupRequests(

@@ -890,6 +890,12 @@ def database_path():
                         "Base existante dans /data. Copiez-la dans /var/lib/sqlite "
                         "avant de démarrer le relais."
                     )
+                if (Path(str(LEGACY_DB) + ".archives").is_file()
+                        and not Path(str(SQLITE_DB) + ".archives").exists()):
+                    raise ValueError(
+                        "Archives existantes dans /data. Copiez la base d’archives dans "
+                        "/var/lib/sqlite avant de démarrer le relais."
+                    )
                 return SQLITE_DB
             if LEGACY_DB.is_file() and _on_volume(LEGACY_DB):
                 return LEGACY_DB

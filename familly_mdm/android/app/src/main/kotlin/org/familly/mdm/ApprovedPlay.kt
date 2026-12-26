@@ -81,7 +81,8 @@ internal object ApprovedPlay {
         val updates = FamilyPolicy(context).automaticUpdates.allowed
         return rows.map { row ->
             val name = row["packageName"] as String
-            if (!seen.add(name) || !PlayStore.validPackage(name) || row["delivery"] != null ||
+            if (row["automaticUpdate"] == "true" || !seen.add(name) || !PlayStore.validPackage(name) ||
+                row["withdrawn"] == "true" || row["delivery"] != null ||
                 row["status"] !in setOf("approved", "installed") ||
                 name in GoogleSupervision.packages && !admin) return@map row
             val result = row.toMutableMap()
@@ -108,7 +109,8 @@ internal object ApprovedPlay {
                     else -> "Touche « Installer » dans le Play Store dans les cinq minutes après ouverture."
                 }
             } else if (missing) {
-                result["message"] = if (archive == null) "Application absente. Demande à nouveau son APK."
+                if (archive == null) result["archiveAction"] = "pick"
+                result["message"] = if (archive == null) "Choisis son fichier APK pour demander un nouvel accord."
                     else "Application absente de ce téléphone."
             }
             result
@@ -125,7 +127,8 @@ internal object ApprovedPlay {
         val rows = queue.list()
         val row = checkNotNull(rows.firstOrNull { it["id"] == id }) { "Demande introuvable." }
         val name = row["packageName"] as String
-        check(rows.first { it["packageName"] == name } === row && approved(row, name) &&
+        check(rows.firstOrNull { it["packageName"] == name && it["automaticUpdate"] != "true" } === row &&
+            row["withdrawn"] != "true" && approved(row, name) &&
             (admin || name !in GoogleSupervision.packages)) { "Cette demande n’est plus autorisée." }
         val boot = boot(app)
         val installed = installed(app, name)

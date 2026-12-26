@@ -462,6 +462,11 @@ class RemoteUninstallReceiver : BroadcastReceiver() {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         if (status != PackageInstaller.STATUS_SUCCESS) {
             Log.w("FamillyMDM", "La désinstallation distante n’a pas abouti.")
+        } else {
+            val name = intent.data?.schemeSpecificPart ?: return
+            ApkQueue(context).withdraw(name)
+            ArchiveSync.changed(context, name)
+            MainActivity.foreground?.requestsChanged()
         }
     }
 }

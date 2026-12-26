@@ -106,9 +106,8 @@ internal class ArchiveInstaller(private val context: Context) {
         }
     }
 
-    fun install(release: ArchiveRelease, callback: IntentSender, stillAllowed: () -> Boolean): Int {
+    fun install(release: ArchiveRelease, callback: IntentSender, onSession: (Int) -> Unit, stillAllowed: () -> Boolean) {
         val installer = pm.packageInstaller
-        var id = -1
         val started = policy.tryInstall {
             check(policy.guarded && stillAllowed()) { "Installation non autorisée." }
             val current = installed(release.name)
@@ -127,7 +126,7 @@ internal class ArchiveInstaller(private val context: Context) {
                     setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
             }
-            id = policy.openSession(params)
+            val id = policy.openSession(params)
             try {
                 installer.openSession(id).use { session ->
                     files.forEachIndexed { index, apk ->
@@ -141,6 +140,7 @@ internal class ArchiveInstaller(private val context: Context) {
                     }
                     check(!Thread.currentThread().isInterrupted && installed(release.name) == current &&
                         policy.guarded && stillAllowed()) { "Installation interrompue ou accord retiré." }
+                    onSession(id)
                     session.commit(callback)
                 }
             } catch (error: Exception) {
@@ -149,6 +149,5 @@ internal class ArchiveInstaller(private val context: Context) {
             }
         }
         check(started) { "Installation différée pendant l’utilisation ou la configuration de Google Play." }
-        return id
     }
 }

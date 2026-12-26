@@ -958,7 +958,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final managed =
         batch.where(managedPlayRequest).length + managedPeers.length;
     final sourceChannel = item['channel'] as String?;
-    final group = roster?.assignments[sourceChannel];
     final eligible =
         approve &&
         parent &&
@@ -966,29 +965,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         sourceChannel != null &&
         !appStore &&
         managed == 0 &&
-        item['packageName'] != '' &&
+        archiveRequest(item) &&
         item['platform'] != 'ios';
-    final archivePeers = <String>[
-      if (eligible && group != null)
+    final others = <String, String>{
+      if (eligible)
         for (final device in children)
           if (device['platform'] == 'android' &&
               device['managedPlay'] != true &&
-              roster?.assignments[device['channel']] == group &&
-              !batch.any(
-                (request) => request['channel'] == device['channel'],
-              ) &&
-              !peers.contains(device['channel']))
-            device['channel'] as String,
-    ];
-    final others = <String,String>{
-      if (eligible)
-        for (final device in children)
-          if (device['platform'] == 'android' && device['managedPlay'] != true &&
               !batch.any((r) => r['channel'] == device['channel']) &&
-              !peers.contains(device['channel']) && !archivePeers.contains(device['channel']))
+              !peers.contains(device['channel']))
             device['channel'] as String: device['name'] as String,
     };
-    var includeAll = false;
     var archive = false;
     final choice = await prompt(
       Prompt(
@@ -1014,18 +1001,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         const [],
         option: eligible
             ? ArchiveOption(
-                onChanged: (enabled, all) {
-                  archive = enabled;
-                  includeAll = all;
-                },
-                otherDevices: others.values.toList(),
+                onChanged: (enabled) => archive = enabled,
                 devices: [
                   for (final target in targets) target.toString(),
-                  for (final peer in archivePeers) roster!.names[peer]!,
+                  ...others.values,
                 ],
               )
             : null,
-        action: grouped
+        action: grouped && !eligible
             ? "${approve ? 'Autoriser' : 'Refuser'} sur ${targets.length} appareils"
             : approve
             ? 'Autoriser'
@@ -1035,17 +1018,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (choice == null || !active(started) || !admin || busy) return;
     String? archiveKey;
     if (archive && eligible) {
-      final name = item['packageName'] as String;
+      // Play and independently signed APKs can use the same package name.
+      final origin = play ? 'play' : "apk/${item['signerSha256']}";
+      final scope = "$origin/${item['packageName']}";
       try {
         final account = family;
         if (account?.roster != null) {
-          archiveKey = await _api(account!)
-              .archiveKey(account, includeAll ? 'family' : group ?? sourceChannel, name);
+          archiveKey = await _api(account!).archiveKey(account, scope);
         } else {
           final paired = await _familyDevices();
           archiveKey = pairedArchiveKey(
             paired.singleWhere((d) => d['channel'] == sourceChannel),
-            name,
+            scope,
           );
         }
       } catch (_) {
@@ -1058,14 +1042,37 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         return;
       }
     }
-    final recipients = [
+    final recipients = <String>{
       ...peers,
-      if (archiveKey != null) ...archivePeers,
-      if (archiveKey != null && includeAll) ...others.keys,
-    ];
-    if (grouped || recipients.isNotEmpty) {
+      if (archiveKey != null) ...others.keys,
+    };
+    final direct = [...batch];
+    final failed = <String>[];
+    if (archiveKey != null) {
+      for (final peer in recipients.toList()) {
+        final pending = requests
+            .where(
+              (candidate) =>
+                  candidate['channel'] == peer &&
+                  candidate['status'] == 'pending' &&
+                  candidate['packageName'] == item['packageName'],
+            )
+            .toList();
+        if (pending.isEmpty) continue;
+        recipients.remove(peer);
+        if (pending.length == 1 &&
+            archiveRequest(item, matching: pending.single)) {
+          direct.add(pending.single);
+        } else {
+          failed.add(others[peer] ?? roster?.names[peer] ?? 'Appareil');
+        }
+      }
+    }
+    if (grouped ||
+        recipients.isNotEmpty ||
+        direct.length > 1 ||
+        failed.isNotEmpty) {
       setState(() => busy = true);
-      final failed = <String>[];
       try {
         await refreshFamily();
         if (!active(started) || !admin) return;
@@ -1078,7 +1085,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           return;
         }
         RowData? approved;
-        for (final request in batch) {
+        for (final request in direct) {
           if (!active(started) || !admin) return;
           try {
             await channel.invokeMethod<Object?>('respond', {
@@ -1114,7 +1121,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (active(started)) {
           notify(
             failed.isEmpty
-                ? 'Décision envoyée aux ${batch.length + recipients.length} appareils.'
+                ? 'Décision envoyée aux ${direct.length + recipients.length} appareils.'
                 : 'Décision à vérifier pour ${failed.join(', ')}.',
           );
         }
@@ -2180,8 +2187,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           installArchive:
               !parent && !ios && guarded && item['archiveAction'] != null
               ? item['archiveAction'] == 'pick'
-                  ? () => execute('pick', {'packageName': item['packageName']})
-                  : () => execute('installArchive', {'id': item['id']})
+                    ? () =>
+                          execute('pick', {'packageName': item['packageName']})
+                    : () => execute('installArchive', {'id': item['id']})
               : null,
           checkDelivery:
               parent &&

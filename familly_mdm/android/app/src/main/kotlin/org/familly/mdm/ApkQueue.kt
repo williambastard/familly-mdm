@@ -118,8 +118,9 @@ class ApkQueue(private val context: Context) {
     internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
         store.acceptSupervision(name, available, requested)
     fun verifiedFile(id: String): File = store.verifiedFile(id)
-    fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
-        store.transition(id, from, to, message)
+    fun transition(id: String, from: String, to: String, message: String = "", automatic: Boolean = false): Boolean =
+        store.transition(id, from, to, message, automatic)
+    fun withdraw(name: String) = store.withdraw(name)
     fun markPlayInstalled(packageName: String): Boolean = store.markPlayInstalled(packageName)
     fun clearHistory() = store.clearHistory()
 }
@@ -170,6 +171,9 @@ internal class ApkStore(private val directory: File) {
         require(listing.store == "play")
         val rows = list()
         if (rows.any { it["id"] == listing.id }) return false
+        val latest = rows.firstOrNull { it["packageName"] == listing.name }
+        if (latest != null && (latest["status"] !in terminal ||
+            latest["createdAt"] as Long >= listing.issued)) return false
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
         val message = if (listing.target != null)
             "Accord reçu. Installation automatique en attente de Google Play."
@@ -327,7 +331,7 @@ internal class ApkStore(private val directory: File) {
         return file
     }
 
-    fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
+    fun transition(id: String, from: String, to: String, message: String = "", automatic: Boolean = false): Boolean =
         synchronized(indexLock) {
             val rows = list().toMutableList()
             val position = rows.indexOfFirst { it["id"] == id && it["status"] == from }
@@ -348,7 +352,11 @@ internal class ApkStore(private val directory: File) {
                 else -> false
             }
             if (!valid) return false
-            val old = if (to == "installed") row - "playUntil" - "playFor" else row
+            val old = when {
+                automatic && to == "installing" -> row + ("automaticUpdate" to "true")
+                to == "installed" -> row - "playUntil" - "playFor"
+                else -> row
+            }
             rows[position] = old + mapOf("status" to to, "message" to message.take(240))
             saveHistory(rows)
             if (to in terminal) File(directory, "$id.apk").delete()
@@ -363,7 +371,8 @@ internal class ApkStore(private val directory: File) {
         check(index >= 0)
         val row = rows[index]
         check(row["status"] in setOf("approved", "installed") && row["source"] == "play" && row["delivery"] == null &&
-            rows.take(index).none { it["packageName"] == row["packageName"] })
+            row["withdrawn"] != "true" &&
+            rows.take(index).none { it["packageName"] == row["packageName"] && it["automaticUpdate"] != "true" })
         if (row["playUntil"] == null || row["playFor"] != null && row["playFor"] != version) {
             rows[index] = row + mapOf("playUntil" to deadline, "playFor" to version)
             save(rows)
@@ -375,6 +384,16 @@ internal class ApkStore(private val directory: File) {
             it["source"] == "play" && it["packageName"] == packageName && it["status"] == "approved"
         } ?: return false
         return transition(request["id"] as String, "approved", "installed", "Installée depuis Google Play.")
+    }
+
+    // A parent's remote removal supersedes earlier grants for this package.
+    fun withdraw(name: String) = synchronized(indexLock) {
+        val rows = list()
+        if (rows.any { it["packageName"] == name }) save(rows.map { row ->
+            if (row["packageName"] == name && row["status"] in setOf("approved", "installed"))
+                row + mapOf("withdrawn" to "true", "message" to "Application retirée par le parent.")
+            else row
+        })
     }
 
     fun clearHistory() = synchronized(indexLock) {
