@@ -116,15 +116,23 @@ struct ParentInbox: Codable {
   // Decode only request metadata. A request cannot set a local decision or sent flag.
   private struct Request: Codable {
     let id, packageName, label, version, status, sha256, signerSha256: String
-    let source: String?
+    let source, delivery, managedTarget: String?
     let createdAt, size: Int64
 
     var valid: Bool {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      guard status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
+      guard (delivery == nil) == (managedTarget == nil),
+        status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
+      if let delivery {
+        guard delivery == "managed-play", source == "play", !packageName.isEmpty,
+          let managedTarget, digest(managedTarget), managedTarget == managedTarget.lowercased(),
+          packageName != "com.android.vending", packageName != "com.google.android.apps.work.clouddpc",
+          id.range(of: #"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#,
+                   options: .regularExpression) != nil else { return false }
+      }
       if source == "appstore" {
         return ChildDevice.validID(packageName) && sha256 == ChildDevice.digest(packageName)
           && label.utf16.count <= 120 && size == 0 && signerSha256.isEmpty && version.isEmpty
@@ -154,8 +162,10 @@ struct ParentInbox: Codable {
         "createdAt": request.createdAt, "size": request.size,
         "status": approved.map { $0 ? "approved" : "denied" } ?? "pending", "sent": sent,
       ]
-      result["answer"] = answer
+      // Managed approvals can only be delivered through the authenticated relay route.
+      if request.delivery == nil || approved != true { result["answer"] = answer }
       result["source"] = request.source
+      result["delivery"] = request.delivery
       return result
     }
   }
@@ -504,17 +514,53 @@ struct ParentInbox: Codable {
     }
   }
 
-  static func openAnswer(_ token: String, channel: String, key: Data, now: Int64) throws
-    -> (id: String, sha256: String, approved: Bool) {
+  struct ManagedPlayApproval {
+    let packageName: String
+    let issued: Int64
+    let proof: String
+  }
+
+  func managedPlayApproval(channel: String, id: String, answer: String) throws -> ManagedPlayApproval? {
+    guard let phone = phones[channel], let item = phone.items.first(where: { $0.request.id == id }),
+      item.answer == answer, let approved = item.approved else { throw Self.invalid }
+    guard approved, item.request.delivery != nil else { return nil }
+    guard phone.platform != "ios", phone.key.count == 16, item.request.valid,
+      let target = item.request.managedTarget else { throw Self.invalid }
+    // Recover the original timestamp from our own encrypted draft, including after a restart.
+    let decision = try Self.openAnswer(answer, channel: channel, key: phone.key,
+      now: Int64(Date().timeIntervalSince1970 * 1000))
+    guard decision.approved, decision.id == id, decision.sha256 == item.request.sha256 else { throw Self.invalid }
+    let compactID = id.replacingOccurrences(of: "-", with: "")
+    let packageName = item.request.packageName
+    let payload = "managed-play/v1\n\(channel)\n\(compactID)\n\(target)\n\(packageName)\n\(decision.issued)\n\(answer)"
+    let approvalKey = HMAC<SHA256>.authenticationCode(for: Data("familly/managed-play/v1".utf8),
+      using: SymmetricKey(data: phone.key))
+    let proof = HMAC<SHA256>.authenticationCode(for: Data(payload.utf8), using: SymmetricKey(data: Data(approvalKey)))
+    return ManagedPlayApproval(packageName: packageName, issued: decision.issued,
+      proof: proof.map { String(format: "%02x", $0) }.joined())
+  }
+
+  private static let answerLifetime: Int64 = 604_800_000
+
+  private static func decodeAnswer(_ token: String, channel: String, key: Data) throws
+    -> (id: String, sha256: String, approved: Bool, issued: Int64) {
     guard token.utf8.count <= 8192 else { throw Self.invalid }
     let body = try Self.open(token, channel: channel, key: key, purpose: "answer")
     guard let id = body["id"] as? String, let sha256 = body["sha256"] as? String,
       let approve = body["approve"] as? NSNumber, CFGetTypeID(approve) == CFBooleanGetTypeID(),
-      let issued = body["issued"] as? Int64,
-      (now - 604_800_000...now + 300_000).contains(issued) else {
+      let issued = body["issued"] as? Int64 else {
       throw ParentError("Réponse incorrecte ou expirée.")
     }
-    return (id, sha256, approve.boolValue)
+    return (id, sha256, approve.boolValue, issued)
+  }
+
+  static func openAnswer(_ token: String, channel: String, key: Data, now: Int64) throws
+    -> (id: String, sha256: String, approved: Bool, issued: Int64) {
+    let decision = try decodeAnswer(token, channel: channel, key: key)
+    guard (now - answerLifetime...now + 300_000).contains(decision.issued) else {
+      throw ParentError("Réponse incorrecte ou expirée.")
+    }
+    return decision
   }
 
   mutating func syncAnswers(channel: String, messages: [String], only id: String? = nil,
@@ -533,6 +579,27 @@ struct ParentInbox: Codable {
       phone.items[index].approved = decision.approved
       phone.items[index].sent = true
       changed = true
+    }
+    // Only a full mailbox sync can retire a local draft. A valid decision from
+    // another parent above always takes precedence over reopening the request.
+    if id == nil {
+      let delivered = Set(messages)
+      for index in phone.items.indices {
+        let item = phone.items[index]
+        guard !item.sent, item.approved == true, item.request.delivery == "managed-play",
+          let answer = item.answer,
+          let draft = try? Self.decodeAnswer(answer, channel: channel, key: phone.key),
+          draft.approved, draft.id == item.request.id, draft.sha256 == item.request.sha256,
+          draft.issued <= now - Self.answerLifetime else { continue }
+        phone.items[index].answer = nil
+        if delivered.contains(answer) {
+          phone.items[index].sent = true
+        } else {
+          // A fresh approval and timestamp require a new explicit decision.
+          phone.items[index].approved = nil
+        }
+        changed = true
+      }
     }
     if changed { phones[channel] = phone }
     return changed
@@ -612,21 +679,29 @@ struct ParentInbox: Codable {
     let channel = String(parts[1])
     guard var phone = phones[channel] else { throw Self.invalid }
 
-    // FamilyLink.kt sends unpadded base64url of the 12-byte nonce, ciphertext and 16-byte tag.
-    let encoded = parts[2].replacingOccurrences(of: "-", with: "+")
-      .replacingOccurrences(of: "_", with: "/")
-    let padding = String(repeating: "=", count: (4 - encoded.utf8.count % 4) % 4)
-    guard let bytes = Data(base64Encoded: encoded + padding),
-      let box = try? AES.GCM.SealedBox(combined: bytes),
-      let body = try? AES.GCM.open(
-        box, using: SymmetricKey(data: phone.key),
-        authenticating: Data("familly/1/\(channel)/request".utf8)),
-      let request = try? JSONDecoder().decode(Request.self, from: body), request.valid
+    let ordinary = try? Self.open(token, channel: channel, key: phone.key, purpose: "request")
+    var body = try ordinary ?? Self.open(token, channel: channel, key: phone.key, purpose: "managed-play-request")
+    guard (body["delivery"] != nil) == (ordinary == nil),
+      (body["managedTarget"] != nil) == (ordinary == nil) else { throw Self.invalid }
+    if let delivery = body["delivery"] {
+      // Explicit null must not be interpreted by Codable as an ordinary Play request.
+      guard phone.platform != "ios", delivery as? String == "managed-play" else { throw Self.invalid }
+      body["label"] = "Google Play"
+    }
+    guard let request = try? JSONDecoder().decode(Request.self, from: JSONSerialization.data(withJSONObject: body)),
+      request.valid
     else { throw Self.invalid }
 
-    if phone.items.contains(where: { $0.request.id == request.id }) { return request.id }
+    if let existing = phone.items.first(where: { $0.request.id == request.id }) {
+      guard existing.request.delivery == request.delivery,
+        existing.request.managedTarget == request.managedTarget,
+        request.delivery == nil || existing.request.packageName == request.packageName else { throw Self.invalid }
+      return request.id
+    }
     if phone.items.count >= 50 {
-      guard let oldest = phone.items.lastIndex(where: { $0.approved != nil }) else {
+      guard let oldest = phone.items.lastIndex(where: {
+        $0.approved != nil && ($0.request.delivery == nil || $0.sent)
+      }) else {
         throw ParentError("Trop de demandes en attente pour cet appareil.")
       }
       phone.items.remove(at: oldest)

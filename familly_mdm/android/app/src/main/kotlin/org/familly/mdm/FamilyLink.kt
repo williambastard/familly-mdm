@@ -21,6 +21,15 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         private const val invalid = "Code incorrect ou téléphone non associé."
         private const val day = 86_400_000L
         private const val MAX_JPEG = 240 * 1024
+        const val MANAGED_PLAY = "managed-play"
+        val managedRequestId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+        private val targetDigest = Regex("[0-9a-f]{64}")
+        fun validManagedPackage(name: String) = PlayStore.validPackage(name) &&
+            name != PlayStore.STORE && name != "com.google.android.apps.work.clouddpc"
+        private fun hmac(secret: ByteArray, text: String) = Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(secret, "HmacSHA256"))
+            doFinal(text.toByteArray(Charsets.UTF_8))
+        }
         private fun validJpeg(bytes: ByteArray) = bytes.size in 4..MAX_JPEG &&
             bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() &&
             bytes[bytes.size - 2] == 0xff.toByte() && bytes.last() == 0xd9.toByte()
@@ -38,10 +47,9 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     }
 
     val channel = MessageDigest.getInstance("SHA-256").digest(key).hex().take(32)
-    val relayCredential: String get() = Mac.getInstance("HmacSHA256").run {
-        init(SecretKeySpec(key, "HmacSHA256"))
-        doFinal("familly/relay/v1".toByteArray()).hex()
-    }
+    val relayCredential: String get() = hmac(key, "familly/relay/v1").hex()
+    private val approvalKey get() = hmac(key, "familly/managed-play/v1")
+    internal val managedPlayKey: String get() = approvalKey.hex()
     val code get() = (key.hex() + channel.take(4)).chunked(4).joinToString("-")
 
     private fun cipher(mode: Int, purpose: String, iv: ByteArray): Cipher {
@@ -70,7 +78,9 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         }
     }
 
-    fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
+    // Older parents must not consume a managed request as an ordinary Play approval.
+    fun request(row: Map<String, Any>): String = seal(
+        if (row["delivery"] == MANAGED_PLAY) "managed-play-request" else "request", JSONObject(row))
 
     fun childMessage(text: String, now: Long = System.currentTimeMillis()): Pair<String, String> {
         // The relay reserves UUIDv4 identifiers for installation decisions.
@@ -230,9 +240,38 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         }
     }
 
+    // Validate persisted requests as well, including those received before delivery was supported.
+    fun managedPackage(request: JSONObject): String? {
+        require(request.has("managedTarget") == request.has("delivery")) { invalid }
+        if (!request.has("delivery")) return null
+        val id = request.opt("id")
+        val name = request.opt("packageName")
+        val target = request.opt("managedTarget")
+        val date = request.opt("createdAt")
+        val size = request.opt("size")
+        require(request.opt("delivery") == MANAGED_PLAY && request.opt("source") == "play" &&
+            target is String && targetDigest.matches(target) &&
+            id is String && managedRequestId.matches(id) && name is String && validManagedPackage(name) &&
+            request.opt("sha256") == PlayStore.digest(name) && (date is Int || date is Long) &&
+            (date as Number).toLong() in 0L..8_640_000_000_000_000L &&
+            (size is Int || size is Long) && (size as Number).toLong() == 0L &&
+            request.opt("version") == "" && request.opt("signerSha256") == "") { invalid }
+        return name
+    }
+
     fun readRequest(token: String): JSONObject {
-        val request = open("request", token)
-        require(request.getString("status") == "pending") { invalid }
+        val ordinary = runCatching { open("request", token) }.getOrNull()
+        val request = ordinary ?: open("managed-play-request", token)
+        require(request.has("delivery") == (ordinary == null)) { invalid }
+        require(request.opt("status") == "pending") { invalid }
+        managedPackage(request)?.let { name ->
+            // Only listing metadata crosses into the inbox. Local publish state is private to this parent.
+            return JSONObject().put("source", "play").put("delivery", MANAGED_PLAY)
+                .put("managedTarget", request.getString("managedTarget"))
+                .put("id", request.getString("id")).put("status", "pending").put("label", "Google Play")
+                .put("packageName", name).put("sha256", PlayStore.digest(name))
+                .put("createdAt", request.getLong("createdAt")).put("size", 0).put("version", "").put("signerSha256", "")
+        }
         if (request.has("source")) {
             val name = request.optString("packageName")
             if (request.optString("source") == "appstore") {
@@ -268,14 +307,35 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             .put("issued", now))
     }
 
-    fun readAnswer(token: String, rows: List<Map<String, Any>>, now: Long = System.currentTimeMillis()): Pair<String, Boolean> {
-        val response = open("answer", token)
+    class ExpiredManagedApproval : IllegalArgumentException("Accord Google Play géré expiré.")
+
+    // Reconstruct from the exact stored ciphertext, including its original issuance time on retries.
+    fun managedPlayProof(id: String, target: String, name: String, answer: String,
+                         now: Long = System.currentTimeMillis()): Pair<Long, String> {
+        require(managedRequestId.matches(id) && targetDigest.matches(target) && validManagedPackage(name)) { invalid }
+        val body = open("answer", answer)
+        require(body.opt("id") == id && body.opt("sha256") == PlayStore.digest(name) &&
+            body.opt("approve") == true) { invalid }
+        val issued = issuedAt(body, now, managed = true)
+        val message = listOf("managed-play/v1", channel, id.replace("-", ""), target, name, issued.toString(), answer)
+            .joinToString("\n")
+        return issued to hmac(approvalKey, message).hex()
+    }
+
+    private fun issuedAt(response: JSONObject, now: Long, managed: Boolean = false): Long {
         val timestamp = response.opt("issued")
         require(timestamp is Int || timestamp is Long) { invalid }
         val issued = (timestamp as Number).toLong()
+        if (managed && issued <= now - 7 * day) throw ExpiredManagedApproval()
         require(issued in (now - 7 * day)..(now + 5 * 60_000L)) {
             "Réponse expirée. Vérifiez la date des deux appareils."
         }
+        return issued
+    }
+
+    fun readAnswer(token: String, rows: List<Map<String, Any>>, now: Long = System.currentTimeMillis()): Pair<String, Boolean> {
+        val response = open("answer", token)
+        issuedAt(response, now)
         val id = response.opt("id")
         val digest = response.opt("sha256")
         val approve = response.opt("approve")

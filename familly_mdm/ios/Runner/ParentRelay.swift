@@ -1,6 +1,6 @@
 import Foundation
 
-/// Installation details travel in encrypted envelopes. Push tokens are sent separately.
+/// A managed Play approval additionally identifies the package for the relay's install policy.
 struct ParentRelay: Codable {
   static let defaultOrigin = "https://mdm.corevault.fr"
   static let defaultSyncSeconds = 5
@@ -121,6 +121,25 @@ struct ParentRelay: Codable {
       message: message, session: session)
   }
 
+  func managedPlayStatus(channel: String, id: String, auth: String, session: URLSession) async throws -> String? {
+    let compactID = id.replacingOccurrences(of: "-", with: "")
+    guard Self.validID(channel), Self.validID(compactID) else { throw ParentError("Demande inconnue.") }
+    guard let data = try await exchange("/v1/\(channel)/managed-play/\(compactID)", channel: channel,
+      auth: auth, message: nil, session: session, statusOnly: true),
+      let value = String(data: data, encoding: .ascii), ["queued", "applied", "failed"].contains(value)
+    else { return nil }
+    return value
+  }
+
+  func putManagedPlay(channel: String, id: String, message: String, approval: ParentInbox.ManagedPlayApproval,
+                      auth: String, session: URLSession) async throws {
+    guard Self.validID(channel), Self.validID(id), Self.validMessage(message),
+      message.hasPrefix("F1.\(channel)."), ParentInbox.playListing(approval.packageName) != nil
+    else { throw ParentError("Autorisation Google Play géré invalide.") }
+    _ = try await exchange("/v1/\(channel)/managed-play/\(id)", channel: channel, auth: auth,
+      message: message, session: session, managedPlay: approval)
+  }
+
   func push(channel: String, id: String, registration: String, auth: String = "", session: URLSession = ParentRelay.session) async throws {
     let pattern = #"\Aapns(?:-sandbox)?:(?:[0-9a-f]{2}){16,256}\z"#
     guard Self.validID(channel), Self.validID(id),
@@ -142,7 +161,8 @@ struct ParentRelay: Codable {
 
   private func exchange(
     _ route: String, channel: String, auth: String, message: String?, session: URLSession, screen: Bool = false,
-    poll: Bool = false, wait: Int? = nil, previous: String? = nil, onTag: (String?) -> Void = { _ in }
+    poll: Bool = false, wait: Int? = nil, previous: String? = nil,
+    managedPlay: ParentInbox.ManagedPlayApproval? = nil, statusOnly: Bool = false, onTag: (String?) -> Void = { _ in }
   ) async throws -> Data? {
     guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: screen ? 3 : 7)
@@ -163,6 +183,11 @@ struct ParentRelay: Codable {
       request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
       request.setValue(String(message.utf8.count), forHTTPHeaderField: "Content-Length")
     }
+    if let managedPlay {
+      request.setValue(managedPlay.packageName, forHTTPHeaderField: "X-Familly-Package")
+      request.setValue(String(managedPlay.issued), forHTTPHeaderField: "X-Familly-Issued")
+      request.setValue(managedPlay.proof, forHTTPHeaderField: "X-Familly-Proof")
+    }
 
     let invalid = ParentError("Réponse du relais invalide ou trop volumineuse.")
     do {
@@ -170,6 +195,20 @@ struct ParentRelay: Codable {
       let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirect())
       defer { bytes.task.cancel() }
       guard let http = response as? HTTPURLResponse else { throw invalid }
+      if statusOnly && (http.statusCode != 200 || http.mimeType != "text/plain") { return nil }
+      if managedPlay != nil {
+        switch http.statusCode {
+        case 403:
+          throw ParentError("Le relais a refusé cette autorisation Google Play géré.", httpStatus: 403)
+        case 404:
+          throw ParentError("Google Play géré n’est pas configuré pour ce téléphone ou ce relais.", httpStatus: 404)
+        case 422:
+          throw ParentError("Demande absente du relais. Synchronisez le téléphone de l’enfant.", httpStatus: 422)
+        case 503:
+          throw ParentError("Google Play géré est indisponible. Réessayez en synchronisant.", httpStatus: 503)
+        default: break
+        }
+      }
       if http.statusCode == 401 || http.statusCode == 403 {
         throw ParentError("Le relais a refusé le jeton.")
       }
@@ -196,7 +235,7 @@ struct ParentRelay: Codable {
       if message != nil { return nil }
 
       if screen && http.mimeType != "application/octet-stream" { throw invalid }
-      let limit = poll ? 7 : (screen ? 262_144 : Self.maxResponse)
+      let limit = poll || statusOnly ? 7 : (screen ? 262_144 : Self.maxResponse)
       guard response.expectedContentLength <= limit else { throw invalid }
       var data = Data()
       if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }

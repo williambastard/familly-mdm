@@ -312,18 +312,35 @@ final class ParentController {
         throw ParentError("Impossible d’ouvrir cette fiche Google Play.")
       }
       return nil
+    case "managedPlayStatus":
+      let channel = try string("channel")
+      let id = try string("id")
+      guard let relay = next.data.relay, next.data.inbox.requests.contains(where: {
+        $0["channel"] as? String == channel && $0["id"] as? String == id &&
+        $0["delivery"] as? String == "managed-play" && $0["status"] as? String == "approved" &&
+        $0["sent"] as? Bool == true
+      }) else { throw ParentError("Accord en attente de synchronisation.") }
+      let state = try await relay.managedPlayStatus(channel: channel, id: id,
+        auth: next.data.inbox.relayCredential(channel: channel), session: network)
+      _ = try requireSession(started)
+      return state
     case "respond":
       guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
       let channel = try string("channel")
       let id = try string("id")
       let answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
+      let managed = try next.data.inbox.managedPlayApproval(channel: channel, id: id, answer: answer)
+      guard managed == nil || next.data.relay != nil else {
+        throw ParentError("Configurez le relais pour autoriser cette installation Google Play géré.")
+      }
       // Save the original envelope before sending. A later sync can retry it unchanged.
       try save(next)
       if let relay = next.data.relay {
-        guard try await sendAnswer((id, answer, false), channel: channel, relay: relay, started: started)
+        guard try await sendAnswer((id, answer, false), managed: managed, channel: channel,
+                                   relay: relay, started: started)
         else { throw ParentError("Un autre parent a déjà répondu à cette demande.") }
       }
-      return answer
+      return managed == nil ? answer : nil
     case "sendChildMessage":
       let channel = try string("channel")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
@@ -626,12 +643,18 @@ final class ParentController {
     try await relay.put(channel: channel, id: command.id, message: command.message, auth: auth, session: network)
   }
 
-  private func sendAnswer(_ answer: (id: String, message: String, sent: Bool), channel: String,
+  private func sendAnswer(_ answer: (id: String, message: String, sent: Bool),
+                          managed: ParentInbox.ManagedPlayApproval?, channel: String,
                           relay: ParentRelay, started: Int) async throws -> Bool {
     let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
+    let id = answer.id.replacingOccurrences(of: "-", with: "")
     do {
-      try await relay.put(channel: channel, id: answer.id.replacingOccurrences(of: "-", with: ""),
-        message: answer.message, auth: auth, session: network)
+      if let managed {
+        try await relay.putManagedPlay(channel: channel, id: id, message: answer.message,
+          approval: managed, auth: auth, session: network)
+      } else {
+        try await relay.put(channel: channel, id: id, message: answer.message, auth: auth, session: network)
+      }
     } catch let error as ParentError where error.httpStatus == 409 {
       // Another parent won the race. Only replace an unconfirmed local draft
       // after authenticating the winner for this particular request.
@@ -727,7 +750,8 @@ final class ParentController {
     }
 
     let deliveredPolicies = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
-    _ = try requireSession(started)
+    // Reconcile against the latest drafts, including any decision made during the fetch.
+    next = try requireSession(started)
     let decisions = next.data.inbox.syncAnswers(channel: channel, messages: deliveredPolicies)
     let policies = try next.data.inbox.syncPolicies(channel: channel, answers: deliveredPolicies)
     let access = try next.data.inbox.syncAccess(channel: channel, requests: messages, answers: deliveredPolicies)
@@ -756,11 +780,22 @@ final class ParentController {
 
     let answers = next.data.inbox.answers(channel: channel)
     let delivered = Set(deliveredPolicies)
+    var firstFailure: ParentError?
     for answer in answers.reversed() {
       // Reuse the original answer after a relay restart to preserve the expiry date.
       if answer.sent && (!requested.contains(answer.id) || delivered.contains(answer.message)) { continue }
-      _ = try await sendAnswer(answer, channel: channel, relay: relay, started: started)
+      do {
+        let inbox = try requireSession(started).data.inbox
+        let managed = try inbox.managedPlayApproval(channel: channel, id: answer.id, answer: answer.message)
+        _ = try await sendAnswer(answer, managed: managed, channel: channel, relay: relay, started: started)
+      } catch let error as ParentError {
+        // A managed installation can fail independently of ordinary mailbox deliveries.
+        try Task.checkCancellation()
+        _ = try requireSession(started)
+        if firstFailure == nil { firstFailure = error }
+      }
     }
+    if let firstFailure { throw firstFailure }
     _ = try requireSession(started)
     requestTags[channel] = tag
   }

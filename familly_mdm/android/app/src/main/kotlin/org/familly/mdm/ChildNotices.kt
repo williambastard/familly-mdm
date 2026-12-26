@@ -63,7 +63,8 @@ internal class ChildNotices(private val storage: FamilyStorage) {
 
     // FamilyStorage replaces its file atomically. A dialog can read a snapshot
     // independently, without queuing behind the rest of the relay exchange.
-    fun unreadSnapshot() = load(System.currentTimeMillis()).filterNot { it.read }
+    fun unreadMessages(now: Long = System.currentTimeMillis()) =
+        load(now).filter { !it.read && it.kind == "message" }
 
     fun receive(incoming: List<ChildNotice>, now: Long = System.currentTimeMillis()): List<ChildNotice> {
         if (incoming.isEmpty()) return emptyList()

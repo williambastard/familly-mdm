@@ -1,6 +1,8 @@
 *
 !Dockerfile
 !server.py
+!managed_play.py
+!android_management.py
 !families.py
 !push.py
 !requirements.txt

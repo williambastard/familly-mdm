@@ -1,0 +1,73 @@
+# Installer automatiquement depuis Managed Google Play
+
+L’enfant demande une application en partageant sa fiche Google Play ou en collant son lien dans Familly. Lorsque le parent accepte sur Android ou iPhone, le relais enregistre l’accord et demande immédiatement à Google d’ajouter le paquet à la règle de cet appareil avec `FORCE_INSTALLED`. L’enfant n’a plus à toucher « Installer ». La fin du téléchargement dépend du réseau, de la synchronisation, de la compatibilité et de la disponibilité de l’application dans Managed Google Play.
+
+L’application reste imposée et l’utilisateur ne peut pas la désinstaller tant que cette règle est en vigueur. L’administrateur contrôle son retrait. Voir la [distribution des applications](https://developers.google.com/android/management/apps) et les [types d’installation](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies#InstallType).
+
+## Avant la première inscription
+
+1. Vérifiez les [conditions d’utilisation de Google](https://developers.google.com/android/management/permissible-usage). Pour ce parcours, il faut une solution de gestion d’entreprise (EMM) éligible et une organisation cliente autorisée. Un compte Google personnel ou un projet Cloud seul ne suffit pas. Obtenez l’accord explicite et éclairé de l’organisation et des utilisateurs avant toute installation automatique, y compris celle de Familly.
+2. Activez Android Management API dans le projet Google Cloud autorisé et vérifiez le quota d’appareils. [Associez l’entreprise](https://developers.google.com/android/management/create-enterprise) avec son administrateur et conservez le nom `enterprises/ID`. Le parcours Google utilise une URL d’inscription puis un jeton d’entreprise. Les identifiants de Familly ne créent pas cette association.
+3. Configurez les [identifiants Google](https://developers.google.com/android/management/service-account) sur le poste d’administration et sur le relais. Les deux utilisent Application Default Credentials (ADC) avec l’autorisation `androidmanagement.enterprises.manage` du rôle `roles/androidmanagement.user`. Privilégiez une identité de charge de travail. Si vous utilisez un fichier, fournissez son chemin par `GOOGLE_APPLICATION_CREDENTIALS` en dehors du dépôt et des images.
+4. Distribuez la version Android signée de Familly (`org.familly.mdm`) dans le catalogue Managed Google Play de l’entreprise, par exemple comme [application privée](https://support.google.com/googleplay/work/answer/9146489). Elle doit exposer le paramètre booléen `famillyManagedPlay`. Mettez aussi à jour le relais et les applications des parents. Les anciennes versions ne savent pas lire les demandes de ce mode.
+
+## Inscrire un premier appareil
+
+Utilisez un **Android d’organisation neuf** compatible Google Play, Android 10 ou ultérieur. Ce parcours confie la gestion complète à Android Device Policy. Le QR de `tool/provision.py` donne ce rôle à Familly et ne convient pas à cette inscription. Les fonctions de Familly qui exigent ce rôle, dont le contrôle local des installations et du temps d’écran, restent indisponibles dans ce mode.
+
+Sur un appareil déjà configuré, le parcours QR nécessite de repartir de l’écran initial. Une réinitialisation efface les données. Prévoyez une sauvegarde et l’autorisation de l’administrateur avant toute intervention. L’outil ne réinitialise aucun appareil et ne migre pas une gestion existante.
+
+Depuis la racine du projet, avec les identifiants ADC et le nom de l’entreprise obtenu plus haut, exécutez les commandes suivantes en remplaçant `ID`.
+
+```sh
+python3 -m venv "$HOME/.venvs/familly-amapi"
+source "$HOME/.venvs/familly-amapi/bin/activate"
+python3 -m pip install -r relay/requirements.txt 'qrcode[pil]'
+python3 tool/enroll_managed_play.py creer enterprises/ID "$HOME/familly-inscription.png"
+```
+
+Cette commande vérifie l’application publiée, crée une **nouvelle règle dédiée** contenant Familly en `FORCE_INSTALLED` avec `managedConfiguration.famillyManagedPlay` à `true`, puis enregistre un QR privé à usage unique, valable 15 minutes. Conservez le nom complet de la règle affiché. Si la génération échoue après création ou si le jeton expire, la règle reste dans l’entreprise. Examinez les règles inutilisées dans la console avant de les supprimer.
+
+Sur l’écran de bienvenue, touchez six fois le même endroit, scannez ce QR et suivez le [parcours de configuration Google](https://developers.google.com/android/management/provision-device). Le mode choisi, `PERSONAL_USAGE_DISALLOWED`, exige une connexion professionnelle. Supprimez le PNG après usage. Quand l’appareil a synchronisé la règle, récupérez son nom en reprenant le nom exact de la règle affichée.
+
+```sh
+python3 tool/enroll_managed_play.py appareil enterprises/ID/policies/familly-IDENTIFIANT
+```
+
+## Relier le téléphone et le relais
+
+1. Ouvrez Familly sur cet Android, choisissez **Enfant**, protégez l’espace parent et associez le téléphone au parent. Configurez le même relais HTTPS sur les deux appareils.
+2. Sur l’Android de l’enfant, ouvrez **Espace parent → Réglages → Validation à distance → Association Managed Google Play**. Relevez le canal et la clé dérivée `approvalKey` en privé. **Ne placez jamais le code d’association familial sur le relais.**
+3. Créez un fichier JSON privé sur le serveur. Remplacez les quatre valeurs de l’exemple avec le canal (32 caractères hexadécimaux minuscules), l’appareil, sa règle et la clé dérivée (64 caractères hexadécimaux minuscules). Vérifiez physiquement la correspondance avant activation.
+
+```json
+{
+  "CANAL_DU_TELEPHONE": {
+    "device": "enterprises/ID/devices/APPAREIL",
+    "policy": "enterprises/ID/policies/familly-IDENTIFIANT",
+    "approvalKey": "CLE_DERIVEE_DU_TELEPHONE"
+  }
+}
+```
+
+4. Montez le fichier en lecture seule et définissez `FAMILLY_MANAGED_PLAY_FILE` dans le processus du relais. Conservez `FAMILLY_RELAY_DB` sur un volume persistant. Avec Docker Compose, un fichier de surcharge privé peut contenir la configuration ci-dessous. En déploiement à conteneur unique, appliquez ces réglages au conteneur qui héberge le relais. Limitez la lecture des fichiers au compte du service (UID 65534 dans les images fournies).
+
+```yaml
+services:
+  familly-relay:
+    environment:
+      FAMILLY_MANAGED_PLAY_FILE: /run/familly/managed-play.json
+      GOOGLE_APPLICATION_CREDENTIALS: /run/familly/google-adc.json
+    volumes:
+      - /etc/familly/managed-play.json:/run/familly/managed-play.json:ro
+      - /etc/familly/google-adc.json:/run/familly/google-adc.json:ro
+```
+
+5. Redémarrez le relais après modification. Sans `FAMILLY_MANAGED_PLAY_FILE`, le circuit Google reste désactivé. À chaque changement de code d’association, retirez l’ancien canal du fichier et actualisez le canal et la clé ensemble. Retirez aussi l’ancienne association avant de réaffecter un appareil.
+
+## Suivi et limites
+
+- **Un appareil par règle, un seul relais rédacteur.** Le relais vérifie l’affectation souhaitée et appliquée dans toute l’entreprise, le mode entièrement géré, l’état actif et l’activation de Familly. Il refuse les règles partagées, par défaut ou de kiosque, ainsi que les applications bloquées ou désactivées. Google remplace le champ `applications` en entier lors du [PATCH](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies/patch). Évitez les écritures concurrentes et ne réutilisez jamais cette règle pour une deuxième inscription.
+- **Confidentialité.** L’accord reste chiffré. Le parent transmet aussi au relais le paquet, l’horodatage et une preuve liée au canal, à la demande et à la réponse. Le relais peut donc connaître le paquet autorisé. Il l’enregistre en attente et l’envoie à Google. Protégez les clés, la base, les sauvegardes et les journaux du proxy. Ne journalisez pas les en-têtes `X-Familly-*`. Le refus ne déclenche aucun appel à Google.
+- **Accord non transmis.** Sur le parent, utilisez **Synchroniser maintenant** après correction de la configuration. Les décisions expirent au bout de sept jours. La première décision acceptée l’emporte.
+- **Accord transmis.** Le relais traite la demande même si Familly est fermé sur l’appareil enfant. Il reprend les erreurs temporaires avec un délai croissant. Dans l’historique du parent, **Vérifier l’envoi à Google** permet de savoir si l’envoi est en attente, accepté par Google ou en échec. Seul Android confirme la présence effective de l’application dans l’historique de l’enfant. Si Google refuse la règle, le téléphone signale l’échec lors de la synchronisation. Après correction, faites une nouvelle demande. Si la règle est acceptée mais que l’application reste absente, vérifiez la connectivité et les éventuels motifs de non-conformité dans Android Management API.

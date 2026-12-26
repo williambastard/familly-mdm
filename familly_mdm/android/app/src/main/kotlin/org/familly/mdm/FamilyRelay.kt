@@ -82,6 +82,39 @@ class FamilyRelay internal constructor(
         exchange("${route(channel, direction)}/$id", message, auth)
     }
 
+    private fun managedPlayPath(link: FamilyLink, id: String): String {
+        require(FamilyLink.managedRequestId.matches(id)) { "Identifiant de demande invalide." }
+        return "/v1/${link.channel}/managed-play/${id.replace("-", "")}"
+    }
+
+    internal fun putManagedPlay(link: FamilyLink, id: String, target: String, name: String, answer: String) {
+        check(configured) { "Configurez le relais familial pour utiliser Google Play géré." }
+        val (issued, proof) = link.managedPlayProof(id, target, name, answer)
+        exchange(managedPlayPath(link, id), "PUT", answer.toByteArray(Charsets.US_ASCII), "text/plain", 20_000, null,
+            link.relayCredential, prepare = { connection ->
+                connection.setRequestProperty("X-Familly-Package", name)
+                connection.setRequestProperty("X-Familly-Issued", issued.toString())
+                connection.setRequestProperty("X-Familly-Proof", proof)
+            }) { _, status ->
+            when (status) {
+                204 -> Unit
+                409 -> throw DecisionConflict()
+                404 -> throw RelayError("Google Play géré est indisponible sur ce relais ou pour ce téléphone.")
+                422 -> throw RelayError("La demande est absente du relais. Synchronisez d’abord le téléphone de l’enfant.")
+                503 -> throw RelayError("Google Play géré est temporairement indisponible. Réessayez la synchronisation.")
+                else -> throw RelayError("Échec de l’envoi à Google Play géré (HTTP $status).")
+            }
+        }
+    }
+
+    // Applying a policy is not proof of installation. Only Android can report success.
+    internal fun managedPlayStatus(link: FamilyLink, id: String, server: String): String? =
+        exchange(managedPlayPath(link, id), "GET", null, "text/plain", 3000, server, link.relayCredential) { connection, status ->
+            if (status != 200 || connection.contentType?.substringBefore(';') != "text/plain") null
+            else readBody(connection, 7, 3_000_000_000L).toString(Charsets.US_ASCII)
+                .takeIf { it == "queued" || it == "applied" || it == "failed" }
+        }
+
     fun get(channel: String, direction: String, auth: String = channel,
             server: String? = null, onTag: (String?) -> Unit = {}): List<String> =
         exchange(route(channel, direction), "GET", null, "text/plain", 7000, server, auth) { connection, status ->
@@ -242,6 +275,9 @@ class FamilyRelay internal constructor(
                     connection.outputStream.use { it.write(body) }
                 }
                 val status = connection.responseCode
+                if (status == 403 && "/managed-play/" in path) {
+                    throw RelayError("Le relais a refusé cette autorisation. Vérifiez la configuration de Google Play géré.")
+                }
                 if (status == 401 || status == 403) throw RelayError("Le relais a refusé le jeton.")
                 return response(connection, status)
             } finally {

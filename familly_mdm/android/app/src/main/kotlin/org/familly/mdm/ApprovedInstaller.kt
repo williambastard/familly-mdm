@@ -34,6 +34,17 @@ class ApprovedInstaller(private val context: Context) {
             check(queue.transition(id, "pending", "denied")) { "Demande déjà traitée." }
             return
         }
+        if (queue.list().any { it["id"] == id && it["source"] == "play" &&
+                it["delivery"] == FamilyLink.MANAGED_PLAY }) {
+            // The relay sends the order even when this phone is offline. An
+            // approval is not proof that Android has finished installing it.
+            check(queue.transition(id, "pending", "approved",
+                "Accord reçu. Installation automatique en attente de Google Play.")) {
+                "Demande déjà traitée."
+            }
+            ManagedPlay.reconcile(context, queue)
+            return
+        }
         val policy = FamilyPolicy(context)
         // Fail before consuming the pending row. The subscription will retry
         // the same authenticated answer without advancing its mailbox tag.

@@ -108,6 +108,7 @@ class ScreenTimeService : Service() {
     private val installations by lazy { FamilyPolicy(applicationContext) }
     @Volatile private var configuration: ParentConfiguration? = null
     private var wasConfiguring = false
+    private var canShowMessages = false
     private var locked: Boolean? = null
     private var accessBlocked: Boolean? = null
     private var lastFilter: Boolean? = null
@@ -132,7 +133,6 @@ class ScreenTimeService : Service() {
                 updateStores()
             }
             update(pause = action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_SHUTDOWN)
-            if (action == Intent.ACTION_USER_PRESENT) runCatching { ChildAlerts.onUnlock(applicationContext) }
         }
     }
 
@@ -254,6 +254,10 @@ class ScreenTimeService : Service() {
                 b = ScreenTime.sample(this, pause)
             }
             val kiosk = b.locked && !configuring
+            // Includes service restarts and devices which unlock without USER_PRESENT.
+            val ready = interactive && !configuring && !kiosk
+            if (ready && !canShowMessages) ChildAlerts.resumePending(applicationContext)
+            canShowMessages = ready
             val filter = b.locked && TimeoutCalls.hasFilter(this)
             val transition = b.locked != locked || b.access.blocked != accessBlocked || filter != lastFilter ||
                 wasConfiguring != configuring

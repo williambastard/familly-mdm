@@ -254,6 +254,18 @@ class MainActivity : FlutterActivity() {
                 "requestPushPermission" -> requestAppPermission(Manifest.permission.POST_NOTIFICATIONS, result)
                 "requestChildNotifications" ->
                     requestAppPermission(Manifest.permission.POST_NOTIFICATIONS, result, child = true)
+                "requestChildMessageWindow" -> {
+                    if (foreground !== this || policy.owner || parent || auth.unlocked ||
+                        !auth.configured || !remote.linked) {
+                        result.error("mdm", "Mode Enfant requis.", null)
+                    } else try {
+                        val settings = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                        startActivity(systemActivity(settings) ?: systemSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                        result.success(null)
+                    } catch (_: RuntimeException) {
+                        result.error("mdm", "Affichage par-dessus les applications indisponible.", null)
+                    }
+                }
                 "openPlay" -> {
                     val name = call.argument<String>("packageName").orEmpty()
                     if (foreground !== this || !auth.unlocked || !PlayStore.validPackage(name)) {
@@ -524,7 +536,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun pick(result: MethodChannel.Result, name: String?) {
-        if (picker != null || !auth.configured || parent || ScreenTime.allowedDuringTimeout(this) != null) {
+        if (picker != null || !auth.configured || parent || ManagedPlay.enabled(this) ||
+            ScreenTime.allowedDuringTimeout(this) != null) {
             result.error("mdm", "Import indisponible.", null)
             return
         }
@@ -580,6 +593,8 @@ class MainActivity : FlutterActivity() {
 
     private fun snapshot(): Map<String, Any> {
         val admin = auth.unlocked
+        val managedPlay = !parent && ManagedPlay.enabled(this)
+        if (managedPlay && auth.configured) ManagedPlay.reconcile(this, queue)
         val updates = admin && ManagedUpdate.available(policy)
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
@@ -596,6 +611,7 @@ class MainActivity : FlutterActivity() {
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
             "childNotifications" to (!parent && ChildAlerts.enabled(this)),
+            "childMessageWindow" to (!parent && (policy.owner || Settings.canDrawOverlays(this))),
             "childNotices" to if (auth.configured && !parent && !admin) {
                 runCatching { ChildNotices(this).list().map { it.row() } }.getOrDefault(emptyList())
             } else emptyList(),
@@ -608,7 +624,8 @@ class MainActivity : FlutterActivity() {
             "pushStatus" to if (admin && parent) remote.push.status else "",
             "playClicks" to (admin && policy.owner && PlayAttemptService.enabled(this)),
             "playConsent" to (admin && policy.owner && PlayAttemptService.consented(this)),
-            "playShare" to if (!admin && policy.guarded) sharedPackage else "",
+            "managedPlay" to managedPlay,
+            "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
             "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
             "cleanup" to if (admin && policy.owner) InitialCleanup(applicationContext).summary() else "",
@@ -683,22 +700,31 @@ class MainActivity : FlutterActivity() {
                     return Unit
                 }
                 "requestPlay" -> {
-                    check(policy.guarded && !auth.unlocked && foreground === this) {
+                    val target = ManagedPlay.target(this)
+                    val managed = target != null
+                    check((policy.guarded || managed) && !auth.unlocked && foreground === this) {
                         "Demande indisponible. Vérifiez le contrôle des installations."
                     }
                     val name = requireNotNull(PlayStore.packageFromLink(string("link"))) {
                         "Utilise le lien d’une fiche Google Play."
                     }
-                    if (name in GoogleSupervision.packages) {
+                    if (managed) {
+                        check(remote.linked && remote.relay.configured) {
+                            "Un parent doit associer ce téléphone et configurer le relais familial."
+                        }
+                        check(call.argument<Boolean>("managedConsent") == true) {
+                            "Confirme la demande d’installation automatique."
+                        }
+                    } else if (name in GoogleSupervision.packages) {
                         val ready = policy.restoreGoogleSupervision(name, requested = true)
                         sharedPackage = ""
                         return if (ready) "supervisionReady" else "supervisionApproved"
                     }
-                    if (policy.alreadyUpdatable(name)) {
+                    if (!managed && policy.alreadyUpdatable(name)) {
                         sharedPackage = ""
                         return "alreadyUpdatable"
                     }
-                    queue.submitPlay(name)
+                    queue.submitPlay(name, target)
                     sharedPackage = ""
                     PlaySyncJob.refresh(applicationContext)
                     return Unit
@@ -774,6 +800,7 @@ class MainActivity : FlutterActivity() {
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
+                "managedPlayStatus" -> remote.managedPlayStatus(string("channel"), string("id"))
                 "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
                 "setChildUpdates" -> remote.setChildUpdates(string("channel"), bool("allowed"))
@@ -806,7 +833,20 @@ class MainActivity : FlutterActivity() {
                 ScreenTimeService.refresh(this)
             }
             "pairCode" -> remote.pairCode().also { PlaySyncJob.refresh(applicationContext) }
-            "decide" -> installer.decide(string("id"), bool("approve"))
+            "managedPlayBinding" -> {
+                check(foreground === this && ManagedPlay.enabled(this) && remote.linked && !ScreenShareService.active) {
+                    "Association indisponible. Vérifiez la gestion du téléphone et arrêtez le partage d’écran."
+                }
+                val link = remote.local()
+                mapOf("channel" to link.channel, "approvalKey" to link.managedPlayKey)
+            }
+            "decide" -> {
+                val id = string("id")
+                check(queue.list().none { it["id"] == id && it["delivery"] == FamilyLink.MANAGED_PLAY }) {
+                    "Cette demande doit être traitée sur le téléphone du parent."
+                }
+                installer.decide(id, bool("approve"))
+            }
             "autoUpdates" -> {
                 policy.setAutomaticUpdates(policy.automaticUpdates.next(bool("allowed")))
                 ScreenTimeService.refresh(applicationContext)

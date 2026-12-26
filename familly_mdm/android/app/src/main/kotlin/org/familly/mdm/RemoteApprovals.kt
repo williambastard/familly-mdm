@@ -1,7 +1,11 @@
 package org.familly.mdm
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /** An invalid envelope or an APK refused by Android must not block other decisions. */
@@ -55,6 +59,12 @@ internal fun parentDecisions(
 
 /** All mutations are executed on MainActivity's single serial worker. */
 internal class RemoteApprovals(private val context: Context) {
+    private companion object {
+        val statusNetwork = Executors.newSingleThreadExecutor()
+        // Accessed only from MainActivity.worker, including completion callbacks.
+        val nextStatusCheck = mutableMapOf<String, Long>()
+    }
+
     private val prefs = context.getSharedPreferences("family_links", Context.MODE_PRIVATE)
     val relay = FamilyRelay(context)
     val push by lazy { ParentPush(context) }
@@ -210,6 +220,7 @@ internal class RemoteApprovals(private val context: Context) {
     fun request(id: String): String {
         val row = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
             ?: error("Demande inconnue.")
+        check(row["delivery"] != FamilyLink.MANAGED_PLAY) { "Cette demande nécessite le relais familial." }
         return local().request(row)
     }
 
@@ -221,13 +232,25 @@ internal class RemoteApprovals(private val context: Context) {
         require(id is String && runCatching { java.util.UUID.fromString(id).toString() }.getOrNull() == id &&
             (request.opt("sha256") as? String)?.matches(Regex("[0-9a-f]{64}")) == true &&
             request.opt("createdAt") is Number) { "Demande invalide." }
+        require(!request.has("delivery") || !prefs.getBoolean("ios:$channel", false)) {
+            "Google Play géré nécessite un appareil Android."
+        }
         val key = "item:$channel:$id"
-        if (prefs.contains(key)) return id
+        prefs.getString(key, null)?.let {
+            val stored = JSONObject(it)
+            require(stored.opt("delivery") == request.opt("delivery") &&
+                stored.opt("managedTarget") == request.opt("managedTarget") &&
+                (!request.has("delivery") || stored.opt("packageName") == request.opt("packageName"))) {
+                "La demande d’installation a changé."
+            }
+            return id
+        }
         val old = inbox().filter { it["channel"] == channel }
         val edit = prefs.edit()
         if (request.optString("source") == "appstore") edit.putBoolean("ios:$channel", true)
         if (old.size >= 50) {
-            val last = old.lastOrNull { it["status"] != "pending" }
+            val last = old.lastOrNull { it["status"] != "pending" &&
+                (it["delivery"] != FamilyLink.MANAGED_PLAY || it["sent"] == true) }
                 ?: error("Trop de demandes en attente pour cet appareil.")
             edit.remove("item:$channel:${last["id"]}")
         }
@@ -235,57 +258,138 @@ internal class RemoteApprovals(private val context: Context) {
         return id
     }
 
-    fun inbox(): List<Map<String, Any>> = prefs.all.entries.filter { it.key.startsWith("item:") }
+    fun inbox() = inbox(forSync = false)
+
+    private fun inbox(forSync: Boolean): List<Map<String, Any>> = prefs.all.entries.filter { it.key.startsWith("item:") }
         .map { (key, value) ->
             val channel = key.split(':')[1]
             val row = JSONObject(value as String)
+            // Only locally confirmed approvals can be retried. Never expose them for clipboard export.
+            val localApproval = row.remove("managedAnswer")
+            if (row.opt("delivery") == FamilyLink.MANAGED_PLAY && row.opt("status") == "approved") {
+                row.remove("answer")
+                if (forSync && localApproval is String) row.put("answer", localApproval)
+            }
             row.keys().asSequence().associateWith { row.get(it) } +
                 mapOf("child" to name(channel), "channel" to channel)
         }.sortedByDescending { (it["createdAt"] as Number).toLong() }
 
-    fun respond(channel: String, id: String, approve: Boolean): String {
+    private fun requireManagedPlaySession(channel: String) {
+        check(!prefs.getBoolean("ios:$channel", false)) { "Google Play géré nécessite un appareil Android." }
+        check(MainActivity.foreground?.parentSession == true) { "Déverrouillez l’espace parent." }
+        check(relay.configured) { "Configurez le relais familial pour utiliser Google Play géré." }
+    }
+
+    fun managedPlayStatus(channel: String, id: String): String? {
+        requireManagedPlaySession(channel)
+        val row = JSONObject(prefs.getString("item:$channel:$id", null) ?: error("Demande inconnue."))
+        check(row.opt("delivery") == FamilyLink.MANAGED_PLAY && row.opt("status") == "approved" &&
+            row.optBoolean("sent")) { "Accord en attente de synchronisation." }
+        return relay.managedPlayStatus(peer(channel), id, relay.server)
+    }
+
+    fun respond(channel: String, id: String, approve: Boolean): String? {
         val key = "item:$channel:$id"
         val row = JSONObject(prefs.getString(key, null) ?: error("Demande inconnue."))
         check(row.getString("status") == "pending") { "Décision déjà enregistrée." }
         val link = peer(channel)
+        val managed = approve && link.managedPackage(row) != null
+        if (managed) requireManagedPlaySession(channel)
         val answer = link.answer(row, approve)
-        row.put("status", if (approve) "approved" else "denied").put("answer", answer)
+        row.put("status", if (approve) "approved" else "denied")
+            .put(if (managed) "managedAnswer" else "answer", answer)
         check(prefs.edit().putString(key, row.toString()).commit())
         // Persist first so syncParent can retry the same decision after a lost response.
-        if (relay.configured) publishDecision(link, id, answer)
-        return answer
+        if (managed || relay.configured) publishDecision(link, id, answer)
+        return if (managed) null else answer
     }
 
     private fun mergeDecisions(link: FamilyLink, delivered: List<String>) {
-        val decisions = parentDecisions(link, delivered, inbox())
+        val decisions = parentDecisions(link, delivered, inbox(forSync = true))
         if (decisions.isEmpty()) return
         val edit = prefs.edit()
         for (decision in decisions) {
             val key = "item:${link.channel}:${decision.id}"
             val row = JSONObject(prefs.getString(key, null)!!)
-            row.put("status", if (decision.approve) "approved" else "denied")
-                .put("answer", decision.answer).put("sent", true)
+            row.put("status", if (decision.approve) "approved" else "denied").put("sent", true)
+            if (row.opt("delivery") == FamilyLink.MANAGED_PLAY) {
+                // A competing parent's install order must not become our own order.
+                if (row.opt("managedAnswer") != decision.answer) row.remove("managedAnswer")
+                if (row.opt("answer") != decision.answer) row.remove("answer")
+            } else {
+                row.put("answer", decision.answer)
+            }
             edit.putString(key, row.toString())
         }
         check(edit.commit())
     }
 
     private fun publishDecision(link: FamilyLink, id: String, answer: String) {
+        val key = "item:${link.channel}:$id"
+        val row = JSONObject(prefs.getString(key, null)!!)
         try {
-            relay.put(link.channel, "answers", id.replace("-", ""), answer, link.relayCredential)
+            // A conflict earlier in this batch may already have superseded the draft.
+            val managed = link.managedPackage(row)
+            if (managed != null && row.opt("status") == "approved") {
+                if (row.opt("managedAnswer") != answer) return
+                requireManagedPlaySession(link.channel)
+                relay.putManagedPlay(link, id, row.getString("managedTarget"), managed, answer)
+            } else {
+                if (row.opt("answer") != answer) return
+                relay.put(link.channel, "answers", id.replace("-", ""), answer, link.relayCredential)
+            }
         } catch (conflict: FamilyRelay.DecisionConflict) {
             // A concurrent reply won. If the read fails the next sync will reconcile the draft.
             runCatching { mergeDecisions(link, relay.get(link.channel, "answers", link.relayCredential)) }
             throw conflict
         }
-        val key = "item:${link.channel}:$id"
-        val row = JSONObject(prefs.getString(key, null)!!)
         check(prefs.edit().putString(key, row.put("sent", true).toString()).commit())
     }
 
     fun receiveAnswer(token: String) {
-        val (id, approve) = local().readAnswer(token, queue.list())
+        val rows = queue.list()
+        val (id, approve) = local().readAnswer(token, rows)
+        check(rows.none { it["id"] == id && it["delivery"] == FamilyLink.MANAGED_PLAY }) {
+            "Synchronisez le téléphone avec le relais pour recevoir cette décision."
+        }
         ApprovedInstaller(context).decide(id, approve)
+    }
+
+    // Keep status lookups off the policy worker. A missing result must not delay other decisions.
+    fun refreshManagedPlay(link: FamilyLink) {
+        val ids = runCatching {
+            queue.list().filter { it["source"] == "play" && it["delivery"] == FamilyLink.MANAGED_PLAY &&
+                it["status"] == "approved" }.map { it["id"] as String }.toSet()
+        }.getOrNull() ?: return
+        nextStatusCheck.keys.retainAll(ids)
+        if (ids.isEmpty()) return
+        val server = runCatching { relay.server }.getOrNull() ?: return
+        fun samePair() = linked && local().channel == link.channel && relay.configured && relay.server == server
+        for (id in ids) {
+            if (SystemClock.elapsedRealtime() < (nextStatusCheck[id] ?: 0L)) continue
+            nextStatusCheck[id] = Long.MAX_VALUE // in flight
+            statusNetwork.execute {
+                val status = runCatching {
+                    if (samePair()) relay.managedPlayStatus(link, id, server) else null
+                }.getOrNull()
+                MainActivity.worker.execute {
+                    nextStatusCheck.remove(id)
+                    runCatching {
+                        if (!samePair()) return@runCatching
+                        // Applied is terminal for the relay. The package callback still has to confirm installation.
+                        nextStatusCheck[id] = when (status) {
+                            "applied" -> Long.MAX_VALUE
+                            "queued" -> SystemClock.elapsedRealtime() + 15_000L
+                            else -> SystemClock.elapsedRealtime() + 60_000L
+                        }
+                        if (status == "failed" && queue.transition(id, "approved", "failed",
+                            "Installation refusée par le service de gestion. Contactez l’administrateur.")) {
+                            Handler(Looper.getMainLooper()).post { MainActivity.foreground?.requestsChanged() }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun sendChildMessage(channel: String, text: String) {
@@ -392,6 +496,7 @@ internal class RemoteApprovals(private val context: Context) {
             }
         }
         applyAnswers(link, answers)
+        refreshManagedPlay(link)
         receivedNotices.getOrThrow()
         for (row in queue.list().filter { it["status"] == "pending" }) {
             val id = (row["id"] as String).replace("-", "")
@@ -416,6 +521,7 @@ internal class RemoteApprovals(private val context: Context) {
     }
 
     fun syncParent(only: String? = null) {
+        var managedError: RuntimeException? = null
         for (channel in only?.let { listOf(it) } ?: channels()) {
             val link = peer(channel)
             val credential = link.relayCredential
@@ -430,7 +536,7 @@ internal class RemoteApprovals(private val context: Context) {
             mergeDecisions(link, delivered)
             // A relay restart can lose a response before the child reads it.
             // Re-send the original envelope, preserving its original expiration.
-            for (row in inbox().filter { it["channel"] == channel && it.containsKey("answer") }) {
+            for (row in inbox(forSync = true).filter { it["channel"] == channel && it.containsKey("answer") }) {
                 val id = row["id"] as String
                 val answer = row["answer"] as String
                 if (row["sent"] == true && (id !in requested || answer in delivered)) continue
@@ -438,6 +544,24 @@ internal class RemoteApprovals(private val context: Context) {
                     publishDecision(link, id, answer)
                 } catch (_: FamilyRelay.DecisionConflict) {
                     // The winner is reconciled in publishDecision. Continue with unrelated requests.
+                } catch (_: FamilyLink.ExpiredManagedApproval) {
+                    // Never refresh an expired order. Only a new parent action can create another one.
+                    val key = "item:$channel:$id"
+                    val current = JSONObject(prefs.getString(key, null) ?: continue)
+                    if (current.optBoolean("sent") || current.opt("managedAnswer") != answer) continue
+                    if (answer in delivered) {
+                        current.put("sent", true)
+                    } else {
+                        current.remove("managedAnswer")
+                        current.remove("sent")
+                        current.put("status", "pending")
+                    }
+                    check(prefs.edit().putString(key, current.toString()).commit())
+                } catch (e: RuntimeException) {
+                    if (row["delivery"] != FamilyLink.MANAGED_PLAY || row["status"] != "approved" ||
+                        MainActivity.foreground?.parentSession != true) throw e
+                    // A missing binding or expired approval must not block other requests and policies.
+                    if (managedError == null) managedError = e
                 }
             }
             for (token in requests) {
@@ -467,6 +591,7 @@ internal class RemoteApprovals(private val context: Context) {
             tag?.let { requestTags[channel] = it } ?: requestTags.remove(channel)
         }
         push.sync(only)
+        managedError?.let { throw it }
     }
 
     /** A freshly paired parent has no policy to publish. Import newer rules before future edits. */

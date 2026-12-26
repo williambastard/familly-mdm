@@ -12,12 +12,15 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.WindowManager
 import java.util.concurrent.Executors
 
 internal object ChildAlerts {
     private const val CHANNEL = "child_messages"
     private const val ID = 7110
+    private val main = Handler(Looper.getMainLooper())
+    private val retry = Any()
     val reader = Executors.newSingleThreadExecutor()
 
     fun enabled(context: Context): Boolean {
@@ -26,27 +29,34 @@ internal object ChildAlerts {
             manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    fun clear(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(ID)
+    fun clear(context: Context) {
+        main.removeCallbacksAndMessages(retry)
+        context.getSystemService(NotificationManager::class.java).cancel(ID)
+    }
 
-    fun onUnlock(context: Context) {
-        if (context.getSystemService(NotificationManager::class.java).activeNotifications.none { it.id == ID }) return
+    // The encrypted inbox survives a dismissed notification, a disabled channel and a restart.
+    fun resumePending(context: Context) {
+        if (MainActivity.foreground != null) return
         reader.execute {
-            val waiting = runCatching { ChildNotices(context).unreadSnapshot().any { it.kind == "message" } }
-            if (waiting.getOrDefault(false)) Handler(Looper.getMainLooper()).post { runCatching { present(context) } }
+            val waiting = runCatching { ChildNotices(context).unreadMessages().isNotEmpty() }
+            if (waiting.getOrDefault(false)) main.post { present(context) }
         }
     }
 
     // Persist first. Notification settings or a vendor refusing a dialog must not block synchronization.
-    fun receive(context: Context, items: List<ChildNotice>) {
+    fun receive(source: Context, items: List<ChildNotice>) {
+        val context = source.applicationContext
         val added = ChildNotices(context).receive(items)
         if (added.isEmpty()) return
         val latest = added.first()
-        Handler(Looper.getMainLooper()).post {
+        main.post {
             val current = MainActivity.foreground
             if (current != null) {
                 current.requestsChanged()
                 return@post
             }
+            // A game's notification filter only affects the optional system alert.
+            if (added.any { it.kind == "message" }) present(context)
             runCatching {
                 if (!enabled(context)) return@runCatching
                 val manager = context.getSystemService(NotificationManager::class.java)
@@ -70,23 +80,32 @@ internal object ChildAlerts {
                     .apply { if (privateText) setStyle(Notification.BigTextStyle().bigText(latest.text)) }
                     .build()
                 manager.notify(ID, notification)
-                if (added.any { it.kind == "message" }) present(context)
             }
         }
     }
 
-    // Only the device owner may open a dialog outside Familly. Never wake or unlock the device.
-    private fun present(context: Context) {
-        if (MainActivity.foreground != null || !ScreenTime.managed(context) ||
+    // Recheck after the asynchronous inbox read. Never wake the device or interrupt a call.
+    fun canPresent(context: Context): Boolean {
+        if (MainActivity.foreground != null ||
             !ScreenTime.interactive(context) || ScreenTimeService.configuring ||
-            ScreenTime.allowedDuringTimeout(context) != null ||
-            context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL ||
-            !enabled(context)) return
-        val manager = context.getSystemService(NotificationManager::class.java)
-        if ((manager.getNotificationChannel(CHANNEL)?.importance ?: 0) < NotificationManager.IMPORTANCE_HIGH ||
-            manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) return
-        context.startActivity(Intent(context, ChildMessageActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            ScreenTime.allowedDuringTimeout(context) != null) return false
+        if (!ScreenTime.managed(context) && !Settings.canDrawOverlays(context)) return false
+        if (context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL) {
+            val app = context.applicationContext
+            main.removeCallbacksAndMessages(retry)
+            main.postDelayed({ resumePending(app) }, retry, 5_000L)
+            return false
+        }
+        return true
+    }
+
+    private fun present(context: Context) {
+        runCatching {
+            if (canPresent(context)) {
+                context.startActivity(Intent(context, ChildMessageActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }
+        }
     }
 }
 
@@ -107,22 +126,19 @@ class ChildMessageActivity : Activity() {
 
     private fun display() {
         ChildAlerts.reader.execute {
-            val messages = runCatching { ChildNotices(applicationContext).unreadSnapshot() }
+            val messages = runCatching { ChildNotices(applicationContext).unreadMessages() }
                 .getOrDefault(emptyList())
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (messages.none { it.kind == "message" } || !ScreenTime.interactive(this) ||
-                    ScreenTime.allowedDuringTimeout(this) != null || ScreenTimeService.configuring) {
+                if (messages.isEmpty() || !ChildAlerts.canPresent(this)) {
                     finish()
                     return@runOnUiThread
                 }
                 dialog?.dismiss()
                 dialog = AlertDialog.Builder(this)
                     .setIcon(R.drawable.ic_family)
-                    .setTitle(if (messages.size == 1) "Message de ton parent" else "Notifications Familly")
-                    .setMessage(messages.joinToString("\n\n") {
-                        if (messages.size == 1) it.text else "${it.title}\n${it.text}"
-                    })
+                    .setTitle(if (messages.size == 1) "Message de ton parent" else "Messages de ton parent")
+                    .setMessage(messages.joinToString("\n\n") { it.text })
                     .setPositiveButton("J’ai lu") { _, _ ->
                         val context = applicationContext
                         MainActivity.worker.execute {
@@ -135,6 +151,7 @@ class ChildMessageActivity : Activity() {
                         finish()
                     }
                     .setOnCancelListener { finish() }.create().also {
+                        it.setCanceledOnTouchOutside(false)
                         it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                         it.show()
                     }

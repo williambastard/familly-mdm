@@ -1,5 +1,7 @@
 # Relais familial, notifications push et partage d’écran
 
+**Option Managed Google Play.** Le [guide d’inscription et de configuration](../docs/managed-google-play.md) décrit le mode Android Management API, désactivé par défaut. Pour ces accords uniquement, le relais reçoit aussi le nom du paquet en clair dans la connexion HTTPS, l’horodatage et une preuve d’autorisation. Il demande l’installation à Google à partir d’une association privée propre à cet appareil. La clé de chiffrement familiale ne doit jamais être fournie au serveur.
+
 Le relais transmet les demandes d’installation et les réponses chiffrées. À la première écriture d’une demande, il envoie une alerte générique aux parents inscrits sur ce canal. Le parent ouvre l’application, la déverrouille et consulte la demande pour accepter ou refuser. Les notifications ne contiennent ni le nom de l’enfant, ni le nom de l’application demandée, ni un lien de validation.
 
 L’application utilise par défaut `https://mdm.corevault.fr`. L’association familiale autorise automatiquement les échanges sur ce canal; aucun jeton de relais n’est à saisir sur les téléphones. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications. Le fichier APK reste sur le téléphone de l’enfant.

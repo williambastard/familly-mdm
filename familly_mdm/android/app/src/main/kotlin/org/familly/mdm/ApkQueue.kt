@@ -77,7 +77,7 @@ class ApkQueue(private val context: Context) {
         value.take(80).replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), "").trim()
 
     fun list(): List<Map<String, Any>> = store.list()
-    fun submitPlay(name: String) = store.submitPlay(name)
+    fun submitPlay(name: String, target: String? = null) = store.submitPlay(name, target)
     internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
         store.acceptSupervision(name, available, requested)
     fun verifiedFile(id: String): File = store.verifiedFile(id)
@@ -155,8 +155,11 @@ internal class ApkStore(private val directory: File) {
         save(rows.filter { it["status"] !in terminal || ++historyCount <= 50 })
     }
 
-    fun submitPlay(name: String) = synchronized(importLock) {
+    fun submitPlay(name: String, target: String? = null) = synchronized(importLock) {
         require(name.isEmpty() || PlayStore.validPackage(name)) { "Fiche Google Play invalide." }
+        require(target == null || FamilyLink.validManagedPackage(name) && target.matches(Regex("[0-9a-f]{64}"))) {
+            "Cette application ne peut pas être demandée."
+        }
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
         synchronized(indexLock) {
             val rows = list()
@@ -165,7 +168,10 @@ internal class ApkStore(private val directory: File) {
                 "Une demande est déjà en cours pour cette application."
             }
             check(active.size < 8) { "Traitez les demandes en attente avant d’en ajouter d’autres." }
-            save(listOf(playRequest(name)) + rows)
+            val request = playRequest(name)
+            val row = if (target == null) request else request +
+                mapOf("delivery" to FamilyLink.MANAGED_PLAY, "managedTarget" to target)
+            save(listOf(row) + rows)
         }
     }
 
@@ -261,7 +267,8 @@ internal class ApkStore(private val directory: File) {
                     from == "pending" -> to == "denied" ||
                         to == "approved" && PlayStore.validPackage(row["packageName"] as String) &&
                             row["sha256"] == PlayStore.digest(row["packageName"] as String)
-                    from == "approved" -> to == "installed"
+                    from == "approved" -> to == "installed" ||
+                        (row["delivery"] == FamilyLink.MANAGED_PLAY && to == "failed")
                     else -> false
                 }
                 from == "pending" -> to == "installing" || to == "denied" || to == "failed"

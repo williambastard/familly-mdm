@@ -1,0 +1,9 @@
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction android:key="famillyManagedPlay"
+        android:title="@string/managed_play_title"
+        android:restrictionType="bool"
+        android:defaultValue="false"/>
+    <restriction android:key="famillyManagedPlayTarget"
+        android:title="@string/managed_play_target"
+        android:restrictionType="string"/>
+</restrictions>

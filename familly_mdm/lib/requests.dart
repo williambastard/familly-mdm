@@ -4,6 +4,9 @@ import 'components.dart';
 
 typedef RowData = Map<Object?, Object?>;
 
+bool managedPlayRequest(RowData item) =>
+    item['source'] == 'play' && item['delivery'] == 'managed-play';
+
 List<RowData> rows(Object? value) => (value as List? ?? []).cast<RowData>();
 
 const _statuses = {
@@ -22,18 +25,21 @@ class AppRequest extends StatelessWidget {
     this.decide,
     this.share,
     this.openPlay,
+    this.checkDelivery,
     this.limited = false,
   });
   final RowData item;
   final void Function(bool)? decide;
   final VoidCallback? share;
   final VoidCallback? openPlay;
+  final VoidCallback? checkDelivery;
   final bool limited;
 
   @override
   Widget build(BuildContext context) {
     final (label, color) = _statuses[item['status']] ?? ('Inconnue', amber);
     final play = item['source'] == 'play';
+    final managed = managedPlayRequest(item);
     final appStore = item['source'] == 'appstore';
     final unidentified = play && item['packageName'] == '';
     final date = DateTime.fromMillisecondsSinceEpoch(item['createdAt'] as int);
@@ -74,7 +80,11 @@ class AppRequest extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        play ? 'Demande Google Play' : '${item['label']}',
+                        managed
+                            ? 'Managed Google Play'
+                            : play
+                            ? 'Demande Google Play'
+                            : '${item['label']}',
                         style: const TextStyle(
                           fontWeight: FontWeight.w700,
                           fontSize: 17,
@@ -125,11 +135,25 @@ class AppRequest extends StatelessWidget {
                     : 'Dans le Play Store, partage la fiche avec Familly MDM pour demander l’accord.',
               )
             else if (play) ...[
-              if (item['status'] == 'pending')
+              if (managed && item['status'] == 'pending')
+                const Text(
+                  'Après accord, Google Play installera automatiquement cette application sur l’appareil géré.',
+                )
+              else if (managed &&
+                  item['status'] == 'approved' &&
+                  item['child'] != null)
+                Text(
+                  item['sent'] == true
+                      ? 'Le relais a reçu l’accord. Le téléphone de l’enfant confirmera l’installation dans son historique.'
+                      : 'Accord enregistré sur ce téléphone. Synchronisez à nouveau pour lancer l’installation.',
+                )
+              else if (!managed && item['status'] == 'pending')
                 const Text(
                   'Après accord, Android tentera de restaurer cette application. Un nouveau téléchargement nécessite Google Play.',
                 )
-              else if (item['status'] == 'approved' && item['child'] != null)
+              else if (!managed &&
+                  item['status'] == 'approved' &&
+                  item['child'] != null)
                 const Text(
                   'Accord donné. Si Android ne peut pas restaurer cette application, terminez son installation dans Google Play sur le téléphone de l’enfant.',
                 ),
@@ -159,7 +183,8 @@ class AppRequest extends StatelessWidget {
             ),
             if ((item['message'] as String? ?? '').isNotEmpty)
               Text('${item['message']}'),
-            if (item['sent'] == true)
+            if (item['sent'] == true &&
+                !(managed && item['status'] == 'approved'))
               const Text('Réponse transmise au relais.'),
             if (decide != null) ...[
               if (!play && !appStore)
@@ -201,6 +226,12 @@ class AppRequest extends StatelessWidget {
                 ],
               ),
             ],
+            if (checkDelivery != null)
+              TextButton.icon(
+                icon: const Icon(Icons.sync),
+                onPressed: checkDelivery,
+                label: const Text('Vérifier l’envoi à Google'),
+              ),
             if (share != null)
               TextButton.icon(
                 icon: const Icon(Icons.copy_rounded, size: 18),

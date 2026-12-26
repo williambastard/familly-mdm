@@ -27,7 +27,7 @@ COPY android/app/build.gradle.kts android/app/
 COPY android/app/src/ android/app/src/
 COPY lib/ lib/
 COPY test/ test/
-COPY relay/server.py relay/push.py relay/families.py relay/
+COPY relay/server.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py relay/
 COPY deploy/apk/build.sh deploy/apk/
 RUN --mount=type=secret,id=SOURCE_COMMIT \
     --mount=type=cache,target=/root/.gradle,sharing=locked \
@@ -51,7 +51,7 @@ RUN --mount=type=secret,id=SOURCE_COMMIT \
     pip install --no-cache-dir -r requirements.txt && \
     install -d -o 65534 -g 65534 -m 700 /data
 COPY --from=caddy:2-alpine /usr/bin/caddy /usr/bin/caddy
-COPY relay/server.py relay/push.py relay/families.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
+COPY relay/server.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
 COPY tool/parent_downloads.py deploy/apk/index.html ./
 COPY deploy/apk/Caddyfile /etc/caddy/Caddyfile
 COPY --from=sign /public/ /srv/release/

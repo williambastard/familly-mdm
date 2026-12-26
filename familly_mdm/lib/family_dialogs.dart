@@ -204,7 +204,9 @@ class _FamilySetupState extends State<_FamilySetup> {
                   ? 'Nommez ce téléphone. Vous pouvez choisir le code Famille ou laisser le champ vide pour en générer un.'
                   : widget.parent
                   ? 'Scannez ou saisissez le code d’un autre parent. Ce parent devra valider votre accès.'
-                  : 'Sur le téléphone parent, ouvrez Téléphones → Code Famille. Scannez le QR code ou saisissez le code ici.',
+                  : 'Sur le téléphone parent, ouvrez Téléphones → Code Famille. '
+                        'Scannez le QR code ou saisissez le code ici. Le parent '
+                        'validera ce téléphone et choisira ou créera son groupe enfant.',
             ),
             space,
             if (create && count > 0) ...[

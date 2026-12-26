@@ -13,6 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import families
+import managed_play
 import push
 
 try:
@@ -162,8 +163,9 @@ class ScreenFrames:
 class Mailboxes:
     """Write the envelope and its notification jobs atomically, on a single relay."""
 
-    def __init__(self, clock=time.time, database=":memory:", notifier=None):
+    def __init__(self, clock=time.time, database=":memory:", notifier=None, managed=None):
         self.clock = clock
+        self.managed = managed
         self.notifier = notifier
         self.lock = threading.Lock()
         self.changed = threading.Condition(self.lock)
@@ -197,6 +199,8 @@ class Mailboxes:
         """)
         self.position = self.db.execute("SELECT COALESCE(MAX(position),0) FROM messages").fetchone()[0]
         self.families = families.Registry(self.db, self.lock, self.clock)
+        if managed:
+            managed.attach(self)
 
     def authorize(self, channel, header):
         match = re.fullmatch(r"Familly ([0-9a-f]{64})", header)
@@ -223,6 +227,8 @@ class Mailboxes:
             return True
 
     def _expire(self, now):
+        if self.managed:
+            self.db.execute("DELETE FROM play_decisions WHERE expires<=?", (now,))
         self.db.execute("DELETE FROM messages WHERE written <= ?", (now - TTL,))
         self.db.execute("DELETE FROM devices WHERE touched <= ?", (now - SUBSCRIPTION_TTL,))
         self.db.execute("DELETE FROM jobs WHERE expires <= ?", (now,))
@@ -280,7 +286,7 @@ class Mailboxes:
             """, (channel, device, provider, token, now))
             return 204
 
-    def _store(self, box, message_id, text):
+    def _store(self, box, message_id, text, approval=None):
         with self.lock, self.db:
             now = self.clock()
             self._expire(now)
@@ -291,6 +297,8 @@ class Mailboxes:
                 prior = self.db.execute(
                     "SELECT body FROM messages WHERE box=? AND id=?", (box, message_id)
                 ).fetchone()
+                if self.managed and channel in self.managed.bindings:
+                    self.managed.record(channel, message_id, text, prior, approval, now)
                 if prior:
                     return [] if prior[0] == text else None
             self.position += 1
@@ -337,10 +345,15 @@ class Mailboxes:
             """, (MAX_TOTAL,))
             return devices
 
-    def put(self, box, message_id, text):
-        devices = self._store(box, message_id, text)
+    def put(self, box, message_id, text, approval=None):
+        try:
+            devices = self._store(box, message_id, text, approval)
+        except managed_play.Rejected as error:
+            return error.args[0]
         if devices is None:
             return 409
+        if approval:
+            self.managed.wake.set()
         # A Redis outage must not roll back a request or hold the SQLite lock.
         if self.notifier is None:
             return 204
@@ -587,6 +600,30 @@ class Handler(BaseHTTPRequestHandler):
         status, body = self.server.boxes.families.handle(route, auth, data)
         self.reply(status, json.dumps(body, separators=(",", ":")).encode("utf-8") if body else b"")
 
+    def handle_managed_play(self, channel, identifier):
+        managed = self.server.boxes.managed
+        if not managed:
+            return self.reply(503)
+        if not INSTALLATION_ID.fullmatch(identifier) or "Transfer-Encoding" in self.headers:
+            return self.reply(400)
+        if self.command == "GET":
+            if self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+                return self.reply(400)
+            state = managed.status(channel, identifier)
+            return self.reply(200, state.encode(), "text/plain") if state else self.reply(404)
+        size = self.body_size("text/plain", MAX_BYTES)
+        if size is None:
+            return
+        data = self.rfile.read(size)
+        if not data or len(data) != size or not data.isascii():
+            return self.reply(400)
+        answer = data.decode("ascii")
+        try:
+            approval = managed.verify(channel, identifier, self.headers, answer)
+        except managed_play.Rejected as error:
+            return self.reply(error.args[0])
+        self.reply(self.server.boxes.put(channel + "/answers", identifier, answer, approval))
+
     def handle_message(self):
         if self.path.startswith("/v1/families/"):
             return self.handle_family()
@@ -594,7 +631,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "DELETE" and not screen:
             return self.reply(501)
         subscribe = SUBSCRIBE.fullmatch(self.path) if self.command == "GET" else None
-        route = subscribe or ROUTE.fullmatch(self.path)
+        managed = managed_play.ROUTE.fullmatch(self.path)
+        route = managed or subscribe or ROUTE.fullmatch(self.path)
         if not screen and not route:
             return self.reply(404)
         channel = screen[1] if screen else route[1]
@@ -602,6 +640,9 @@ class Handler(BaseHTTPRequestHandler):
         authorized = len(auth) == 1 and auth[0].isascii() and self.server.authorize(channel, auth[0])
         if not authorized:
             return self.reply(401)
+
+        if managed:
+            return self.handle_managed_play(managed[1], managed[2])
 
         if subscribe:
             preferences = self.headers.get_all("Prefer", [f"wait={DEFAULT_WAIT_SECONDS}"])
@@ -666,12 +707,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Relay(ThreadingHTTPServer):
-    def __init__(self, address, token="", providers=None, database=":memory:", notifier=None):
+    def __init__(self, address, token="", providers=None, database=":memory:", notifier=None, managed=None):
         if token and not re.fullmatch(r"[!-~]{32,}", token):
             raise ValueError("FAMILLY_RELAY_TOKEN doit contenir au moins 32 caractères ASCII visibles.")
         self.authorization = "Bearer " + token if token else None
         self.screens = ScreenFrames()
-        self.boxes = Mailboxes(database=database, notifier=notifier)
+        self.boxes = Mailboxes(database=database, notifier=notifier, managed=managed)
         self.providers = providers or {}
         self.wake = threading.Event()
         self.stopping = False
@@ -691,6 +732,8 @@ class Relay(ThreadingHTTPServer):
 
     def serve_forever(self, poll_interval=0.5):
         self.boxes.expire()
+        if self.boxes.managed:
+            self.boxes.managed.thread.start()
         if self.providers:
             self.sender.start()
         try:
@@ -698,6 +741,8 @@ class Relay(ThreadingHTTPServer):
         finally:
             self.stopping = True
             self.wake.set()
+            if self.boxes.managed:
+                self.boxes.managed.stop()
             if self.sender.is_alive():
                 self.sender.join()
 
@@ -729,7 +774,8 @@ if __name__ == "__main__":
                 print("Configuration Redis invalide, alertes Android désactivées.", file=sys.stderr)
         elif redis_url:
             print("Dépendance Redis absente, alertes Android désactivées.", file=sys.stderr)
-        with Relay((host, port), token, push.configured_providers(), database, notifier) as relay:
+        managed = managed_play.configured(os.environ.get("FAMILLY_MANAGED_PLAY_FILE"), database)
+        with Relay((host, port), token, push.configured_providers(), database, notifier, managed) as relay:
             relay.serve_forever()
     except ValueError as error:
         raise SystemExit(str(error))

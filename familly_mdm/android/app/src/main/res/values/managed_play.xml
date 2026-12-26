@@ -1,0 +1,4 @@
+<resources>
+    <string name="managed_play_title">Installer via Managed Google Play après accord parental</string>
+    <string name="managed_play_target">Empreinte SHA-256 de la règle Google dédiée à ce téléphone</string>
+</resources>

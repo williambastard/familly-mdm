@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Optional on child devices where Familly is not the device owner. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
     <application
         android:label="Familly MDM"
@@ -21,6 +23,8 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
         android:icon="@drawable/ic_family">
+        <meta-data android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/managed_configuration"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -43,6 +47,7 @@
         </activity>
         <activity android:name=".ChildMessageActivity" android:exported="false"
             android:theme="@style/ChildMessageTheme"
+            android:screenOrientation="behind"
             android:excludeFromRecents="true" android:noHistory="true"
             android:taskAffinity="org.familly.mdm.message"/>
         <receiver android:name=".FamilyAdminReceiver" android:permission="android.permission.BIND_DEVICE_ADMIN" android:exported="true">

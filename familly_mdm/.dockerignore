@@ -43,6 +43,8 @@ deploy/apk/**
 !relay/
 relay/**
 !relay/server.py
+!relay/managed_play.py
+!relay/android_management.py
 !relay/families.py
 !relay/push.py
 !relay/requirements.txt

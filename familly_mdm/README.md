@@ -8,8 +8,11 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 
 ## Choisir le mode de gestion
 
+**Installation automatique depuis Google Play.** Pour une organisation éligible, [inscrire le premier appareil dans Android Management API](docs/managed-google-play.md). Dès l’accord du parent, le relais demande à Google Play d’installer le paquet approuvé. Ce mode utilise Android Device Policy et un QR d’inscription distinct. Le relais reçoit l’identifiant du paquet approuvé.
+
 | Téléphone | Installation et possibilités |
 | --- | --- |
+| Android d’organisation, Managed Google Play | Installation automatique après accord à distance. Android Device Policy assure la gestion. Les fonctions qui exigent que Familly soit propriétaire de l’appareil restent indisponibles. |
 | Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Nettoyage initial, temps d’écran, appels autorisés pendant la pause, exercices, installation contrôlée et suspension des applications. |
 | Enfant, installation ordinaire | Mode limité aux messages, aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
 | Parent sur Android | [Télécharger l’APK](https://mdm.corevault.fr/familly-mdm.apk) et choisir **Parent** au premier lancement. Le même APK sert aux deux rôles. |

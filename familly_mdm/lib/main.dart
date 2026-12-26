@@ -95,6 +95,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool get admin => state?['admin'] == true;
   bool get owner => !ios && state?['owner'] == true;
   bool get guarded => state?['guarded'] == true;
+  bool get managedPlay => !parent && !ios && state?['managedPlay'] == true;
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
   bool get sharing => !parent && state?['screenSharing'] == true;
@@ -607,9 +608,53 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'pairCode' ||
           method == 'request' ||
           method == 'respond' && !online) {
-        code = result as String;
+        code = result as String?;
+      }
+      if (method == 'managedPlayBinding' &&
+          mounted &&
+          admin &&
+          managedPlay &&
+          !sharing) {
+        final binding = result as RowData;
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            scrollable: true,
+            title: const Text('Association Managed Google Play'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Canal'),
+                SelectableText(binding['channel'] as String),
+                space,
+                const Text('Clé du relais (approvalKey)'),
+                SelectableText(binding['approvalKey'] as String),
+                space,
+                const Text(
+                  'Cette clé permet d’autoriser des installations. Réservez-la au fichier privé du relais de votre organisation.',
+                  style: TextStyle(color: amber),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Fermer'),
+              ),
+            ],
+          ),
+        );
       }
       if (method == 'sync' && family != null) await refreshFamily();
+      if (method == 'managedPlayStatus') {
+        notify(switch (result) {
+          'queued' => 'Accord reçu. Envoi à Google en cours.',
+          'applied' => 'Google a accepté la règle. L’appareil de l’enfant confirmera l’installation.',
+          'failed' => 'Échec de l’envoi à Google. Contactez l’administrateur avant une nouvelle demande.',
+          _ =>
+            'État indisponible ou expiré. Vérifiez le téléphone de l’enfant.',
+        });
+      }
       if (method == 'remove' && !parent && family != null) {
         await _saveFamily(null, started, first: true);
       }
@@ -873,7 +918,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             ? 'Autoriser cette application ?'
             : 'Autoriser cette version ?',
         devices +
-            (appStore
+            (managedPlayRequest(item) && approve
+                ? "${item['packageName']}\n\nLe relais recevra l’identifiant de l’application et demandera immédiatement son installation à Google. L’enfant ne pourra pas la désinstaller tant que cette règle restera active."
+                : appStore
                 ? "${item['label']} · App Store ${item['packageName']}\n\n"
                       "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
                 : play
@@ -1275,17 +1322,39 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   Future<void> requestPlay() async {
     final values = await prompt(
-      const Prompt(
+      Prompt(
         'Demander sur Google Play',
         'Dans le Play Store, ouvre la fiche de l’application, puis choisis Partager et copie le lien.',
-        ['Lien de la fiche Google Play'],
+        const ['Lien de la fiche Google Play'],
         allowPaste: true,
-        action: 'Demander',
+        action: managedPlay ? 'Continuer' : 'Demander',
       ),
     );
     if (values != null && mounted && !admin && !timedOut) {
-      await execute('requestPlay', {'link': values.first});
+      await submitPlay(values.first);
     }
+  }
+
+  Future<void> submitPlay(String link) async {
+    final managed = managedPlay;
+    if (managed) {
+      final started = epoch;
+      final result = await prompt(
+        Prompt(
+          'Demander l’installation automatique ?',
+          '$link\n\nSi ton parent accepte, le relais recevra l’identifiant de l’application et Google Play l’installera automatiquement. Tu ne pourras pas la supprimer tant que ton organisation l’impose.',
+          const [],
+          action: 'Demander',
+        ),
+      );
+      if (result == null || !active(started) || !childHome || !managedPlay) {
+        return;
+      }
+    }
+    await execute('requestPlay', {
+      'link': link,
+      if (managed) 'managedConsent': true,
+    });
   }
 
   Future<void> push(bool active) async {
@@ -1336,7 +1405,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
       );
     }
-    if (appStore) return null;
+    if (appStore || managedPlayRequest(item)) return null;
     return () => execute('openPlay', {'packageName': packageName});
   }
 
@@ -1560,20 +1629,26 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
-  Widget get status => BannerPanel(
-    guarded
-        ? 'Accord parental requis'
-        : owner
-        ? 'Contrôle désactivé'
-        : 'Mode limité',
-    guarded
-        ? 'Toute nouvelle demande doit être validée par un parent avant l’installation.'
-        : owner
-        ? 'Les installations sont possibles sans accord. Réactivez la protection dans les réglages.'
-        : 'Ce téléphone est en mode Enfant. Les installations externes restent possibles.',
-    warning: !guarded,
-    icon: guarded ? Icons.verified_user_outlined : Icons.info_outline,
-  );
+  Widget get status => managedPlay
+      ? const BannerPanel(
+          'Managed Google Play',
+          'Android Device Policy gère les installations. Associez le canal de ce téléphone à sa règle Google sur le relais.',
+          icon: Icons.verified_user_outlined,
+        )
+      : BannerPanel(
+          guarded
+              ? 'Accord parental requis'
+              : owner
+              ? 'Contrôle désactivé'
+              : 'Mode limité',
+          guarded
+              ? 'Toute nouvelle demande doit être validée par un parent avant l’installation.'
+              : owner
+              ? 'Les installations sont possibles sans accord. Réactivez la protection dans les réglages.'
+              : 'Ce téléphone est en mode Enfant. Les installations externes restent possibles.',
+          warning: !guarded,
+          icon: guarded ? Icons.verified_user_outlined : Icons.info_outline,
+        );
 
   List<Widget> get dashboard {
     final locked = admin && !parent && time?['locked'] == true;
@@ -1600,6 +1675,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           'Mode Parent',
           'Associez le téléphone de votre enfant pour recevoir ses demandes et lui envoyer un message.',
           icon: Icons.family_restroom_rounded,
+        )
+      else if (childHome && managedPlay)
+        BannerPanel(
+          'Managed Google Play',
+          online
+              ? 'Demande une application. Google Play l’installera automatiquement après l’accord de ton parent.'
+              : 'Un parent doit associer ce téléphone et configurer le relais familial.',
+          icon: Icons.shop_outlined,
+          warning: !online,
         )
       else if (childHome && time == null)
         BannerPanel(
@@ -1716,7 +1800,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
           space,
         ],
-        if (guarded) ...[
+        if (guarded || managedPlay) ...[
           if (state?['playShare'] case final String name when name.isNotEmpty)
             Panel(
               child: Padding(
@@ -1731,18 +1815,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     Text(name),
                     space,
                     FilledButton(
-                      onPressed: () => execute('requestPlay', {
-                        'link':
-                            'https://play.google.com/store/apps/details?id=$name',
-                      }),
+                      onPressed: () => submitPlay(
+                        'https://play.google.com/store/apps/details?id=$name',
+                      ),
                       child: const Text('Demander cette application'),
                     ),
-                    OutlinedButton(
-                      onPressed: () => execute('pick', {'packageName': name}),
-                      child: const Text(
-                        'Choisir son APK pour l’installation automatique',
+                    if (!managedPlay)
+                      OutlinedButton(
+                        onPressed: () => execute('pick', {'packageName': name}),
+                        child: const Text(
+                          'Choisir son APK pour l’installation automatique',
+                        ),
                       ),
-                    ),
                     TextButton(
                       onPressed: () => execute('dismissPlay'),
                       child: const Text('Annuler'),
@@ -1759,16 +1843,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               'Colle le lien ou partage la fiche du Play Store.',
             ),
         ],
-        childAction(
-          'Demander une application',
-          ios ? Icons.apps_rounded : Icons.file_open_outlined,
-          ios ? requestAppStore : () => execute('pick'),
-          ios
-              ? 'Colle le lien de la fiche App Store.'
-              : guarded && state?['autoUpdates'] != false
-              ? 'Choisis un fichier APK. Les mises à jour signées par le même éditeur peuvent être automatiques.'
-              : 'Choisis un fichier APK sur ton téléphone.',
-        ),
+        if (!managedPlay)
+          childAction(
+            'Demander une application',
+            ios ? Icons.apps_rounded : Icons.file_open_outlined,
+            ios ? requestAppStore : () => execute('pick'),
+            ios
+                ? 'Colle le lien de la fiche App Store.'
+                : guarded && state?['autoUpdates'] != false
+                ? 'Choisis un fichier APK. Les mises à jour signées par le même éditeur peuvent être automatiques.'
+                : 'Choisis un fichier APK sur ton téléphone.',
+          ),
         if (!ios && !sharing) ...[
           childAction(
             'Partager mon écran',
@@ -1782,7 +1867,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           space,
         ],
       ],
-      if ((parent && children.isNotEmpty) || (!parent && linked))
+      if ((parent && children.isNotEmpty) ||
+          (!parent && linked && !managedPlay))
         TextButton.icon(
           onPressed: importMessage,
           icon: const Icon(Icons.mark_email_unread_outlined),
@@ -1818,7 +1904,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ? ValueKey((item['channel'], item['id']))
               : ValueKey(item['id']),
           openPlay: playListing(item),
-          share: parent && item['answer'] != null
+          checkDelivery:
+              parent &&
+                  online &&
+                  managedPlayRequest(item) &&
+                  item['status'] == 'approved' &&
+                  item['sent'] == true
+              ? () => execute('managedPlayStatus', {
+                  'channel': item['channel'],
+                  'id': item['id'],
+                })
+              : null,
+          share: parent && !managedPlayRequest(item) && item['answer'] != null
               ? () => showCode(context, item['answer'] as String)
               : null,
         ),
@@ -1882,8 +1979,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           : ValueKey(item['id']),
       limited: !parent && !guarded && !ios,
       openPlay: playListing(item),
-      decide: admin ? (approve) => decide(item, approve, batch) : null,
-      share: !parent && linked
+      decide: admin && (parent || !managedPlayRequest(item))
+          ? (approve) => decide(item, approve, batch)
+          : null,
+      share: !parent && linked && !managedPlayRequest(item)
           ? () => execute('request', {'id': item['id']})
           : null,
     );
@@ -2246,6 +2345,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         () => execute('pairCode'),
         'QR code à scanner ou code à saisir sur le téléphone du parent.',
       ),
+      if (managedPlay && linked)
+        option(
+          'Association Managed Google Play',
+          Icons.verified_user_outlined,
+          () => execute('managedPlayBinding'),
+          'Afficher le canal et la clé privée à configurer sur le relais.',
+        ),
       if (linked)
         option('Révoquer le code', Icons.link_off, () => remove('local')),
     ],

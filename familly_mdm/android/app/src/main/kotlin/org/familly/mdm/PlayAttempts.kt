@@ -97,8 +97,9 @@ class PlaySyncJob : JobService() {
                 (ScreenTime.managed(context) || MainActivity.foreground != null)
 
         private fun pending(context: Context, remote: RemoteApprovals) =
-            remote.linked && remote.relay.configured && ScreenTime.managed(context) &&
-                FamilyPolicy(context).enabled && ApkQueue(context).list().any { it["status"] == "pending" }
+            remote.linked && remote.relay.configured &&
+                (ScreenTime.managed(context) && FamilyPolicy(context).enabled || ManagedPlay.enabled(context)) &&
+                ApkQueue(context).list().any { it["status"] == "pending" }
 
         // A limited child has no screen-time service to listen while Familly is closed.
         private fun limitedAlerts(context: Context, remote: RemoteApprovals) =
@@ -141,6 +142,13 @@ class PlaySyncJob : JobService() {
                     }.isSuccess)
                     if (messages != null && messages != legacy) {
                         main.post { MainActivity.foreground?.requestsChanged() }
+                    } else if (success && ManagedPlay.enabled(context)) {
+                        runCatching {
+                            if (ManagedPlay.reconcile(context, ApkQueue(context))) {
+                                main.post { MainActivity.foreground?.requestsChanged() }
+                            }
+                            remote.refreshManagedPlay(link)
+                        }
                     }
                     val delay = if (success && !fallback) 100L else remote.syncSeconds * 1000L
                     main.postDelayed({
