@@ -36,8 +36,14 @@ deploy/**
 !deploy/apk/
 deploy/apk/**
 !deploy/apk/*.sh
+!deploy/apk/healthcheck.py
 !deploy/apk/index.html
 !deploy/apk/Caddyfile
+!relay/
+relay/**
+!relay/server.py
+!relay/push.py
+!relay/requirements.txt
 **/.env*
 **/key.properties
 **/*.p12

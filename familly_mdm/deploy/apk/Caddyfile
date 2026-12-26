@@ -32,7 +32,7 @@
 				max_size 8192
 			}
 		}
-		reverse_proxy {$FAMILLY_RELAY_UPSTREAM:familly-relay:8080}
+		reverse_proxy {$FAMILLY_RELAY_UPSTREAM:127.0.0.1:8081}
 	}
 	file_server
 }

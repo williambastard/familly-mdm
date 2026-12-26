@@ -1,6 +1,6 @@
 # Publier Familly MDM avec Coolify
 
-Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie un serveur de fichiers Caddy. Le téléphone de l’enfant vérifie lui-même les mises à jour. Si le relais est configuré, Caddy transmet les demandes chiffrées et les inscriptions aux notifications à un conteneur séparé.
+Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie Caddy et le relais familial dans la même application. Le téléphone de l’enfant vérifie lui-même les mises à jour. Redis reste un service privé pour les alertes Android.
 
 ## Publication sur chaque push
 
@@ -11,7 +11,7 @@ L’application `familly-mdm-apk` du projet `mdm`, environnement `production`, u
 1. Dans le projet `mdm`, créez une application via [l’intégration GitHub de Coolify](https://coolify.io/docs/applications/sources/github/app). Sélectionnez le dépôt `williambastard/familly-mdm`, la branche `main` et un serveur de compilation Linux x86-64 compatible avec Docker BuildKit. Le SDK Android, Flutter et les caches Gradle nécessitent de l’espace disque. Une nouvelle compilation doit pouvoir accéder aux dépôts de paquets.
 2. Choisissez les paramètres du tableau ci-dessous. Si Coolify détecte les deux Dockerfiles du dépôt, vérifiez que le chemin résolu est exactement `/familly_mdm/Dockerfile`. Désactivez les déploiements de prévisualisation. Limitez les droits de modification de `main` aux personnes autorisées à diffuser des mises à jour sur tous les appareils gérés. Contrôlez les changements du Dockerfile et des scripts de signature avant fusion.
 3. Ajoutez les deux secrets de production indiqués plus bas. Configurez les [secrets Docker BuildKit](https://coolify.io/docs/applications/configuration/environment-variables) avant le premier déploiement. Vérifiez la disponibilité de BuildKit sur le serveur. N’utilisez pas les arguments de compilation pour une clé privée.
-4. Cliquez sur **Deploy**. Vérifiez les fichiers publics, puis contrôlez qu’un prochain push déclenche automatiquement un déploiement. Si le tableau de bord est derrière Cloudflare Access, le webhook signé de l’intégration GitHub doit pouvoir atteindre son point d’entrée. Vérifiez les livraisons du webhook en cas d’absence de déploiement. Maintenez la protection du tableau de bord et de l’API.
+4. Configurez [le stockage et Redis](#relais-et-notifications), puis cliquez sur **Deploy**. Vérifiez les fichiers publics et le relais, puis contrôlez qu’un prochain push déclenche automatiquement un déploiement. Si le tableau de bord est derrière Cloudflare Access, le webhook signé de l’intégration GitHub doit pouvoir atteindre son point d’entrée. Vérifiez les livraisons du webhook en cas d’absence de déploiement. Maintenez la protection du tableau de bord et de l’API.
 
 | Paramètre | Valeur |
 | --- | --- |
@@ -20,13 +20,13 @@ L’application `familly-mdm-apk` du projet `mdm`, environnement `production`, u
 | Dockerfile Location | `/Dockerfile` |
 | Domaine | `https://mdm.corevault.fr` |
 | Port interne | `8080` |
-| Contrôle de santé | Intégré au Dockerfile, GET `/version.json` |
+| Contrôle de santé | Intégré au Dockerfile, vérifie `/version.json` et une route du relais via Caddy |
 | Auto deploy | [Deploy on push (webhooks)](https://coolify.io/docs/applications/sources/github/auto-deploy) |
 | Preview deployments | Désactivés |
 | Build secrets | Docker BuildKit secrets |
 | Build arguments | Gérés manuellement par le Dockerfile |
 
-Le Dockerfile utilise un contexte relatif au [répertoire de base Coolify](https://coolify.io/docs/applications/builds/dockerfile). Le service `relay/` reste indépendant. Aucune clé de l’API Coolify ou GitHub n’est nécessaire dans le conteneur.
+Le Dockerfile utilise un contexte relatif au [répertoire de base Coolify](https://coolify.io/docs/applications/builds/dockerfile). Aucune clé de l’API Coolify ou GitHub n’est nécessaire dans le conteneur.
 
 ### Signature
 
@@ -47,16 +47,24 @@ Dans Docker, `deploy/apk/build.sh` compile un APK intermédiaire sans clé avec 
 
 ## Relais et notifications
 
-Le site conserve son domaine `https://mdm.corevault.fr`. [Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) transmet uniquement `/v1/*` au relais en conservant le chemin et l’en-tête d’autorisation. Le téléchargement de l’APK et des exercices reste indépendant.
+Le site conserve son domaine `https://mdm.corevault.fr`. [Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) écoute sur le port 8080 et transmet uniquement `/v1/*` au relais local sur `127.0.0.1:8081`. Le proxy conserve le chemin et l’en-tête d’autorisation. Limitez le débit de ces routes et désactivez leur mise en cache ainsi que la journalisation des chemins et des corps.
 
-1. Déployez une seconde application Dockerfile, répertoire `/familly_mdm/relay`, Dockerfile `/Dockerfile`, port interne 8080, sur le réseau privé du conteneur Caddy. Ne publiez pas son port directement. Dans l’application de téléchargement, définissez la variable d’exécution `FAMILLY_RELAY_UPSTREAM` avec le nom DNS interne du relais et le port, par défaut `familly-relay:8080`. Restreignez l’accès et le débit des routes `/v1/*` au niveau du proxy. Désactivez leur mise en cache et la journalisation des chemins et des corps.
-2. Sur le relais, définissez `FAMILLY_RELAY_TOKEN`, `FAMILLY_RELAY_DB=/data/push.sqlite3` et `FAMILLY_RELAY_REDIS_URL=redis://familly-redis:6379/0`. Montez un volume privé inscriptible par l’UID 65534 dans `/data`. Déployez Redis comme service privé sur le même réseau. N’exposez pas son port publiquement et configurez un mot de passe Redis dans l’URL. Les alertes Android sont mises en file dans Redis et récupérées par le parent lors des synchronisations, avec un travail Android périodique d’au moins 15 minutes. Redis ne réveille pas un téléphone en veille.
+1. Dans **familly-mdm-apk**, laissez `FAMILLY_RELAY_UPSTREAM` vide ou absente pour démarrer le relais intégré. Retirez notamment `familly-relay:8080` si vous n’avez que cette application et Redis. Montez un [volume persistant](https://coolify.io/docs/applications/configuration/persistent-storage) privé sur `/data`, inscriptible par l’UID 65534. Le relais utilise `/data/push.sqlite3` pour les messages, les associations de canaux et les inscriptions. Sans volume, ces données disparaissent au remplacement du conteneur. Utilisez une seule instance. Le jeton global `FAMILLY_RELAY_TOKEN` est facultatif pour les anciens clients.
+2. Dans les variables d’exécution de cette même application, donnez à `FAMILLY_RELAY_REDIS_URL` l’URL interne complète de votre Redis existant, avec ses identifiants. Gardez Redis sur le réseau privé. Les parents Android relèvent leurs alertes lors des synchronisations. Si Redis est absent ou inaccessible, les demandes et les réponses restent accessibles, mais des alertes Android peuvent être manquées.
 3. Pour les parents sur iPhone, activez [Push Notifications](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) pour `org.familly.mdm.parent`, actualisez le profil de signature puis copiez `ios/Flutter/Push.xcconfig.example` dans `ios/Flutter/Push.xcconfig` avant la compilation. Choisissez `development` pour le profil Apple Development, y compris une IPA de développement, ou `production` pour TestFlight et l’App Store. Utilisez la clé du même environnement sur le relais.
 4. Vérifiez le parcours sur deux appareils associés. Android reçoit une alerte lors de la synchronisation, au premier plan ou périodique. Sur iPhone, vérifiez l’alerte APNs en arrière-plan. Testez le refus puis l’accord sur de nouvelles demandes. En cas d’indisponibilité des alertes, les demandes restent accessibles par synchronisation.
 
+Pour utiliser un **relais séparé**, déployez `/familly_mdm/relay/Dockerfile` avec le contexte `/familly_mdm/relay`. Configurez le volume, Redis et les clés APNs sur ce relais. Dans le conteneur du site, une valeur de `FAMILLY_RELAY_UPSTREAM` différente de `127.0.0.1:8081` désactive le relais intégré. Indiquez le nom DNS privé et le port du relais, comme `familly-relay:8080` dans [compose.yaml](../compose.yaml). N’y indiquez ni le domaine public ni l’adresse de Redis.
+
 ### Vérifier le routage du relais
 
-Sans transmettre de jeton, exécutez `curl -sS -o /dev/null -w '%{http_code}\n' https://mdm.corevault.fr/v1/`. Le relais vérifie l’authentification avant le chemin et doit répondre `401`. Un `502` indique un échec du proxy. Vérifiez que le conteneur du relais démarre avec son jeton, que le volume est accessible en écriture et que `FAMILLY_RELAY_UPSTREAM` désigne son nom DNS interne et son port sur le réseau de Caddy. Le contrôle de santé de `/version.json` ne teste pas le relais. Si la synchronisation fonctionne mais que l’inscription aux notifications renvoie `503`, vérifiez les clés du fournisseur concerné sur le relais.
+Interrogez une route valide sans jeton, avec un canal fictif.
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' https://mdm.corevault.fr/v1/00000000000000000000000000000000/requests
+```
+
+Le résultat attendu est `401`. Le chemin incomplet `/v1/` renvoie `404`. En cas de `502`, vérifiez les journaux de démarrage, la valeur de `FAMILLY_RELAY_UPSTREAM` et les droits d’écriture dans `/data`. Dans le terminal du conteneur, `python -EBs /app/healthcheck.py` contrôle les deux routes utilisées par Docker. Un `503` lors de l’inscription aux alertes indique un problème de Redis sur Android ou de configuration APNs sur iPhone.
 
 ## Première installation
 

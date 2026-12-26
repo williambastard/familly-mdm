@@ -37,7 +37,9 @@ Redis doit être privé, protégé par mot de passe et configuré avec persistan
 
 ## Hébergement privé avec Docker ou Coolify
 
-Depuis la racine du dépôt, `docker compose up -d --build` démarre le site, le relais et Redis dans le même réseau privé. La construction du site demande `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD`. Le site achemine `/v1/*` vers le service `familly-relay` et le relais garde les notifications Android dans Redis. N’exposez publiquement ni le port 8080 du relais ni Redis. Pour un déploiement Coolify séparé, conservez le nom DNS `familly-relay` sur le réseau partagé et configurez le même acheminement HTTPS.
+Pour [Coolify avec une seule application et Redis](../docs/coolify.md#relais-et-notifications), le Dockerfile principal démarre le relais sur `127.0.0.1:8081` derrière Caddy. Laissez `FAMILLY_RELAY_UPSTREAM` vide et configurez `FAMILLY_RELAY_REDIS_URL` sur l’application. Montez un volume privé inscriptible par l’UID 65534 dans `/data`.
+
+Depuis le dossier `familly_mdm`, `docker compose up -d --build` démarre le site, le relais et Redis dans trois conteneurs sur le même réseau privé. La construction du site demande `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD`. Le site achemine `/v1/*` vers le service `familly-relay` et le relais garde les notifications Android dans Redis. N’exposez publiquement ni le port 8080 du relais ni Redis.
 
 ```sh
 docker build -t familly-relay .
@@ -63,7 +65,7 @@ Chaque appel comporte `Authorization: Familly <preuve-du-canal>`; les anciens cl
 | --- | --- |
 | `PUT /v1/{channel}/{direction}/{id}` | Écrit ou remplace un message et renvoie le statut 204. |
 | `GET /v1/{channel}/{direction}` | Renvoie le statut 200 et un tableau JSON de chaînes, de la dernière écriture à la plus ancienne. Une file vide renvoie `[]`. La lecture conserve les messages. |
-| `PUT /v1/{channel}/push/{device}` | Inscrit ou actualise un appareil avec `fcm:<identifiant>`, `apns:<jeton hexadécimal>` ou `apns-sandbox:<jeton hexadécimal>`. Le corps `off` désinscrit cet appareil. Renvoie le statut 204. |
+| `PUT /v1/{channel}/push/{device}` | Inscrit ou actualise un appareil avec `redis:poll`, `apns:<jeton hexadécimal>` ou `apns-sandbox:<jeton hexadécimal>`. Le corps `off` désinscrit cet appareil. Renvoie le statut 204. |
 | `PUT /v1/{channel}/screen` | Remplace l’image du canal par une enveloppe chiffrée `application/octet-stream` de 37 à 262 144 octets. Renvoie le statut 204. |
 | `GET /v1/{channel}/screen` | Sans paramètres ni corps. Renvoie le statut 200 et l’enveloppe binaire `application/octet-stream` ou le statut 204 en l’absence d’image récente. |
 | `DELETE /v1/{channel}/screen` | Sans paramètres ni corps. Efface l’image et annule les envois du canal en cours de réception. Renvoie le statut 204 même si l’image est déjà absente. |

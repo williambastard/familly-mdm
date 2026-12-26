@@ -43,10 +43,19 @@ RUN --mount=type=secret,id=FAMILLY_KEYSTORE_B64,required=true \
     --mount=type=tmpfs,target=/tmp --network=none \
     python3 -B tool/publish_apk.py unsigned.apk version-code.txt /run/secrets /public
 
-FROM caddy:2-alpine
+FROM python:3.13-slim
+WORKDIR /app
+COPY relay/requirements.txt .
+RUN --mount=type=secret,id=SOURCE_COMMIT \
+    pip install --no-cache-dir -r requirements.txt && \
+    install -d -o 65534 -g 65534 -m 700 /data
+COPY --from=caddy:2-alpine /usr/bin/caddy /usr/bin/caddy
+COPY relay/server.py relay/push.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
 COPY deploy/apk/Caddyfile /etc/caddy/Caddyfile
 COPY --from=sign /public/ /srv/release/
 COPY --from=exercises /public/exercises/ /srv/release/exercises/
+ENV FAMILLY_RELAY_DB=/data/push.sqlite3
 USER 65534:65534
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:8080/version.json >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "-EBs", "/app/healthcheck.py"]
+CMD ["/bin/bash", "/app/serve.sh"]

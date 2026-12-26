@@ -16,6 +16,8 @@ import push
 
 try:
     import redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
 except ImportError:
     redis = None
 
@@ -162,13 +164,17 @@ class Mailboxes:
             self._expire(self.clock())
 
     def register(self, channel, device, body, providers):
+        if body == "redis:poll":
+            try:
+                if self.notifier is None or not self.notifier.ping():
+                    return 503
+            except Exception:
+                return 503
         with self.lock, self.db:
             if body == "off":
                 self.db.execute("DELETE FROM devices WHERE channel=? AND id=?", (channel, device))
                 return 204
             if body == "redis:poll":
-                if self.notifier is None:
-                    return 503
                 provider, token = "redis", "poll"
             elif not push.REGISTRATION.fullmatch(body):
                 return 400
@@ -204,6 +210,7 @@ class Mailboxes:
             return 204
 
     def put(self, box, message_id, text):
+        devices = []
         with self.lock, self.db:
             now = self.clock()
             self._expire(now)
@@ -228,10 +235,6 @@ class Mailboxes:
                     devices = self.db.execute(
                         "SELECT id FROM devices WHERE channel=? AND provider='redis'", (channel,)
                     ).fetchall()
-                    for (device,) in devices:
-                        self.notifier.rpush(f"familly:push:{channel}:{device}", "request")
-                        self.notifier.ltrim(f"familly:push:{channel}:{device}", -32, -1)
-                        self.notifier.expire(f"familly:push:{channel}:{device}", 7 * 24 * 60 * 60)
                 self.db.execute("""
                     INSERT INTO jobs(message, device, due, expires)
                     SELECT ?,seq,?,? FROM devices WHERE channel=? AND provider<>'redis'
@@ -250,6 +253,17 @@ class Mailboxes:
                 DELETE FROM messages WHERE seq IN
                 (SELECT seq FROM messages ORDER BY position DESC LIMIT -1 OFFSET ?)
             """, (MAX_TOTAL,))
+
+        # A Redis outage must not roll back a request or hold the SQLite lock.
+        for (device,) in devices:
+            key = f"familly:push:{channel}:{device}"
+            try:
+                self.notifier.rpush(key, "request")
+                self.notifier.ltrim(key, -32, -1)
+                self.notifier.expire(key, TTL)
+            except Exception:
+                print("Redis indisponible, demande enregistrée sans alerte Android.", file=sys.stderr)
+                break
 
     def get(self, box):
         with self.lock, self.db:
@@ -466,18 +480,24 @@ class Relay(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     host = os.environ.get("FAMILLY_RELAY_HOST", "127.0.0.1")
+    port = int(os.environ.get("FAMILLY_RELAY_PORT", "8080"))
     token = os.environ.get("FAMILLY_RELAY_TOKEN", "")
     try:
         os.umask(0o077)
         database = os.environ.get("FAMILLY_RELAY_DB", ":memory:")
         redis_url = os.environ.get("FAMILLY_RELAY_REDIS_URL", "")
         notifier = None
-        if redis_url:
-            if redis is None:
-                raise ValueError("Installez la dépendance Redis du relais.")
-            notifier = redis.Redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=3)
-            notifier.ping()
-        with Relay((host, 8080), token, push.configured_providers(), database, notifier) as relay:
+        if redis_url and redis is not None:
+            try:
+                notifier = redis.Redis.from_url(
+                    redis_url, decode_responses=True, socket_connect_timeout=1,
+                    socket_timeout=1, retry=Retry(NoBackoff(), 0),
+                )
+            except ValueError:
+                print("Configuration Redis invalide, alertes Android désactivées.", file=sys.stderr)
+        elif redis_url:
+            print("Dépendance Redis absente, alertes Android désactivées.", file=sys.stderr)
+        with Relay((host, port), token, push.configured_providers(), database, notifier) as relay:
             relay.serve_forever()
     except ValueError as error:
         raise SystemExit(str(error))
