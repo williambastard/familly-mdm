@@ -409,7 +409,8 @@ void main() {
       await phone.start(tester, relay, parent: true);
       await _tap(tester, 'Téléphones');
       expect(find.text('Ancien code Famille'), findsOneWidget);
-      await _tap(tester, 'Ancien code Famille');
+      await tester.tap(find.text('Ancien code Famille'));
+      await tester.pumpAndSettle();
       expect(find.byType(QrImageView), findsNothing);
       expect(find.text(grouped.displayCode), findsOneWidget);
       await _tap(tester, 'Fermer');
