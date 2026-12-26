@@ -2,7 +2,7 @@ FROM python:3.13-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && install -d -o 65534 -g 65534 -m 700 /data
-COPY server.py push.py ./
+COPY server.py push.py families.py ./
 ENV FAMILLY_RELAY_HOST=0.0.0.0
 USER 65534:65534
 EXPOSE 8080

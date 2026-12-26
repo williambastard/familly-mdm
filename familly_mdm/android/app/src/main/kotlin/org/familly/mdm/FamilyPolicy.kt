@@ -80,8 +80,20 @@ class FamilyPolicy(private val context: Context) {
         if (owner && storeUpdates.active) storeUpdates.close(enabled)
     }
 
+    // Only the authenticated, time-limited account setup can start Play downloads.
+    // A package broadcast, shared URL or account change must never open the store.
+    internal fun beginGoogleSetup() = synchronized(FamilyPolicy::class.java) {
+        requireOwner()
+        closeStoreUpdates()
+        check(!enabled || guarded) { "Terminez l’installation en cours avant de connecter le compte Google." }
+        restoreGoogleSupervision()
+        if (enabled) storeUpdates.open(googleSetup = true)
+    }
+
     internal fun packageAdded(name: String) = synchronized(FamilyPolicy::class.java) {
-        if (owner && name in photoPackages) protectPhotoApp(name)
+        if (!owner) return@synchronized
+        if (name in photoPackages) restoreEssentialApp(name)
+        if (name in GoogleSupervision.packages) restoreGoogleSupervision(name)
         if (!enabled) return@synchronized
         if (playInstall.getString("packageName", null) == name) {
             completeApprovedPlayInstall(name)
@@ -126,37 +138,68 @@ class FamilyPolicy(private val context: Context) {
             } finally {
                 closeStoreUpdates()
                 clearPlayInstallWindow()
-                for (name in photoPackages + systemPhotoPackages(pm)) protectPhotoApp(name)
+                restoreGoogleSupervision()
+                for (name in photoPackages + systemPhotoPackages(pm)) restoreEssentialApp(name)
             }
         }
     }
 
+    internal fun restoreGoogleSupervision() = synchronized(FamilyPolicy::class.java) {
+        if (!owner) return@synchronized
+        for (name in GoogleSupervision.packages) {
+            runCatching { restoreGoogleSupervision(name) }
+                .onFailure { Log.w("FamillyMDM", "Vérification de $name impossible.", it) }
+        }
+    }
+
+    internal fun restoreGoogleSupervision(name: String, requested: Boolean = false): Boolean =
+        synchronized(FamilyPolicy::class.java) {
+            requireOwner()
+            require(name in GoogleSupervision.packages)
+            val available = restoreEssentialApp(name)
+            ApkQueue(context).acceptSupervision(name, available, requested)
+            available
+        }
+
     @Suppress("DEPRECATION")
-    private fun protectPhotoApp(name: String) {
+    private fun restoreEssentialApp(name: String): Boolean {
         val cleanup = InitialCleanup(context)
+        val supervision = name in GoogleSupervision.packages
         try {
+            if (supervision) {
+                val info = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+                if (!GoogleSupervision.trusted(pm, name, info.flags)) return false
+            }
             // A hidden app can be invisible even to a package query on some phones.
             if (cleanup.wasHidden(name) && dpm.isApplicationHidden(admin, name)) {
                 check(dpm.setApplicationHidden(admin, name, false))
             }
             val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
             if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
-                // QR provisioning can leave an OEM gallery on the system image only.
-                if (app.flags and ApplicationInfo.FLAG_SYSTEM == 0) return
-                if (enabled) withInstallPermission { dpm.enableSystemApp(admin, name) }
-                else dpm.enableSystemApp(admin, name)
+                // QR provisioning can leave an essential app on the system image only.
+                val system = app.flags and ApplicationInfo.FLAG_SYSTEM != 0
+                if (!system && !supervision) return false
+                fun restore() {
+                    if (system) dpm.enableSystemApp(admin, name)
+                    else check(dpm.installExistingPackage(admin, name))
+                }
+                if (enabled && !storeUpdates.active) withInstallPermission { restore() }
+                else restore()
             }
-            if (!dpm.isUninstallBlocked(admin, name)) dpm.setUninstallBlocked(admin, name, true)
+            if (!supervision && !dpm.isUninstallBlocked(admin, name)) dpm.setUninstallBlocked(admin, name, true)
             if (pm.isPackageSuspended(name)) {
                 check(dpm.setPackagesSuspended(admin, arrayOf(name), false).isEmpty())
             }
-            check(dpm.isUninstallBlocked(admin, name) && pm.getApplicationInfo(name, 0).enabled)
+            check((supervision || dpm.isUninstallBlocked(admin, name)) &&
+                pm.getApplicationInfo(name, 0).enabled && !pm.isPackageSuspended(name))
             cleanup.markRestored(name)
+            return true
         } catch (_: PackageManager.NameNotFoundException) {
             // Only protect apps that exist on this model. Never download an APK here.
         } catch (e: RuntimeException) {
-            Log.e("FamillyMDM", "Impossible de protéger l’application photo $name.", e)
+            Log.e("FamillyMDM", "Impossible de restaurer l’application $name.", e)
         }
+        return false
     }
 
     private fun applyRestrictions() = synchronized(FamilyPolicy::class.java) {
@@ -260,9 +303,14 @@ class FamilyPolicy(private val context: Context) {
 
     fun completeApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
         if (playInstall.getString("packageName", null) != packageName) return@synchronized
-        ApkQueue(context).markPlayInstalled(packageName)
-        if (owner) applyRestrictions()
-        clearPlayInstallWindow()
+        try {
+            if (packageName in GoogleSupervision.packages) {
+                if (owner) restoreGoogleSupervision(packageName)
+            } else ApkQueue(context).markPlayInstalled(packageName)
+        } finally {
+            if (owner) applyRestrictions()
+            clearPlayInstallWindow()
+        }
     }
 
     fun expirePlayInstallWindow() = synchronized(FamilyPolicy::class.java) {
@@ -320,7 +368,8 @@ class FamilyPolicy(private val context: Context) {
         return pm.queryIntentActivities(launcher, 0)
             .map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }
-            .filter { canManageApp(it.packageName, it.flags, context.packageName) }
+            .filter { canManageApp(it.packageName, it.flags, context.packageName,
+                GoogleSupervision.trusted(pm, it.packageName, it.flags)) }
             .sortedBy { it.loadLabel(pm).toString().lowercase() }
             .map {
                 mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),

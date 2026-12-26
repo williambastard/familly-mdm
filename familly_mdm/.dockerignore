@@ -43,6 +43,7 @@ deploy/apk/**
 !relay/
 relay/**
 !relay/server.py
+!relay/families.py
 !relay/push.py
 !relay/requirements.txt
 **/.env*

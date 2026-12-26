@@ -47,6 +47,7 @@ Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge
 
 ## Vérifier la protection
 
+- Si l’enfant utilise Family Link, [connectez son compte Google](../README.md#connecter-un-compte-google-enfant) après l’inscription. Vérifiez la supervision dans Family Link et l’absence de demande Familly pour le composant enfant. Après le retour dans Familly, vérifiez qu’une autre application nécessite toujours votre accord.
 - Dans les paramètres Android, vérifiez que la réinitialisation d’usine et la remise à zéro du réseau sont indisponibles. Ne confirmez aucun effacement.
 - Avec une SIM active, vérifiez que le mode avion et les réglages du réseau mobile sont bloqués. Testez les raccourcis écran verrouillé puis déverrouillé, et après redémarrage. Sur les émulateurs Android 11 et 17, le raccourci des données mobiles permet encore de les couper. Si cela se produit, vérifiez l’avertissement dans **Espace parent → Réglages** puis réactivez les données avec le même raccourci.
 - Prenez une photo de test et ouvrez-la depuis Photos ou Galerie. Vérifiez que la désinstallation est bloquée et que l’application ne figure pas parmi les applications à suspendre. Sur un téléphone mis à jour, vérifiez aussi qu’une galerie précédemment masquée par Familly est de nouveau visible.

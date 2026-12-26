@@ -81,7 +81,7 @@ class _PairChildDialogState extends State<PairChildDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Text(
-          'Sur le téléphone Android de l’enfant, ouvrez Espace parent → Réglages → Code d’association.',
+          'Sur le téléphone de l’enfant, ouvrez Espace parent → Réglages → Code d’association.',
         ),
         space,
         TextField(

@@ -87,7 +87,7 @@ void main() {
           'configured': true,
           'admin': admin,
           'parent': true,
-          'parentOnly': !android,
+          'ios': !android,
         };
       }
       calls.add(call);

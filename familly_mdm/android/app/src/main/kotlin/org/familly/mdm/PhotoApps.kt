@@ -17,8 +17,8 @@ internal val photoPackages = setOf(
 )
 
 // Shared by the local switches, the remote inventory and previously queued commands.
-internal fun canManageApp(name: String, flags: Int, manager: String): Boolean =
-    name != manager && name !in photoPackages &&
+internal fun canManageApp(name: String, flags: Int, manager: String, supervision: Boolean = false): Boolean =
+    name != manager && name !in photoPackages && !supervision &&
         flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
 
 // A downloaded editor, browser or messenger that can open images is not a system gallery.

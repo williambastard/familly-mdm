@@ -1,6 +1,6 @@
 # Familly MDM
 
-Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran, propose des exercices et contrôle les installations. Le parent peut répondre aux demandes d’installation depuis un Android ou un [iPhone avec Familly Parent](#utiliser-familly-parent-sur-iphone). Le compte administrateur et son mot de passe sont locaux à chaque téléphone.
+Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran, propose des exercices et contrôle les installations. Le parent peut répondre aux demandes d’installation depuis un Android ou un [iPhone avec Familly MDM](#utiliser-familly-mdm-sur-iphone). Le compte administrateur et son mot de passe sont locaux à chaque téléphone.
 
 **Sauvegardez vos données avant la création du compte sur un téléphone entièrement géré.** L’option **Nettoyer ce téléphone** est cochée par défaut. Elle désinstalle les applications utilisateur avec leurs données. Décochez-la avant de créer le compte si vous souhaitez les garder.
 
@@ -13,31 +13,41 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 | Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Nettoyage initial, temps d’écran, appels autorisés pendant la pause, exercices, installation contrôlée et suspension des applications. |
 | Enfant, installation ordinaire | Mode limité aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
 | Parent sur Android | [Télécharger l’APK](https://mdm.corevault.fr/familly-mdm.apk) et choisir **Parent** au premier lancement. Le même APK sert aux deux rôles. |
-| Parent sur iPhone | Sur un Mac, [télécharger Familly Parent](https://mdm.corevault.fr/#iphone) pour un iPhone enregistré ou compiler le projet avec Xcode. L’application s’ouvre directement dans l’espace parent. |
+| Parent sur iPhone | Sur un Mac, [télécharger Familly MDM](https://mdm.corevault.fr/#iphone) pour un iPhone enregistré ou compiler le projet avec Xcode. Choisir **Parent** au premier lancement. |
+| Enfant sur iPhone | Installer la même application, puis choisir **Enfant**. Les demandes App Store et les décisions du parent sont disponibles en mode limité. |
 
 Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
 
 ### Le téléphone du parent affiche « Demander une application »
 
-Le même APK sert aux deux rôles sur Android. Une mise à jour conserve le rôle déjà enregistré. Si l’écran indique **Mode limité** sur votre propre téléphone, ouvrez **Espace parent**, saisissez le mot de passe local, puis choisissez **Réglages → Passer en mode Parent → Confirmer**. Vous conservez le mot de passe et voyez **Associer un téléphone**. Les anciennes demandes locales restent sur l’appareil et ne sont plus affichées.
+La même application propose les deux rôles sur Android et iPhone. Une mise à jour conserve le rôle déjà enregistré. Si l’écran indique **Mode limité** sur votre propre téléphone, ouvrez **Espace parent**, saisissez le mot de passe local, puis choisissez **Réglages → Passer en mode Parent → Confirmer**. Vous conservez le mot de passe et voyez **Associer un téléphone**. Les anciennes demandes locales restent sur l’appareil et ne sont plus affichées.
 
 Si l’application signale des demandes en cours, terminez-les avant de changer de rôle. Si vous avez généré un code d’association sur ce téléphone par erreur, utilisez **Réglages → Révoquer le code** sur ce téléphone uniquement. Ne révoquez pas le code de l’enfant.
 
 **Accord parental requis** ou **Contrôle désactivé** indique que Familly MDM gère entièrement ce téléphone. Il reste en mode Enfant. Installez l’APK normalement sur le téléphone du parent, sans scanner le QR d’inscription Android.
 
-## Utiliser Familly Parent sur iPhone
+## Utiliser Familly MDM sur iPhone
 
 Sur un Mac, ouvrez la [rubrique iPhone](https://mdm.corevault.fr/#iphone). Deux cas sont possibles.
 
-- **IPA disponible** — Si votre iPhone figure dans le profil Apple de cette version, téléchargez l’IPA avec l’identifiant `parent` et le mot de passe de téléchargement fourni par la personne qui gère le site. Connectez l’iPhone au Mac et ajoutez l’IPA avec [Apple Configurator ou Device Hub](https://developer.apple.com/documentation/xcode/managing-apps-on-devices). Le fichier téléchargé dans Safari ne s’installe pas directement sur l’iPhone. Pour mettre l’IPA à disposition, consultez le [guide Coolify](docs/coolify.md#diffuser-familly-parent-sur-iphone).
+- **IPA disponible** — Si votre iPhone figure dans le profil Apple de cette version, téléchargez l’IPA avec l’identifiant `parent` et le mot de passe de téléchargement fourni par la personne qui gère le site. Connectez l’iPhone au Mac et ajoutez l’IPA avec [Apple Configurator ou Device Hub](https://developer.apple.com/documentation/xcode/managing-apps-on-devices). Le fichier téléchargé dans Safari ne s’installe pas directement sur l’iPhone. Pour mettre l’IPA à disposition, consultez le [guide Coolify](docs/coolify.md#diffuser-familly-mdm-sur-iphone).
 - **Projet ZIP** — Décompressez l’archive et ouvrez un terminal dans `familly-mdm-main/familly_mdm`. Sur un Mac avec Flutter et Xcode, lancez `flutter pub get` puis `open ios/Runner.xcworkspace`. Dans **Runner → Signing & Capabilities**, sélectionnez votre équipe Apple et un identifiant d’application disponible pour votre équipe. Sélectionnez l’iPhone jumelé puis lancez `flutter run --release -d <identifiant>` avec son identifiant fourni par `flutter devices`. Suivez [le guide Flutter pour iOS](https://docs.flutter.dev/platform-integration/ios/setup) si l’iPhone demande une autorisation.
 
-1. Ouvrez **Familly Parent**. Pour une version de développement, iOS peut demander d’activer le [mode développeur](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
-2. Créez le mot de passe de l’iPhone. Sur l’Android de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur l’iPhone, touchez **Associer un téléphone**, donnez-lui un nom et choisissez **Scanner le QR code** ou saisissez le code. Touchez l’œil pour le vérifier, puis **Associer**.
-3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly Parent. L’application se verrouille en arrière-plan et après deux minutes.
-4. Pour recevoir les alertes locales, activez **Réglages → Notifications des demandes** puis touchez **Autoriser** dans la fenêtre iOS. Si vous avez déjà refusé, ouvrez **Réglages iOS → Notifications → Familly Parent**.
+1. Ouvrez **Familly MDM**. Pour une version de développement, iOS peut demander d’activer le [mode développeur](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
+2. Choisissez **Parent** et créez le mot de passe de l’iPhone. Sur le téléphone de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur l’iPhone, touchez **Associer un téléphone**, donnez-lui un nom et choisissez **Scanner le QR code** ou saisissez le code. Touchez l’œil pour le vérifier, puis **Associer**.
+3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly MDM. L’application se verrouille en arrière-plan et après deux minutes.
+4. Pour recevoir les alertes locales, activez **Réglages → Notifications des demandes** puis touchez **Autoriser** dans la fenêtre iOS. Si vous avez déjà refusé, ouvrez **Réglages iOS → Notifications → Familly MDM**.
 
 Les demandes, les associations, les réglages reçus et la configuration du relais sont chiffrés localement et exclus des sauvegardes de l’iPhone. Conservez votre mot de passe. L’Android de l’enfant conserve les APK, décompte le temps d’écran, propose les exercices et filtre les appels. L’iPhone ne demande aucun profil de gestion MDM.
+
+### Utiliser l’iPhone en mode Enfant
+
+1. Au premier lancement de **Familly MDM**, choisissez **Enfant** et définissez le mot de passe administrateur. Les comptes des versions précédentes restent en mode Parent. Sur un téléphone sans enfant associé, **Réglages → Passer en mode Enfant** conserve le compte et son mot de passe.
+2. Ouvrez **Réglages → Code d’association**. Sur le téléphone du parent, choisissez **Associer un téléphone** pour scanner le QR ou saisir le code. Mettez à jour les deux applications. Vérifiez que le même relais est actif sur les deux appareils.
+3. Verrouillez l’espace parent sur l’iPhone enfant. Copiez le lien de la fiche dans l’App Store et collez-le dans **Demander une application**. Gardez Familly MDM ouverte pour synchroniser la réponse. Le parent peut aussi transmettre la réponse chiffrée par messagerie.
+4. Le parent vérifie la fiche dans **Demandes**, puis autorise ou refuse. Après accord, l’enfant peut ouvrir l’App Store depuis l’historique. Le téléchargement reste manuel et les règles d’Apple continuent de s’appliquer.
+
+Cette version ne bloque pas les installations externes et ne verrouille pas le système de l’iPhone enfant. Elle ne contient pas la capacité [Family Controls](https://developer.apple.com/documentation/xcode/configuring-family-controls). Le code d’association, les décisions et les demandes restent protégés sur l’iPhone. Le mode Enfant utilise un accès local distinct du mot de passe administrateur.
 
 ### Charger les réglages d’un téléphone enfant
 
@@ -70,6 +80,16 @@ Les paramètres Android s’ouvrent pour **cinq minutes maximum**. L’espace pa
 
 Pour terminer, revenez dans Familly, touchez la notification de configuration si elle est visible ou éteignez l’écran. Un nouveau blocage à distance interrompt aussi la configuration. Les règles de l’enfant s’appliquent à nouveau, y compris si son quota est épuisé ou si l’accès est toujours bloqué. Pour lever durablement un blocage parental, utilisez **Rétablir l’accès à ce téléphone**.
 
+## Connecter un compte Google enfant
+
+Sur l’Android entièrement géré, Familly autorise automatiquement [Family Link pour les enfants](https://play.google.com/store/apps/details?id=com.google.android.apps.kids.familylinkhelper) et [le contrôle parental du système Google](https://play.google.com/store/apps/details?id=com.google.android.gms.supervision). Si le compte est déjà connecté, aucune nouvelle demande Familly n’est nécessaire. Google reste responsable de [la connexion et de la confirmation parentale](https://support.google.com/families/answer/7158477?hl=fr). La présence du composant système ne prouve pas que le compte est supervisé.
+
+Pour ajouter le compte, ouvrez **Espace parent → Réglages → Compte Google enfant → Continuer avec Google** sur le téléphone de l’enfant. Suivez les instructions de Google. **Gardez le téléphone en main**. Pour permettre à Google Play de télécharger les composants nécessaires, Familly autorise les installations depuis les boutiques pendant cinq minutes au maximum. [Cette restriction Android est globale](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS). Les sources inconnues restent bloquées si le contrôle des installations est actif. Comme pour les mises à jour, Familly tente de suspendre les nouvelles applications utilisateur non approuvées.
+
+Revenez dans Familly ou éteignez l’écran pour terminer, puis vérifiez **Accord parental requis** avant de rendre le téléphone. Si Google refuse la supervision sur un appareil déjà géré, Familly ne peut pas imposer cette association. Vérifiez le résultat dans Family Link sur le téléphone du parent.
+
+Familly conserve les deux composants système ou fournis par Google Play lors du nettoyage et les exclut des commandes de suspension et de suppression. Il les vérifie au démarrage, à l’installation et lorsque Android lui signale une modification des comptes Google, sans enregistrer d’adresse. Une fiche Play reconnue est autorisée localement. Un APK importé, une application au nom similaire ou un clic sans identifiant suivent les règles habituelles.
+
 ## Préparer le téléphone de l’enfant
 
 **Activez les données mobiles avant l’inscription ou la mise à jour.** Sur un appareil entièrement géré, Familly MDM interdit le [mode avion](https://developer.android.com/reference/android/os/UserManager#DISALLOW_AIRPLANE_MODE), les [modifications du réseau mobile](https://developer.android.com/reference/android/os/UserManager#DISALLOW_CONFIG_MOBILE_NETWORKS) et la [réinitialisation du réseau](https://developer.android.com/reference/android/os/UserManager#DISALLOW_NETWORK_RESET). Ces règles restent actives même lorsque le parent désactive le contrôle des installations. Elles ne rallument pas les données déjà coupées. Vérifiez les raccourcis du fabricant et les éventuels avertissements dans **Espace parent → Réglages**.
@@ -92,7 +112,7 @@ Le [service Android de premier plan](https://developer.android.com/develop/backg
 
 **Mises à jour automatiques** est activé par défaut pour chaque Android entièrement géré. Les applications Google déjà installées sont incluses, même si elles ne figurent pas dans la liste des applications que vous pouvez suspendre.
 
-- Depuis Familly Parent sur iPhone ou Android, ouvrez **Téléphones** et utilisez l’interrupteur de l’enfant. Gardez le relais familial configuré sur les deux appareils. La mention **En attente de confirmation du téléphone** reste affichée jusqu’à la synchronisation du choix par l’enfant. Utilisez une version compatible sur les deux appareils.
+- Depuis Familly MDM sur iPhone ou Android, ouvrez **Téléphones** et utilisez l’interrupteur de l’enfant. Gardez le relais familial configuré sur les deux appareils. La mention **En attente de confirmation du téléphone** reste affichée jusqu’à la synchronisation du choix par l’enfant. Utilisez une version compatible sur les deux appareils.
 - Sur l’Android de l’enfant, ouvrez **Espace parent → Réglages** pour modifier ce choix localement. Gardez **Contrôler les installations** actif pour que le téléphone puisse le faire respecter.
 - Pendant la charge, écran éteint, Familly MDM autorise les boutiques à lancer des mises à jour. Google Play reste responsable du téléchargement selon ses réglages et ses conditions réseau. Au réveil, au débranchement ou en cas de refus du parent, le blocage est rétabli. Une installation déjà engagée peut se terminer. Ce réglage ne pilote pas les mises à jour du système Android.
 - Un APK complet choisi dans Familly MDM peut mettre à jour une application active, déjà installée, si le paquet et tous les signataires actuels correspondent et si le numéro de version augmente. Sinon, ou si les mises à jour automatiques sont désactivées, il faut l’accord du parent. Une fiche Play seule ne permet jamais d’installer un fichier APK.
@@ -134,7 +154,7 @@ La commande de compilation produit `build/app/outputs/flutter-apk/app-debug.apk`
 
 Sur le téléphone de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur le téléphone du parent, iPhone ou Android, choisissez **Téléphones → Associer un téléphone** et attribuez un nom à l’appareil.
 
-- **Avec la caméra**, touchez **Scanner le QR code**, autorisez la caméra et cadrez le QR affiché sur l’Android de l’enfant. Utilisez le QR de l’espace parent. Le QR d’inscription disponible sur le site sert uniquement à configurer Android.
+- **Avec la caméra**, touchez **Scanner le QR code**, autorisez la caméra et cadrez le QR affiché sur le téléphone de l’enfant. Utilisez le QR de l’espace parent. Le QR d’inscription disponible sur le site sert uniquement à configurer Android.
 - **Sans caméra**, saisissez le code affiché sous le QR, avec ou sans tirets. Cette méthode fonctionne aussi avec les anciennes versions qui affichent uniquement le code.
 
 Touchez l’œil pour afficher ou masquer le code saisi ou scanné, puis **Associer** pour confirmer. Le QR et le code contiennent la même clé secrète. Toute personne qui la connaît peut valider des applications. Gardez-la hors de portée de l’enfant. Pour la révoquer, ouvrez les réglages du téléphone de l’enfant. Supprimer un téléphone dans l’application du parent efface seulement sa copie locale.
@@ -203,7 +223,7 @@ FAMILLY_UPDATE_ORIGIN=https://mdm.corevault.fr \
   flutter build apk --release --build-number="$(($(date +%s) - 1577836800))"
 ```
 
-Pour **Familly Parent sur iPhone**, Xcode utilise la signature automatique avec une identité **Apple Development** de l’équipe configurée pour `org.familly.mdm.parent`. Sur le Mac connecté au compte développeur, lancez la commande suivante pour générer l’IPA dans `build/ios/ipa/`. Seuls les appareils enregistrés dans le [profil de développement Apple](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) peuvent installer cette version.
+Pour **Familly MDM sur iPhone**, Xcode utilise la signature automatique avec une identité **Apple Development** de l’équipe configurée pour `org.familly.mdm.parent`. Sur le Mac connecté au compte développeur, lancez la commande suivante pour générer l’IPA dans `build/ios/ipa/`. Seuls les appareils enregistrés dans le [profil de développement Apple](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) peuvent installer cette version.
 
 ```sh
 flutter build ipa --release --export-method development
@@ -219,6 +239,6 @@ python3 -B -m unittest discover -s tool -v
 python3 -B -m unittest discover -s relay -v
 ```
 
-L’interface Flutter se trouve dans `lib/`. Le canal natif et la gestion Android sont dans `android/app/src/main/kotlin/org/familly/mdm/`. Le mode parent iOS se trouve dans `ios/Runner/`. Les tests Flutter simulent le canal natif. Dans Xcode, ouvrez `ios/Runner.xcworkspace`, sélectionnez un simulateur iPhone et utilisez **Product → Test** pour tester le compte, les messages Android et le client HTTPS. Les tests JVM couvrent le compte, les fichiers, les décisions et le client HTTPS. Les tests Python vérifient le relais sur l’interface locale.
+L’interface Flutter se trouve dans `lib/`. Le canal natif et la gestion Android sont dans `android/app/src/main/kotlin/org/familly/mdm/`. Les deux modes iOS se trouvent dans `ios/Runner/`. Les tests Flutter simulent le canal natif. Dans Xcode, ouvrez `ios/Runner.xcworkspace`, sélectionnez un simulateur iPhone et utilisez **Product → Test** pour tester le compte, les messages Android et le client HTTPS. Les tests JVM couvrent le compte, les fichiers, les décisions et le client HTTPS. Les tests Python vérifient le relais sur l’interface locale.
 
 Code distribué sous [licence MIT](LICENSE).

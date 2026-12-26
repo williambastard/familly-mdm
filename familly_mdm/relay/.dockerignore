@@ -1,5 +1,6 @@
 *
 !Dockerfile
 !server.py
+!families.py
 !push.py
 !requirements.txt

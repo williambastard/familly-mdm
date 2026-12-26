@@ -44,6 +44,8 @@ class ParentDownloadsTest(unittest.TestCase):
         page = (self.site / "index.html").read_text()
         self.assertIn('href="/familly-mdm.apk" download', page)
         self.assertIn('href="/provision.png"', page)
+        self.assertIn("Familly MDM · iOS", page)
+        self.assertIn("Le mode Enfant permet de demander une application de l’App Store", page)
         self.assertIn("1.2.3 (123)", page)
         self.assertNotIn("{{", page)
         self.assertNotIn(self.password_hash, page)

@@ -50,7 +50,7 @@ RUN --mount=type=secret,id=SOURCE_COMMIT \
     pip install --no-cache-dir -r requirements.txt && \
     install -d -o 65534 -g 65534 -m 700 /data
 COPY --from=caddy:2-alpine /usr/bin/caddy /usr/bin/caddy
-COPY relay/server.py relay/push.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
+COPY relay/server.py relay/push.py relay/families.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
 COPY tool/parent_downloads.py deploy/apk/index.html ./
 COPY deploy/apk/Caddyfile /etc/caddy/Caddyfile
 COPY --from=sign /public/ /srv/release/

@@ -35,8 +35,9 @@ private val optionalSystemApps = setOf(
 
 internal fun cleanupAction(
     name: String, flags: Int, category: Int, launchable: Boolean, essential: Set<String>,
+    supervision: Boolean = false,
 ): CleanupAction = when {
-    name == "com.android.vending" || name in photoPackages || name in essential -> CleanupAction.KEEP
+    name == PlayStore.STORE || name in photoPackages || name in essential || supervision -> CleanupAction.KEEP
     flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 ->
         CleanupAction.REMOVE
     launchable && (name in optionalSystemApps || category == ApplicationInfo.CATEGORY_GAME ||
@@ -99,7 +100,8 @@ internal class InitialCleanup(private val context: Context) {
             val plan = pm.getInstalledPackages(0).mapNotNull { pkg ->
                 val app = pkg.applicationInfo ?: return@mapNotNull null
                 if (app.isResourceOverlay) return@mapNotNull null
-                val action = cleanupAction(pkg.packageName, app.flags, app.category, pkg.packageName in visible, keep)
+                val action = cleanupAction(pkg.packageName, app.flags, app.category, pkg.packageName in visible,
+                    keep, GoogleSupervision.trusted(pm, pkg.packageName, app.flags))
                 if (action == CleanupAction.KEEP) null
                 else VersionedPackage(pkg.packageName, pkg.longVersionCode) to action
             }

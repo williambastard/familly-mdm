@@ -27,7 +27,7 @@ void main() {
       'owner': !parent,
       'guarded': !parent,
       'parent': parent,
-      'parentOnly': ios,
+      'ios': ios,
       'relay': relay,
       'server': 'https://example.org',
       'children': [

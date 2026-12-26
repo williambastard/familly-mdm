@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Familly Parent</string>
+	<string>Familly MDM</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Familly Parent</string>
+	<string>Familly MDM</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -39,7 +39,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scannez le QR code affiché par Familly MDM pour associer le téléphone de votre enfant.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Familly Parent se connecte au relais familial si vous avez configuré son adresse sur le réseau local.</string>
+	<string>Familly MDM se connecte au relais familial si vous avez configuré son adresse sur le réseau local.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

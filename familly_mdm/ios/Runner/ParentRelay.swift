@@ -78,12 +78,12 @@ struct ParentRelay: Codable {
     tag.range(of: #"\A"[0-9a-f]{64}"\z"#, options: .regularExpression) != nil
   }
 
-  func subscribe(channel: String, auth: String, tag: String?, seconds: Int,
+  func subscribe(channel: String, auth: String, tag: String?, seconds: Int, direction: String = "requests",
                  session: URLSession = ParentRelay.subscriptions) async throws -> String? {
-    guard Self.validID(channel), Self.syncRange.contains(seconds),
+    guard Self.validID(channel), ["requests", "answers"].contains(direction), Self.syncRange.contains(seconds),
       tag.map(Self.validTag) ?? true else { throw ParentError("Abonnement invalide.") }
     var current: String?
-    _ = try await exchange("/v1/\(channel)/pub/sub/requests", channel: channel, auth: auth,
+    _ = try await exchange("/v1/\(channel)/pub/sub/\(direction)", channel: channel, auth: auth,
       message: nil, session: session, wait: seconds, previous: tag) { current = $0 }
     return current
   }
@@ -108,10 +108,16 @@ struct ParentRelay: Codable {
   }
 
   func put(channel: String, id: String, message: String, auth: String = "", session: URLSession = ParentRelay.session) async throws {
+    try await put(channel: channel, direction: "answers", id: id, message: message, auth: auth, session: session)
+  }
+
+  func put(channel: String, direction: String, id: String, message: String, auth: String,
+           session: URLSession) async throws {
+    guard ["requests", "answers"].contains(direction) else { throw ParentError("Canal invalide.") }
     guard Self.validID(channel), Self.validID(id), Self.validMessage(message) else {
       throw ParentError("Message du relais invalide ou trop volumineux.")
     }
-    _ = try await exchange("/v1/\(channel)/answers/\(id)", channel: channel, auth: auth,
+    _ = try await exchange("/v1/\(channel)/\(direction)/\(id)", channel: channel, auth: auth,
       message: message, session: session)
   }
 
@@ -185,7 +191,7 @@ struct ParentRelay: Codable {
       }
       if (screen || poll) && http.statusCode == 204 { return nil }
       guard http.statusCode == (message == nil ? 200 : 204) else {
-        throw ParentError("Réponse inattendue du relais (HTTP \(http.statusCode)).")
+        throw ParentError("Réponse inattendue du relais (HTTP \(http.statusCode)).", httpStatus: http.statusCode)
       }
       if message != nil { return nil }
 

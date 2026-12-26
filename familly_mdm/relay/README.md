@@ -35,11 +35,11 @@ Android ne dépend plus de Firebase. Le relais utilise Redis comme file durable 
 | Variable du relais | Utilisation |
 | --- | --- |
 | `FAMILLY_RELAY_REDIS_URL` | URL Redis privée, par exemple `redis://:mot-de-passe@familly-redis:6379/0`. Active Pub/Sub et les files d’alertes Android et iPhone. |
-| `FAMILLY_APNS_TEAM_ID` | Identifiant de l’équipe Apple qui signe Familly Parent. |
+| `FAMILLY_APNS_TEAM_ID` | Identifiant de l’équipe Apple qui signe Familly MDM en mode Parent. |
 | `FAMILLY_APNS_SANDBOX_KEY_FILE` et `FAMILLY_APNS_SANDBOX_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de développement, pour un profil Apple Development. |
 | `FAMILLY_APNS_KEY_FILE` et `FAMILLY_APNS_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de production. |
 
-Par défaut, Familly Parent utilise une file Redis par appareil et par canal. Le trousseau de l’iPhone conserve sur ce seul appareil l’adresse du relais, les identifiants de file et les justificatifs d’accès aux canaux pour relever les alertes après le premier déverrouillage. Les clés d’association et le mot de passe restent hors de cette tâche. Avec un ancien jeton global, les alertes locales sont limitées à l’app ouverte.
+Par défaut, Familly MDM en mode Parent utilise une file Redis par appareil et par canal. Le trousseau de l’iPhone conserve sur ce seul appareil l’adresse du relais, les identifiants de file et les justificatifs d’accès aux canaux pour relever les alertes après le premier déverrouillage. Les clés d’association et le mot de passe restent hors de cette tâche. Avec un ancien jeton global, les alertes locales sont limitées à l’app ouverte.
 
 Pour utiliser APNs sur iPhone, activez les notifications pour `org.familly.mdm.parent` et créez une [clé APNs](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns) correspondant à l’environnement du profil. Le relais envoie les [alertes Apple par HTTPS et HTTP/2](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns). L’environnement dépend de la signature de l’application.
 

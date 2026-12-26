@@ -11,6 +11,27 @@ class FamilyLinkTest {
     private val now = 1_800_000_000_000L
     private fun answer(allowed: Boolean) = parent.answer(parent.readRequest(request), allowed, now)
 
+    @Test fun readsAppStoreRequestAndDeviceReportFromCryptoKit() {
+        val link = FamilyLink.parse("0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+        val token = "F1.be45cb2605bf36bebde684841a28f0fd.qAK5_R71WXGvvJYPv_u49nW69QttvL9UZekm7-FKTrXLjNknkZmwC5OMIajC" +
+            "3ZXmNS3hYeJs5RiOYHFY3EGVODLuEzr3DdyQKXbEH1Cg0R5MKxzWahpCXpTjMimZHfASSez_AfVhzerzWPRiftOpKpWFfBPN" +
+            "JQuA5gQRt0UZREpoSVfvmaG6AtmYaj7RGjsL3DTXH8-SyMZq9pq0jHIQWmEYeVOJ7EWJFzNvu6LEkL95BPPbWzCKaj8WlmN1" +
+            "0Nc40IXJFBahNKCVUzpOdvyWs765_O1A5Pvy4Ec6_RFXdFacHpex7Iiwu0dvpqkoI9Iq7wi3xXV-4NXMUvjkugEujEm8Z1LM" +
+            "0nYvA6jWeQmlobnbNNshQ6wsIG4t5MiGOFZB3h9_M4tBij8"
+        val report = "F1.be45cb2605bf36bebde684841a28f0fd.0ND_491dSW5wI-o1bPoOpKFoPwvL4S4-tYYSICIan1v8LAUpMsFaxsLo4q5-" +
+            "Qw"
+        val item = link.readRequest(token)
+        assertEquals("appstore", item.getString("source"))
+        assertEquals("12345678", item.getString("packageName"))
+        assertEquals("ios", link.readDeviceState(report)["platform"])
+        val response = link.answer(item, true, now)
+        val pending = mapOf("id" to item.getString("id"), "status" to "pending",
+            "source" to "appstore", "sha256" to item.getString("sha256"))
+        assertEquals(item.getString("id") to true, link.readAnswer(response, listOf(pending), now))
+        val bad = pending + mapOf("packageName" to "87654321", "label" to "Dessin", "createdAt" to now)
+        assertThrows(IllegalArgumentException::class.java) { link.readRequest(link.request(bad)) }
+    }
+
     @Test fun deviceAccessIsPerPhoneAndReceiptsCannotActAsCommands() {
         val held = DeviceAccess(now, true)
         val released = held.next(false, now)

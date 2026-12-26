@@ -34,12 +34,13 @@ class AppRequest extends StatelessWidget {
   Widget build(BuildContext context) {
     final (label, color) = _statuses[item['status']] ?? ('Inconnue', amber);
     final play = item['source'] == 'play';
+    final appStore = item['source'] == 'appstore';
     final unidentified = play && item['packageName'] == '';
     final date = DateTime.fromMillisecondsSinceEpoch(item['createdAt'] as int);
     String two(int value) => value.toString().padLeft(2, '0');
     final time =
         '${two(date.day)}/${two(date.month)} à ${two(date.hour)} h ${two(date.minute)}';
-    final size = play
+    final size = play || appStore
         ? ''
         : ((item['size'] as int) / (1024 * 1024))
               .toStringAsFixed(2)
@@ -79,10 +80,15 @@ class AppRequest extends StatelessWidget {
                           fontSize: 17,
                         ),
                       ),
-                      if (!unidentified && play)
-                        const Text(
-                          'Identifiant du package',
-                          style: TextStyle(fontSize: 12, color: Colors.black54),
+                      if (appStore || !unidentified && play)
+                        Text(
+                          appStore
+                              ? 'Identifiant App Store'
+                              : 'Identifiant du package',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.black54,
+                          ),
                         ),
                       if (!unidentified)
                         Text(
@@ -95,7 +101,22 @@ class AppRequest extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            if (unidentified)
+            if (appStore) ...[
+              if (item['status'] == 'pending')
+                const Text(
+                  'L’accord permet d’ouvrir la fiche. Le téléchargement se fait dans l’App Store.',
+                ),
+              if (openPlay != null)
+                TextButton.icon(
+                  onPressed: openPlay,
+                  icon: const Icon(Icons.open_in_new),
+                  label: Text(
+                    item['child'] != null
+                        ? 'Vérifier la fiche App Store'
+                        : 'Ouvrir dans l’App Store',
+                  ),
+                ),
+            ] else if (unidentified)
               Text(
                 item['status'] != 'pending'
                     ? 'Tentative Google Play'
@@ -141,7 +162,7 @@ class AppRequest extends StatelessWidget {
             if (item['sent'] == true)
               const Text('Réponse transmise au relais.'),
             if (decide != null) ...[
-              if (!play)
+              if (!play && !appStore)
                 ExpansionTile(
                   title: const Text(
                     'Empreintes SHA-256',

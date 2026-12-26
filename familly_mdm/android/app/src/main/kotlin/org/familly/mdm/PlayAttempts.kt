@@ -42,6 +42,11 @@ class PlayAttemptService : AccessibilityService() {
                 ScreenTime.allowedDuringTimeout(context) != null) return@execute
             val policy = FamilyPolicy(context)
             runCatching { policy.expirePlayInstallWindow() }
+            if (name in GoogleSupervision.packages) {
+                // Even an approved listing must not let a child open the global install window.
+                if (policy.guarded) runCatching { policy.restoreGoogleSupervision(name, requested = true) }
+                return@execute
+            }
             if (policy.alreadyUpdatable(name)) return@execute
             if (name.isNotEmpty() && ApkQueue(context).list().any {
                     it["source"] == "play" && it["packageName"] == name && it["status"] == "approved"

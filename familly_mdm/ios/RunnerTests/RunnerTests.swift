@@ -13,14 +13,14 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
-  func testParentOnlyAndAutomaticLock() async throws {
+  func testParentRoleAndAutomaticLock() async throws {
     var now: TimeInterval = 10
     let device = TestPushDevice()
     device.denied = true
     let control = ParentController(store: ParentStore(directory: directory), push: device, uptime: { now })
     XCTAssertEqual(control.state()["configured"] as? Bool, false)
-    XCTAssertEqual(control.state()["parentOnly"] as? Bool, true)
-    _ = try await control.handle("create", ["password": password, "parent": false])
+    XCTAssertEqual(control.state()["ios"] as? Bool, true)
+    _ = try await control.handle("create", ["password": password, "parent": true])
     XCTAssertEqual(control.state()["parent"] as? Bool, true)
     XCTAssertEqual(control.state()["admin"] as? Bool, true)
     _ = try await control.handle("relay", [

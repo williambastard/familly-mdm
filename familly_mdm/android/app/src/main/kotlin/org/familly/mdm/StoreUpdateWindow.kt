@@ -16,8 +16,8 @@ import android.util.Log
 
 /**
  * Android checks DISALLOW_INSTALL_APPS before it knows whether the store is
- * replacing a package. Only the foreground service listening for wake and
- * package events may start a maintenance window. Serialized by FamilyPolicy.
+ * replacing a package. The foreground service monitors new packages during
+ * idle updates and parent-initiated Google sign-in. Serialized by FamilyPolicy.
  */
 @Suppress("DEPRECATION")
 internal class StoreUpdateWindow(private val context: Context) {
@@ -49,16 +49,20 @@ internal class StoreUpdateWindow(private val context: Context) {
         it.packageName to "${it.packageName}:${it.firstInstallTime}"
     }
 
-    fun open() {
+    fun open(googleSetup: Boolean = false) {
         if (active) return
         val before = inventory()
         check(context.packageName in before)
         check(state.edit().putStringSet(BASELINE, before.values.toSet()).commit())
         try {
-            // Backup if the service dies. The normal close happens on SCREEN_ON.
+            // Backup if the service dies. Normally the service closes on wake or on
+            // leaving the parent session, respectively.
+            val duration = if (googleSetup) ParentConfiguration.DURATION_MS else 30 * 60_000L
             context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 30 * 60_000L, alarm)
-            if (context.getSystemService(PowerManager::class.java).isInteractive ||
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + duration, alarm)
+            if (googleSetup) {
+                check(ScreenTime.interactive(context)) { "Déverrouillez le téléphone pour continuer." }
+            } else if (context.getSystemService(PowerManager::class.java).isInteractive ||
                 !context.getSystemService(BatteryManager::class.java).isCharging) {
                 close(true)
                 return
@@ -106,6 +110,7 @@ internal class StoreUpdateWindow(private val context: Context) {
             return
         }
         if (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
+            GoogleSupervision.trusted(pm, name, app.flags) ||
             pm.isPackageSuspended(name)) return
         val installer = pm.getInstallerPackageName(name)
         // A Play restoration can finish during maintenance. The parent cannot lift a

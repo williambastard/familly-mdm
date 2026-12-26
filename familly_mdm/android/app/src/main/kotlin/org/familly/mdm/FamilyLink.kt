@@ -142,6 +142,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun readDeviceState(token: String): Map<String, Any> {
         val body = open("device-state", token)
+        if (body.optString("platform") == "ios") return mapOf("platform" to "ios")
         val time = body.getJSONObject("time")
         val numbers = time.getJSONArray("numbers")
         require(numbers.length() <= 20)
@@ -218,10 +219,26 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         require(request.getString("status") == "pending") { invalid }
         if (request.has("source")) {
             val name = request.optString("packageName")
+            if (request.optString("source") == "appstore") {
+                val digest = MessageDigest.getInstance("SHA-256").digest("appstore:$name".toByteArray()).hex()
+                val id = request.optString("id")
+                require(Regex("[1-9][0-9]{0,17}").matches(name) &&
+                    runCatching { java.util.UUID.fromString(id).toString() }.getOrNull() == id &&
+                    request.optString("sha256") == digest && request.optString("label").length in 1..120 &&
+                    request.optLong("createdAt", -1L) in 0L..8_640_000_000_000_000L) { invalid }
+                // Only authenticated request metadata belongs in the parent inbox.
+                return JSONObject().put("source", "appstore").put("id", id).put("status", "pending")
+                    .put("label", request.getString("label")).put("packageName", name)
+                    .put("sha256", digest).put("createdAt", request.getLong("createdAt"))
+                    .put("size", 0).put("version", "").put("signerSha256", "")
+            }
             require(request.optString("source") == "play" &&
                 (name.isEmpty() || PlayStore.validPackage(name)) &&
                 request.optString("sha256") == PlayStore.digest(name)) { invalid }
         }
+        // Fields describing a parent's reply must only originate from a validated decision.
+        request.remove("answer")
+        request.remove("sent")
         return request
     }
 
@@ -237,15 +254,20 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun readAnswer(token: String, rows: List<Map<String, Any>>, now: Long = System.currentTimeMillis()): Pair<String, Boolean> {
         val response = open("answer", token)
-        val issued = response.getLong("issued")
+        val timestamp = response.opt("issued")
+        require(timestamp is Int || timestamp is Long) { invalid }
+        val issued = (timestamp as Number).toLong()
         require(issued in (now - 7 * day)..(now + 5 * 60_000L)) {
             "Réponse expirée. Vérifiez la date des deux appareils."
         }
-        val id = response.getString("id")
-        val approve = response.getBoolean("approve")
+        val id = response.opt("id")
+        val digest = response.opt("sha256")
+        val approve = response.opt("approve")
+        require(id is String && id.isNotBlank() && digest is String && digest.isNotBlank() &&
+            approve is Boolean) { invalid }
         require(rows.any {
-            it["id"] == id && it["status"] == "pending" && it["sha256"] == response.getString("sha256") &&
-                (!approve || it["source"] != "play" || PlayStore.validPackage(it["packageName"] as String))
+            it["id"] == id && it["status"] == "pending" && it["sha256"] == digest &&
+                (!approve || it["source"] != "play" || PlayStore.validPackage(it["packageName"] as? String ?: ""))
         }) { "La demande correspondante a déjà été traitée ou est inconnue." }
         return id to approve
     }

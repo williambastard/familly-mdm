@@ -40,6 +40,17 @@ class FamilyRelay internal constructor(
     val server: String get() = credentials()?.base ?: DEFAULT_ORIGIN
     val configured: Boolean get() = file.isFile && credentials() != null
 
+    /** Enrolling on the default relay must also persist an explicit configuration. */
+    internal fun configureFamily(server: String?, beforeSwitch: () -> Unit = {}): Boolean {
+        val target = requireNotNull(baseUrl(server?.trim() ?: this.server)) {
+            "Indiquez une adresse HTTPS sans identifiants, paramètres ni fragment."
+        }
+        if (configured && target == this.server) return false
+        if (target != this.server) beforeSwitch()
+        configure(target, "")
+        return true
+    }
+
     fun configure(server: String, token: String) {
         val base = server.trim()
         try {
@@ -198,6 +209,7 @@ class FamilyRelay internal constructor(
             "text/plain", 7000, null, auth) { connection, status ->
             when {
                 status == 503 && "/push/" in path -> throw PushUnavailable()
+                status == 409 && "/answers/" in path -> throw DecisionConflict()
                 status == 204 -> Unit
                 else -> throw RelayError("Réponse inattendue du relais (HTTP $status).")
             }
@@ -280,6 +292,8 @@ class FamilyRelay internal constructor(
     }
 
     internal class PushUnavailable : RelayError("Notifications Android indisponibles sur ce relais.")
+
+    internal class DecisionConflict : RelayError("Un autre parent a déjà répondu à cette demande.")
 
     internal open class RelayError(message: String = "Réponse du relais invalide ou trop volumineuse.") :
         IllegalStateException(message)

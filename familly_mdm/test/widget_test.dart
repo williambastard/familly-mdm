@@ -68,14 +68,14 @@ class _Phone {
     bool owner = true,
     bool configured = true,
     bool parent = false,
-    bool parentOnly = false,
+    bool ios = false,
   }) : state = {
          'owner': owner,
          'guarded': owner,
          'debug': false,
          'configured': configured,
          'parent': parent,
-         if (parentOnly) 'parentOnly': true,
+         if (ios) 'ios': true,
          'admin': false,
          'linked': false,
          'relay': false,
@@ -89,7 +89,7 @@ class _Phone {
         owner: false,
         parent: true,
         configured: configured,
-        parentOnly: true,
+        ios: true,
       );
 
   final Map<String, Object> state;
@@ -116,6 +116,7 @@ class _Phone {
       case 'lock':
         state['admin'] = false;
       case 'configureDevice':
+      case 'connectGoogleChild':
         expect(state['admin'], isTrue);
         expect(state['owner'], isTrue);
         expect(state['parent'], isFalse);
@@ -157,6 +158,17 @@ class _Phone {
       case 'pick':
         state['requests'] = [_request];
         return true;
+      case 'requestAppStore':
+        state['requests'] = [
+          {..._request, 'source': 'appstore', 'packageName': '12345678'},
+        ];
+      case 'openAppStore':
+        return null;
+      case 'switchToChild':
+        expect(state['admin'], isTrue);
+        expect(state['owner'], isFalse);
+        expect(state['children'], isEmpty);
+        state['parent'] = false;
       case 'decide':
         state['requests'] = [
           {
@@ -320,6 +332,29 @@ void main() {
     expect(find.text('Espace parent'), findsOneWidget);
     expect(find.text('Demander une application'), findsOneWidget);
   });
+
+  testWidgets(
+    'Seul le parent peut lancer la connexion Google sur Android géré',
+    (tester) async {
+      final phone = _Phone()..state['time'] = _time;
+      await phone.start(tester);
+      expect(find.text('Compte Google enfant'), findsNothing);
+      await _unlock(tester);
+      await _tap(tester, 'Réglages');
+      await _tap(tester, 'Compte Google enfant');
+      expect(find.textContaining('les boutiques pourront'), findsOneWidget);
+      await _tap(tester, 'Annuler');
+      expect(phone.actions.map((c) => c.method), ['unlock']);
+      await _tap(tester, 'Compte Google enfant');
+      await _tap(tester, 'Continuer avec Google');
+      expect(phone.actions.map((c) => c.method), [
+        'unlock',
+        'connectGoogleChild',
+      ]);
+      expect(find.text('Espace parent'), findsOneWidget);
+      expect(find.text('Compte Google enfant'), findsNothing);
+    },
+  );
 
   testWidgets('Le blocage parental garde les appels et masque les exercices', (
     tester,
@@ -577,6 +612,8 @@ void main() {
       find.text('Échec de la vérification le 24/12/2026 à 21 h 30.'),
       findsOneWidget,
     );
+    await tester.ensureVisible(find.byTooltip('Actualiser la base d’exercices'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Actualiser la base d’exercices'));
     await tester.pumpAndSettle();
     expect(phone.actions.last.method, 'refreshCatalog');
@@ -625,6 +662,8 @@ void main() {
       (call) =>
           call.method == 'refreshCatalog' ? pending.future : phone.handle(call),
     );
+    await tester.ensureVisible(find.byTooltip('Actualiser la base d’exercices'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Actualiser la base d’exercices'));
     await tester.pump();
     _backgroundAndResume(tester, phone);
@@ -712,16 +751,130 @@ void main() {
     },
   );
 
-  testWidgets('L’iPhone crée uniquement un compte parent et associe Android', (
+  testWidgets('Même choix du rôle sur iPhone et Android non géré', (
+    tester,
+  ) async {
+    List<String?> labels() => tester
+        .widgetList<Text>(find.byType(Text))
+        .map((text) => text.data)
+        .toList();
+    await _Phone(owner: false, configured: false).start(tester);
+    final android = labels();
+    expect(android, containsAll(['Familly MDM', 'Enfant', 'Parent']));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _Phone.iphone(configured: false).start(tester);
+    expect(labels(), android);
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('Un iPhone enfant envoie une fiche et ouvre l’accord reçu', (
     tester,
   ) async {
     final phone = _Phone.iphone(configured: false);
     await phone.start(tester);
-    expect(find.text('Espace parent'), findsOneWidget);
-    expect(find.textContaining('téléphone Android'), findsOneWidget);
-    expect(find.text('À qui est ce téléphone ?'), findsNothing);
-    expect(find.text('Enfant'), findsNothing);
+    await _tap(tester, 'Enfant');
+    await _create(tester);
+    expect(phone.actions.single.arguments, {
+      'password': _password,
+      'parent': false,
+    });
+    expect(find.text('Applications'), findsOneWidget);
+    await _tap(tester, 'Réglages');
+    expect(find.text('Code d’association'), findsOneWidget);
+    expect(find.text('Passer en mode Parent'), findsOneWidget);
+    await tester.tap(find.byTooltip('Verrouiller'));
+    await tester.pumpAndSettle();
+    expect(find.text('Partager mon écran'), findsNothing);
+    expect(find.textContaining('APK'), findsNothing);
+    await _tap(tester, 'Demander une application');
+    const url = 'https://apps.apple.com/fr/app/dessin/id12345678';
+    await tester.enterText(find.byType(TextField), url);
+    await _tap(tester, 'Demander');
+    expect(phone.actions.last.method, 'requestAppStore');
+    expect(phone.actions.last.arguments, {'link': url});
+    expect(find.text('Identifiant App Store'), findsOneWidget);
+    expect(find.text('Ouvrir dans l’App Store'), findsNothing);
+    phone.state['requests'] = [
+      {
+        ..._request,
+        'source': 'appstore',
+        'packageName': '12345678',
+        'status': 'approved',
+      },
+    ];
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('requestsChanged'),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Ouvrir dans l’App Store');
+    expect(phone.actions.last.method, 'openAppStore');
+    expect(phone.actions.last.arguments, {'id': _request['id']});
+  });
+
+  testWidgets('Un parent existant sans association peut changer de rôle', (
+    tester,
+  ) async {
+    final phone = _Phone.iphone();
+    phone.state['admin'] = true;
+    await phone.start(tester);
+    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Passer en mode Enfant');
+    await _tap(tester, 'Confirmer');
+    expect(phone.actions.last.method, 'switchToChild');
+    expect(find.text('Applications'), findsOneWidget);
+  });
+
+  for (final ios in [true, false]) {
+    testWidgets('Le parent ${ios ? 'iOS' : 'Android'} reçoit une demande App Store', (
+      tester,
+    ) async {
+      final phone = _Phone(owner: false, parent: true, ios: ios);
+      phone.state['admin'] = true;
+      phone.state['children'] = [
+        {..._child, 'platform': 'ios'},
+      ];
+      phone.state['requests'] = [
+        {
+          ..._request,
+          'channel': _child['channel'],
+          'child': _child['name'],
+          'source': 'appstore',
+          'packageName': '12345678',
+        },
+      ];
+      await phone.start(tester);
+      expect(find.text('Vérifier la fiche App Store'), findsOneWidget);
+      expect(find.text('Empreintes SHA-256'), findsNothing);
+      expect(find.text('Bloquer'), findsNothing);
+      await _tap(tester, 'Téléphones');
+      expect(find.textContaining('iPhone · Mode limité'), findsOneWidget);
+      expect(find.text('Voir l’écran'), findsNothing);
+      await _tap(tester, 'Demandes');
+      await _tap(tester, 'Autoriser');
+      expect(find.textContaining('Le téléchargement reste manuel'), findsOneWidget);
+      await tester.tap(find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Autoriser'),
+      ));
+      await tester.pumpAndSettle();
+      expect(phone.actions.last.method, 'respond');
+      expect(phone.actions.last.arguments['approve'], isTrue);
+    });
+  }
+
+  testWidgets('L’iPhone choisit le mode Parent et associe Android', (
+    tester,
+  ) async {
+    final phone = _Phone.iphone(configured: false);
+    await phone.start(tester);
+    expect(find.text('À qui est ce téléphone ?'), findsOneWidget);
+    expect(find.text('Enfant'), findsOneWidget);
     expect(find.text('Nettoyer ce téléphone'), findsNothing);
+    await _tap(tester, 'Parent');
     await _create(tester);
     expect(phone.actions.single.method, 'create');
     expect(phone.actions.single.arguments, {

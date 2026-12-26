@@ -120,7 +120,7 @@ final class ParentAlerts {
     try Task.checkCancellation()
     let content = UNMutableNotificationContent()
     content.title = "Demande d’installation"
-    content.body = "Ouvrez Familly Parent pour accepter ou refuser la demande."
+    content.body = "Ouvrez Familly MDM pour accepter ou refuser la demande."
     content.sound = .default
     content.userInfo = ["kind": "install_request"]
     let request = UNNotificationRequest(identifier: "install_request", content: content, trigger: nil)

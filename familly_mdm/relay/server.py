@@ -12,6 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import families
 import push
 
 try:
@@ -32,6 +33,7 @@ TTL = 7 * 24 * 60 * 60
 ROUTE = re.compile(r"/v1/([0-9a-f]{32})/(requests|answers|push)(?:/([0-9a-f]{32}))?")
 SUBSCRIBE = re.compile(r"/v1/([0-9a-f]{32})/pub/sub/(requests|answers)")
 ETAG = re.compile(r'"[0-9a-f]{64}"')
+INSTALLATION_ID = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 # These fixed IDs carry inventory, settings and access receipts, never installation requests.
 REPORTS = {"00000000000000000000000000000001", "00000000000000000000000000000002",
            "ac000000000000000000000000000001"}
@@ -156,6 +158,7 @@ class Mailboxes:
             );
         """)
         self.position = self.db.execute("SELECT COALESCE(MAX(position),0) FROM messages").fetchone()[0]
+        self.families = families.Registry(self.db, self.lock, self.clock)
 
     def authorize(self, channel, header):
         match = re.fullmatch(r"Familly ([0-9a-f]{64})", header)
@@ -188,7 +191,9 @@ class Mailboxes:
 
     def expire(self):
         with self.lock, self.db:
-            self._expire(self.clock())
+            now = self.clock()
+            self._expire(now)
+            self.families.expire(now)
 
     def register(self, channel, device, body, providers):
         if body == "redis:poll":
@@ -241,6 +246,15 @@ class Mailboxes:
         with self.lock, self.db:
             now = self.clock()
             self._expire(now)
+            channel, _, direction = box.partition("/")
+            if direction == "answers" and INSTALLATION_ID.fullmatch(message_id):
+                # Two parents can answer concurrently. Only the original envelope
+                # can be retried, without extending its retention or changing order.
+                prior = self.db.execute(
+                    "SELECT body FROM messages WHERE box=? AND id=?", (box, message_id)
+                ).fetchone()
+                if prior:
+                    return [] if prior[0] == text else None
             self.position += 1
             # Waiters cannot read until this transaction releases the lock. Wake
             # for replacements too, since an earlier envelope can be invalid.
@@ -255,7 +269,6 @@ class Mailboxes:
                 "INSERT INTO messages(box,id,body,written,position) VALUES(?,?,?,?,?)",
                 (box, message_id, text, now, self.position),
             ).lastrowid
-            channel, _, direction = box.partition("/")
             devices = []
             if direction == "requests" and message_id not in REPORTS:
                 unanswered = self.db.execute(
@@ -288,14 +301,18 @@ class Mailboxes:
 
     def put(self, box, message_id, text):
         devices = self._store(box, message_id, text)
+        if devices is None:
+            return 409
         # A Redis outage must not roll back a request or hold the SQLite lock.
         if self.notifier is None:
-            return
+            return 204
+        channel, _, direction = box.partition("/")
         try:
             self.notifier.publish("familly:sync:" + box, "changed")
+            if direction == "answers" and INSTALLATION_ID.fullmatch(message_id):
+                self.notifier.publish("familly:sync:" + channel + "/requests", "changed")
         except Exception:
             print("Publication Redis indisponible, message enregistré.", file=sys.stderr)
-        channel = box.partition("/")[0]
         for (device,) in devices:
             key = f"familly:push:{channel}:{device}"
             try:
@@ -305,6 +322,7 @@ class Mailboxes:
             except Exception:
                 print("Redis indisponible, demande enregistrée sans alerte Android.", file=sys.stderr)
                 break
+        return 204
 
     def get(self, box):
         with self.lock, self.db:
@@ -320,7 +338,17 @@ class Mailboxes:
         with self.db:
             self._expire(self.clock())
             body = json.dumps(self._messages(box)).encode("ascii")
-        return body, '"' + hashlib.sha256(body).hexdigest() + '"'
+            digest = hashlib.sha256(body)
+            if box.endswith("/requests"):
+                # A decision changes the pending state on every parent. Preserve
+                # all request envelopes so clients can authenticate the answer.
+                for (key,) in self.db.execute("""
+                    SELECT r.id FROM messages r JOIN messages a ON r.id=a.id
+                    WHERE r.box=? AND a.box=? ORDER BY r.id
+                """, (box, box.partition("/")[0] + "/answers")):
+                    if INSTALLATION_ID.fullmatch(key):
+                        digest.update(key.encode("ascii"))
+        return body, '"' + digest.hexdigest() + '"'
 
     def snapshot(self, box):
         with self.lock:
@@ -423,6 +451,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def send_error(self, code, message=None, explain=None):
+        if code == 501 and getattr(self, "path", "").startswith("/v1/families/"):
+            code = 405
         self.reply(code)
 
     def reply(self, status, body=b"", content_type="application/json", etag=None):
@@ -433,7 +463,8 @@ class Handler(BaseHTTPRequestHandler):
         if etag:
             self.send_header("ETag", etag)
         if status == 401:
-            self.send_header("WWW-Authenticate", "Bearer")
+            challenge = "FamillyParent, FamillyJoin" if self.path.startswith("/v1/families/") else "Bearer"
+            self.send_header("WWW-Authenticate", challenge)
         if body:
             self.send_header("Content-Type", content_type)
         if status not in (204, 304):
@@ -489,7 +520,38 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             screens.transfers.release()
 
+    def handle_family(self):
+        route = families.ROUTE.fullmatch(self.path)
+        if not route:
+            return self.reply(404)
+        if self.command not in ("GET", "PUT"):
+            return self.reply(405)
+        headers = self.headers.get_all("Authorization", [])
+        auth = families.AUTHORIZATION.fullmatch(headers[0]) if len(headers) == 1 else None
+        if not auth:
+            return self.reply(401)
+        if "Transfer-Encoding" in self.headers:
+            return self.reply(400)
+        data = None
+        if self.command == "PUT":
+            size = self.body_size("application/json", families.MAX_JSON)
+            if size is None:
+                return
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                return self.reply(400)
+            try:
+                data = families.decode(raw)
+            except (ValueError, RecursionError):
+                return self.reply(400)
+        elif self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+            return self.reply(400)
+        status, body = self.server.boxes.families.handle(route, auth, data)
+        self.reply(status, json.dumps(body, separators=(",", ":")).encode("utf-8") if body else b"")
+
     def handle_message(self):
+        if self.path.startswith("/v1/families/"):
+            return self.handle_family()
         screen = SCREEN_ROUTE.fullmatch(self.path)
         if self.command == "DELETE" and not screen:
             return self.reply(501)
@@ -557,9 +619,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(self.server.boxes.register(
                 route[1], route[3], data.decode("ascii"), self.server.providers
             ))
-        self.server.boxes.put(box, route[3], data.decode("ascii"))
-        self.server.wake.set()
-        self.reply(204)
+        status = self.server.boxes.put(box, route[3], data.decode("ascii"))
+        if status == 204:
+            self.server.wake.set()
+        self.reply(status)
 
     do_GET = do_PUT = do_DELETE = handle_message
 

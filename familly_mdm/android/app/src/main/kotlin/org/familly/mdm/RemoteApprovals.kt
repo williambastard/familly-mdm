@@ -26,6 +26,29 @@ internal fun applyDecisions(
     failure?.let { throw it }
 }
 
+internal class ParentDecision(val id: String, val approve: Boolean, val answer: String)
+
+/** Reconcile only an open request or an unconfirmed local draft, once per request. */
+internal fun parentDecisions(
+    link: FamilyLink,
+    answers: List<String>,
+    rows: List<Map<String, Any>>,
+): List<ParentDecision> {
+    val pending = rows.filter { row ->
+        row["channel"] == link.channel && row["sent"] != true &&
+            (row["status"] == "pending" || row["answer"] is String)
+    }.associate { it["id"] as String to (it + ("status" to "pending")) }.toMutableMap()
+    val decisions = mutableListOf<ParentDecision>()
+    for (answer in answers) {
+        if (pending.isEmpty()) break
+        val (id, approve) = runCatching { link.readAnswer(answer, pending.values.toList()) }
+            .getOrNull() ?: continue
+        pending.remove(id)
+        decisions.add(ParentDecision(id, approve, answer))
+    }
+    return decisions
+}
+
 /** All mutations are executed on MainActivity's single serial worker. */
 internal class RemoteApprovals(private val context: Context) {
     private val prefs = context.getSharedPreferences("family_links", Context.MODE_PRIVATE)
@@ -48,7 +71,10 @@ internal class RemoteApprovals(private val context: Context) {
         val tag = relay.subscribe(channel, "requests", credential, server, requestTags[channel], syncSeconds)
             ?: return null
         check(server == relay.server && peer(channel).relayCredential == credential)
-        return tag != requestTags[channel]
+        // A second parent can answer without changing the child's requests ETag.
+        return tag != requestTags[channel] || inbox().any {
+            it["channel"] == channel && it["sent"] != true
+        }
     }
     private val queue = ApkQueue(context)
     private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
@@ -89,13 +115,52 @@ internal class RemoteApprovals(private val context: Context) {
         return link.code
     }
 
-    fun addChild(label: String, code: String) {
+    fun familyDevices(parent: Boolean): List<Map<String, String>> {
+        if (!parent) {
+            val wasLinked = linked
+            val code = pairCode()
+            if (!wasLinked && relay.configured) PlaySyncJob.refresh(context)
+            return listOf(mapOf("code" to code, "channel" to local().channel, "platform" to "android"))
+        }
+        return channels().map { channel ->
+            mapOf("name" to name(channel), "code" to peer(channel).code, "channel" to channel,
+                "platform" to if (prefs.getBoolean("ios:$channel", false)) "ios" else "android")
+        }
+    }
+
+    fun familyRelay(server: String?, parent: Boolean) {
+        val enabled = parent && push.enabled
+        val changed = relay.configureFamily(server) {
+            if (parent) push.disconnect()
+        }
+        if (changed) {
+            requestTags.clear()
+            if (enabled) push.enable()
+        }
+    }
+
+    fun familyApply(devices: List<*>, removeChannels: List<*>, server: String?) {
+        val existing = channels().toSet()
+        val changes = FamilyImport(existing, devices, removeChannels)
+        familyRelay(server, parent = true)
+        changes.removals.forEach(::remove)
+        for (device in changes.additions) {
+            addChild(device.name, device.link.code, device.platform)
+        }
+        if (push.enabled && changes.additions.any { it.link.channel !in existing }) push.sync()
+    }
+
+    fun addChild(label: String, code: String, platform: String? = null) {
         val link = FamilyLink.parse(code)
         require(label.trim().length in 1..40) { "Indiquez le nom du téléphone." }
         require(channels().size < 10 || link.channel in channels()) { "Dix téléphones sont déjà associés." }
-        check(prefs.edit()
+        if (prefs.getString("key:${link.channel}", null) == link.code && name(link.channel) == label.trim() &&
+            (platform == null || prefs.getBoolean("ios:${link.channel}", false) == (platform == "ios"))) return
+        val edit = prefs.edit()
             .putString("key:${link.channel}", link.code)
-            .putString("name:${link.channel}", label.trim()).commit())
+            .putString("name:${link.channel}", label.trim())
+        if (platform != null) edit.putBoolean("ios:${link.channel}", platform == "ios")
+        check(edit.commit())
     }
 
     fun remove(channel: String) {
@@ -127,6 +192,7 @@ internal class RemoteApprovals(private val context: Context) {
             .getOrDefault(emptyMap())
         val access = childAccess(channel)
         mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings,
+            "platform" to if (prefs.getBoolean("ios:$channel", false)) "ios" else "android",
             "autoUpdates" to childUpdates(channel).allowed,
             "autoUpdatesPending" to prefs.getBoolean("updatesPending:$channel", false),
             "accessBlocked" to access.blocked, "accessPending" to prefs.getBoolean("accessPending:$channel", false))
@@ -143,11 +209,15 @@ internal class RemoteApprovals(private val context: Context) {
         require(token.length <= 8192) { "Message trop long." }
         val channel = token.substringAfter('.').substringBefore('.')
         val request = peer(channel).readRequest(token)
-        val id = request.getString("id")
+        val id = request.opt("id")
+        require(id is String && runCatching { java.util.UUID.fromString(id).toString() }.getOrNull() == id &&
+            (request.opt("sha256") as? String)?.matches(Regex("[0-9a-f]{64}")) == true &&
+            request.opt("createdAt") is Number) { "Demande invalide." }
         val key = "item:$channel:$id"
         if (prefs.contains(key)) return id
         val old = inbox().filter { it["channel"] == channel }
         val edit = prefs.edit()
+        if (request.optString("source") == "appstore") edit.putBoolean("ios:$channel", true)
         if (old.size >= 50) {
             val last = old.lastOrNull { it["status"] != "pending" }
                 ?: error("Trop de demandes en attente pour cet appareil.")
@@ -174,11 +244,35 @@ internal class RemoteApprovals(private val context: Context) {
         row.put("status", if (approve) "approved" else "denied").put("answer", answer)
         check(prefs.edit().putString(key, row.toString()).commit())
         // Persist first so syncParent can retry the same decision after a lost response.
-        if (relay.configured) {
-            relay.put(channel, "answers", id.replace("-", ""), answer, link.relayCredential)
-            prefs.edit().putString(key, row.put("sent", true).toString()).apply()
-        }
+        if (relay.configured) publishDecision(link, id, answer)
         return answer
+    }
+
+    private fun mergeDecisions(link: FamilyLink, delivered: List<String>) {
+        val decisions = parentDecisions(link, delivered, inbox())
+        if (decisions.isEmpty()) return
+        val edit = prefs.edit()
+        for (decision in decisions) {
+            val key = "item:${link.channel}:${decision.id}"
+            val row = JSONObject(prefs.getString(key, null)!!)
+            row.put("status", if (decision.approve) "approved" else "denied")
+                .put("answer", decision.answer).put("sent", true)
+            edit.putString(key, row.toString())
+        }
+        check(edit.commit())
+    }
+
+    private fun publishDecision(link: FamilyLink, id: String, answer: String) {
+        try {
+            relay.put(link.channel, "answers", id.replace("-", ""), answer, link.relayCredential)
+        } catch (conflict: FamilyRelay.DecisionConflict) {
+            // A concurrent reply won. If the read fails the next sync will reconcile the draft.
+            runCatching { mergeDecisions(link, relay.get(link.channel, "answers", link.relayCredential)) }
+            throw conflict
+        }
+        val key = "item:${link.channel}:$id"
+        val row = JSONObject(prefs.getString(key, null)!!)
+        check(prefs.edit().putString(key, row.put("sent", true).toString()).commit())
     }
 
     fun receiveAnswer(token: String) {
@@ -313,6 +407,10 @@ internal class RemoteApprovals(private val context: Context) {
             }
             for (token in requests) {
                 val report = runCatching { peer(channel).readDeviceState(token) }.getOrNull() ?: continue
+                if (report["platform"] == "ios") {
+                    prefs.edit().putBoolean("ios:$channel", true).apply()
+                    continue
+                }
                 val updates = AutomaticUpdates((report["autoUpdatesVersion"] as Number).toLong(),
                     report["autoUpdates"] as Boolean)
                 if (updates.version >= childUpdates(channel).version) saveUpdates(channel, updates, pending = false)

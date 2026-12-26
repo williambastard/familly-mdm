@@ -44,7 +44,7 @@ final class ParentPush: PushDevice {
     }
     guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
       localAlerts?.stop()
-      throw ParentError("Autorisez les notifications de Familly Parent dans les réglages de l’iPhone.")
+      throw ParentError("Autorisez les notifications de Familly MDM dans les réglages de l’iPhone.")
     }
     try Task.checkCancellation()
     guard let provider else { return "redis:poll" }

@@ -1,14 +1,22 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
+import Security
 
 struct ParentError: LocalizedError {
   let errorDescription: String?
-  init(_ message: String) { errorDescription = message }
+  let httpStatus: Int?
+  init(_ message: String, httpStatus: Int? = nil) {
+    errorDescription = message
+    self.httpStatus = httpStatus
+  }
 }
 
 struct ParentData: Codable {
   var inbox = ParentInbox()
+  // Family credentials are only accessible after unlocking the administrator account.
+  var familyJSON: String?
+  var archivedChild: ChildDevice?
   var relay: ParentRelay? = .defaultValue
   var push: PushPreference?
   var syncSeconds: Int?
@@ -33,6 +41,8 @@ struct ParentStore {
     let version: Int
     let salt: Data
     let sealed: Data
+    // Absent on existing installations, which retain their parent account.
+    var child: Data?
     var failures = 0
     var lastFailure: TimeInterval = 0
   }
@@ -55,12 +65,56 @@ struct ParentStore {
     try JSONEncoder().encode(account).write(to: file, options: [.atomic, .completeFileProtection])
   }
 
-  func save(_ session: Session) throws {
+  // The child needs its own mailbox while the admin is locked. Its key is
+  // device-bound and cannot open the parent's password-protected account.
+  private func childKey(create: Bool) throws -> SymmetricKey {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "org.familly.mdm.child",
+      kSecAttrAccount as String: "mailbox-v1",
+    ]
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query.merging([kSecReturnData as String: true]) { _, b in b } as CFDictionary, &result)
+    if status == errSecSuccess, let bytes = result as? Data, bytes.count == 32 {
+      return SymmetricKey(data: bytes)
+    }
+    let error = ParentError("Impossible d’ouvrir le trousseau de l’iPhone.")
+    guard create, status == errSecItemNotFound else { throw error }
+    let key = SymmetricKey(size: .bits256)
+    var item = query
+    item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+    item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw error }
+    return key
+  }
+
+  func loadChild() throws -> ChildDevice? {
+    guard configured else { return nil }
+    let account = try JSONDecoder().decode(Account.self, from: Data(contentsOf: file))
+    guard let bytes = account.child else { return nil }
+    let data = try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: childKey(create: false))
+    return try JSONDecoder().decode(ChildDevice.self, from: data)
+  }
+
+  private func encodeChild(_ child: ChildDevice) throws -> Data {
+    guard let data = try AES.GCM.seal(JSONEncoder().encode(child), using: childKey(create: true)).combined
+    else { throw ParentError("Impossible de protéger les demandes.") }
+    return data
+  }
+
+  func saveChild(_ child: ChildDevice) throws {
+    var account = try JSONDecoder().decode(Account.self, from: Data(contentsOf: file))
+    guard account.child != nil else { throw ParentError("Mode Enfant inactif.") }
+    account.child = try encodeChild(child)
+    try write(account)
+  }
+
+  func save(_ session: Session, child: ChildDevice? = nil) throws {
     let bytes = try JSONEncoder().encode(session.data)
     guard let sealed = try AES.GCM.seal(bytes, using: session.key).combined else {
       throw ParentError("Impossible de protéger les données du compte.")
     }
-    try write(Account(version: 1, salt: session.salt, sealed: sealed))
+    try write(Account(version: 1, salt: session.salt, sealed: sealed, child: child.map(encodeChild)))
   }
 
   // Keep the expensive password derivation off the main thread.

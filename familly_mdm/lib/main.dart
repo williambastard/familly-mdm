@@ -64,10 +64,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Timer? recovery;
   final subscriptions = <String, Timer>{};
   int get syncSeconds => state?['syncSeconds'] as int? ?? 5;
-  bool get parentOnly => state?['parentOnly'] == true;
-  bool get parent => parentOnly || state?['parent'] == true;
+  bool get ios => state?['ios'] == true;
+  bool get parent => state?['parent'] == true;
   bool get admin => state?['admin'] == true;
-  bool get owner => !parentOnly && state?['owner'] == true;
+  bool get owner => !ios && state?['owner'] == true;
   bool get guarded => state?['guarded'] == true;
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
@@ -81,7 +81,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   bool get canCheckUpdates =>
-      admin && !parentOnly && state?['managedUpdates'] == true;
+      admin && !ios && state?['managedUpdates'] == true;
   RowData? get time {
     final value = state?['time'] as RowData?;
     return owner && configured && value?.isNotEmpty == true ? value : null;
@@ -93,6 +93,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       state?['relay'] == true &&
       (parent ? admin && children.isNotEmpty : linked);
   List<RowData> get children => rows(state?['children']);
+  List<RowData> get managedChildren =>
+      children.where((d) => d['platform'] != 'ios').toList();
   List<RowData> get requests => rows(state?['requests']);
   bool get login => configured && !admin && (parent || unlocking);
 
@@ -202,17 +204,16 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   // Parent reads run concurrently, but only one sync can change the inbox at a time.
   void listenForRequests() {
     if (!mounted ||
-        !parent ||
+        (!parent && !ios) ||
         !online ||
         state?['syncSeconds'] == null ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       stopSubscriptions();
       return;
     }
-    final active = children
-        .map((item) => item['channel'])
-        .whereType<String>()
-        .toSet();
+    final active = parent
+        ? children.map((item) => item['channel']).whereType<String>().toSet()
+        : {'local'};
     for (final id in subscriptions.keys.toSet().difference(active)) {
       subscriptions.remove(id)?.cancel();
     }
@@ -228,7 +229,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         mounted &&
         subscriptions[id] == timer &&
         online &&
-        parent &&
+        (parent || ios) &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     timer = Timer(delay, () async {
       if (!current()) return;
@@ -280,7 +281,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     try {
       await channel.invokeMethod<void>('sync', {
         'channel': id,
-        if (settingsOnly && parentOnly) 'settingsOnly': true,
+        if (settingsOnly && ios) 'settingsOnly': true,
       });
     } finally {
       if (current()) await load();
@@ -294,7 +295,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> lock() async {
     conceal();
     await channel.invokeMethod<void>('lock');
-    if (time != null) await load();
+    if (time != null || (ios && !parent)) await load();
   }
 
   Future<void> load() async {
@@ -302,9 +303,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     try {
       final result = await channel.invokeMapMethod<Object?, Object?>('state');
       if (!mounted || epoch != started || result == null) return;
+      if (result['storageError'] == true) {
+        conceal();
+        setState(() => failure = 'Impossible d’ouvrir les données de cet iPhone. Déverrouillez-le et réessayez.');
+        return;
+      }
       if (admin && result['admin'] != true) conceal();
       setState(() {
-        if (!parent && result['parent'] == true) tab = 0;
+        if (parent != (result['parent'] == true)) tab = 0;
         state = result;
         failure = null;
         if (configured || owner) setupParent = null;
@@ -321,7 +327,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     } on MissingPluginException {
       if (mounted && started == epoch) {
         setState(
-          () => failure = 'Familly MDM nécessite Android 10 ou plus, ou un iPhone en mode parent.',
+          () => failure = 'Familly MDM nécessite Android ou iOS.',
         );
       }
     } on PlatformException catch (e) {
@@ -384,13 +390,23 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'pick' && result == 'updating') {
         notify('Mise à jour lancée. Le résultat apparaîtra dans l’historique.');
       }
+      if (method == 'requestPlay' && result == 'supervisionReady') {
+        notify('La supervision Google est déjà disponible sur ce téléphone.');
+        return;
+      }
+      if (method == 'requestPlay' && result == 'supervisionApproved') {
+        notify(
+          'Family Link est autorisé. Un parent peut terminer le téléchargement dans l’historique.',
+        );
+        return;
+      }
       if (method == 'requestPlay' && result == 'alreadyUpdatable') {
         notify(
           'Cette application est déjà installée. Google Play peut la mettre à jour pendant la charge, écran éteint.',
         );
         return;
       }
-      if (method == 'requestPlay' || method == 'pick' && result == true) {
+      if (method == 'requestAppStore' || method == 'requestPlay' || method == 'pick' && result == true) {
         notify('Demande enregistrée sur ce téléphone.');
       }
       if ([
@@ -398,6 +414,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             'relay',
             'addChild',
             'requestPlay',
+            'requestAppStore',
             'autoUpdates',
             'protection',
             'setTime',
@@ -459,6 +476,24 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> connectGoogleChild() async {
+    final started = epoch;
+    final choice = await prompt(
+      const Prompt(
+        'Connecter le compte Google enfant ?',
+        'Google vous guidera pour la connexion et les accords Family Link. '
+            'Familly autorise déjà les composants de supervision.\n\n'
+            'Pendant 5 minutes maximum, les boutiques pourront installer des applications. '
+            'Gardez le téléphone en main. Revenez dans Familly ou éteignez l’écran pour terminer.',
+        [],
+        action: 'Continuer avec Google',
+      ),
+    );
+    if (choice != null && mounted && admin && owner && started == epoch) {
+      await execute('connectGoogleChild');
+    }
+  }
+
   Future<void> configureTime() async {
     final values = await showDialog<Map<String, Object?>>(
       context: context,
@@ -483,14 +518,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   Future<void> decide(RowData item, bool approve) async {
     final play = item['source'] == 'play';
+    final appStore = item['source'] == 'appstore';
     final choice = await prompt(
       Prompt(
         !approve
             ? 'Refuser la demande ?'
-            : play
+            : play || appStore
             ? 'Autoriser cette application ?'
             : 'Autoriser cette version ?',
-        play
+        appStore
+            ? "${item['label']} · App Store ${item['packageName']}\n\n"
+                  "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
+            : play
             ? "${item['label']}\n${item['packageName']}\n\n"
                   "${approve ? 'Android tentera de restaurer cette application si elle est déjà sur le téléphone. Si elle doit être téléchargée, un parent pourra poursuivre dans Google Play. Cette étape ouvre les installations pendant cinq minutes maximum.' : 'La demande sera clôturée sans installation.'}"
             : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
@@ -512,7 +551,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await prompt(
       Prompt(
         parent ? 'Recevoir une demande' : 'Recevoir une réponse',
-        parent ? 'Collez le message chiffré envoyé par l’enfant.' : 'Collez la réponse du parent. Un APK approuvé s’installe dès réception sur un téléphone géré.',
+        parent
+            ? 'Collez le message chiffré envoyé par l’enfant.'
+            : ios
+            ? 'Colle la réponse chiffrée du parent.'
+            : 'Collez la réponse du parent. Un APK approuvé s’installe dès réception sur un téléphone géré.',
         const ['Message chiffré'],
         allowPaste: true,
         action: 'Importer',
@@ -567,8 +610,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             context: context,
             builder: (_) => DevicePicker(
               devices: blocked
-                  ? children
-                  : children.where((d) => d['accessBlocked'] == true).toList(),
+                  ? managedChildren
+                  : managedChildren.where((d) => d['accessBlocked'] == true).toList(),
               title: blocked ? 'Bloquer l’accès' : 'Rétablir l’accès',
               description: blocked
                   ? 'Les téléphones seront bloqués dès réception. Les appels autorisés et d’urgence restent disponibles.'
@@ -583,7 +626,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         !parent ||
         !admin ||
         !online ||
-        !children.map((child) => child['channel']).toSet().containsAll(targets)) {
+        !managedChildren.map((child) => child['channel']).toSet().containsAll(targets)) {
       return;
     }
     await execute('setChildAccess', {'channels': targets, 'blocked': blocked});
@@ -647,7 +690,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final targets = await showDialog<List<String>>(
       context: context,
       builder: (_) => DevicePicker(
-        devices: children,
+        devices: managedChildren,
         title: 'Appliquer à quels téléphones ?',
         action: 'Appliquer',
         initialChannel: child['channel'] as String,
@@ -725,7 +768,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final values = await showDialog<({String name, String code})>(
       context: context,
       builder: (_) => PairChildDialog(
-        requestCamera: parentOnly
+        requestCamera: ios
             ? null
             : () async =>
                   await channel.invokeMethod<bool>('requestPairCamera') == true,
@@ -733,7 +776,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     );
     if (values != null && mounted && admin && started == epoch) {
       await execute('addChild', {'name': values.name, 'code': values.code});
-      if (mounted && parent && !parentOnly) await push(true);
+      if (mounted && parent && !ios) await push(true);
     }
   }
 
@@ -790,6 +833,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> requestAppStore() async {
+    final values = await prompt(
+      const Prompt(
+        'Demander une application',
+        'Dans l’App Store, ouvre la fiche de l’application, touche Partager puis Copier le lien. Colle le lien ici.',
+        ['Lien App Store'],
+        allowPaste: true,
+        action: 'Demander',
+      ),
+    );
+    if (values != null && mounted && !admin && !parent) {
+      await execute('requestAppStore', {'link': values.first});
+    }
+  }
+
   Future<void> requestPlay() async {
     final values = await prompt(
       const Prompt(
@@ -807,7 +865,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   Future<void> push(bool active) async {
     final started = epoch;
-    if (active && !parentOnly) {
+    if (active && !ios) {
       if (await channel.invokeMethod<bool>('requestPushPermission') != true) return;
     }
     if (mounted && admin && started == epoch) {
@@ -833,17 +891,22 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   VoidCallback? playListing(RowData item) {
-    if (!admin || item['source'] != 'play' || item['packageName'] == '') {
+    final appStore = item['source'] == 'appstore';
+    if (appStore && ios && !parent && item['status'] == 'approved') {
+      return () => execute('openAppStore', {'id': item['id']});
+    }
+    if (!admin || (!appStore && item['source'] != 'play') || item['packageName'] == '') {
       return null;
     }
     final packageName = item['packageName'] as String;
     if (parent) {
       return () => Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => PlayListingPage(packageName: packageName),
+          builder: (_) => PlayListingPage(packageName: packageName, appStore: appStore),
         ),
       );
     }
+    if (appStore) return null;
     return () => execute('openPlay', {'packageName': packageName});
   }
 
@@ -915,6 +978,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       ),
     );
     if (mounted && admin) await load();
+  }
+
+  Future<void> switchToChild() async {
+    final started = epoch;
+    final confirmed = await prompt(
+      const Prompt(
+        'Passer en mode Enfant ?',
+        'Ce téléphone pourra envoyer des demandes. Le mot de passe administrateur sera conservé.',
+        [],
+        action: 'Confirmer',
+      ),
+    );
+    if (confirmed != null && mounted && started == epoch && admin && parent) {
+      await execute('switchToChild');
+    }
   }
 
   Future<void> switchToParent() async {
@@ -997,8 +1075,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
         space,
       ],
-      if (parent && admin && children.isNotEmpty)
-        AccessActions(devices: children, onChange: manageAccess),
+      if (parent && admin && managedChildren.isNotEmpty)
+        AccessActions(devices: managedChildren, onChange: manageAccess),
       if (parent && children.isEmpty)
         FilledButton.icon(
           onPressed: addChild,
@@ -1068,19 +1146,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           space,
         ],
         FilledButton.icon(
-          onPressed: () => execute('pick'),
+          onPressed: ios ? requestAppStore : () => execute('pick'),
           icon: const Icon(Icons.add_rounded),
           label: const Text('Demander une application'),
         ),
         const SizedBox(height: 8),
         Text(
-          guarded && state?['autoUpdates'] != false
+          ios
+              ? 'Envoie une fiche App Store au parent. Après accord, ouvre la fiche pour télécharger l’application.'
+              : guarded && state?['autoUpdates'] != false
               ? 'APK complet · Une version plus récente avec la même signature peut être installée sans nouvelle demande.'
               : 'APK complet · Installation automatique après accord sur téléphone géré.',
           textAlign: TextAlign.center,
         ),
         space,
-        if (!sharing) ...[
+        if (!ios && !sharing) ...[
           OutlinedButton.icon(
             onPressed: shareScreen,
             icon: const Icon(Icons.screen_share_outlined),
@@ -1103,7 +1183,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           icon: const Icon(Icons.sync),
           onPressed: () => execute(
             'sync',
-            parentOnly ? {'refreshRequests': true} : null,
+            ios && parent ? {'refreshRequests': true} : null,
           ),
           label: const Text('Synchroniser maintenant'),
         ),
@@ -1125,7 +1205,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         AppRequest(
           item,
           key: ValueKey(item['id']),
-          limited: !parent && !guarded,
+          limited: !parent && !guarded && !ios,
           openPlay: playListing(item),
           decide: admin ? (approve) => decide(item, approve) : null,
           share: !parent && linked
@@ -1147,8 +1227,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   List<Widget> get devices => [
     const SectionTitle('Téléphones des enfants'),
-    if (children.length > 1)
-      AccessActions(devices: children, onChange: manageAccess),
+    if (managedChildren.length > 1)
+      AccessActions(devices: managedChildren, onChange: manageAccess),
     for (final child in children)
       Panel(
         child: Padding(
@@ -1157,7 +1237,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(children: [
-                const Icon(Icons.phone_android_rounded),
+                Icon(child['platform'] == 'ios'
+                    ? Icons.phone_iphone_rounded
+                    : Icons.phone_android_rounded),
                 const SizedBox(width: 12),
                 Expanded(child: Text(child['name'] as String,
                     style: Theme.of(context).textTheme.titleMedium)),
@@ -1167,88 +1249,94 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   icon: const Icon(Icons.link_off_rounded),
                 ),
               ]),
-              PhoneAccessButton(
-                key: ValueKey(child['channel'] as String),
-                device: child,
-                onChange: (blocked) => manageAccess(
-                  blocked,
-                  device: child['channel'] as String,
-                ),
-              ),
-              TextButton.icon(
-                onPressed: () => viewScreen(child),
-                icon: const Icon(Icons.screen_share_outlined),
-                label: const Text('Voir l’écran'),
-              ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Temps d’écran'),
-                subtitle: Text(switch (_childSettings(child)) {
-                  final settings? => '${settings.time['minutes']} min par jour',
-                  null => 'Toucher pour charger les réglages',
-                }),
-                onTap: () => manageChildTime(child),
-                trailing: IconButton(
-                  tooltip: 'Modifier et appliquer à plusieurs téléphones',
-                  onPressed: () => manageChildTime(child),
-                  icon: const Icon(Icons.tune_rounded, color: forest),
-                ),
-              ),
-              if (_childSettings(child) case final settings?)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Contrôler les installations'),
-                  subtitle: const Text('Exiger l’accord d’un parent'),
-                  value: settings.protected,
-                  onChanged: (value) => setChildProtection(child, value),
+              if (child['platform'] == 'ios')
+                const Text(
+                  'iPhone · Mode limité. Les demandes App Store et vos réponses sont synchronisées. Le blocage du téléphone et la gestion des applications ne sont pas actifs.',
                 )
-              else
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Contrôler les installations'),
-                  subtitle: const Text('Vérifier l’état et modifier'),
-                  trailing: const Icon(Icons.sync, color: forest),
-                  onTap: () => setChildProtection(child),
-                ),
-              AutomaticUpdatesTile(
-                remote: true,
-                allowed: child['autoUpdates'] != false,
-                pending: child['autoUpdatesPending'] == true,
-                protected: (child['settings'] as RowData?)?['protected'] != false,
-                onChanged: online
-                    ? (allowed) => execute('setChildUpdates', {
-                        'channel': child['channel'],
-                        'allowed': allowed,
-                      })
-                    : null,
-              ),
-              const Divider(),
-              const Text('Applications installées'),
-              if (child['apps'] is! List || (child['apps'] as List).isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('Liste en attente. Synchronisez le téléphone de l’enfant.'),
-                ),
-              for (final app in rows(child['apps']))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(app['label'] as String),
-                  subtitle: Text(app['packageName'] as String),
-                  leading: Switch(
-                    value: app['blocked'] != true,
-                    onChanged: (allowed) => execute('setChildApp', {
-                      'channel': child['channel'],
-                      'packageName': app['packageName'],
-                      'blocked': !allowed,
-                    }),
+              else ...[
+                PhoneAccessButton(
+                  key: ValueKey(child['channel'] as String),
+                  device: child,
+                  onChange: (blocked) => manageAccess(
+                    blocked,
+                    device: child['channel'] as String,
                   ),
+                ),
+                TextButton.icon(
+                  onPressed: () => viewScreen(child),
+                  icon: const Icon(Icons.screen_share_outlined),
+                  label: const Text('Voir l’écran'),
+                ),
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Temps d’écran'),
+                  subtitle: Text(switch (_childSettings(child)) {
+                    final settings? => '${settings.time['minutes']} min par jour',
+                    null => 'Toucher pour charger les réglages',
+                  }),
+                  onTap: () => manageChildTime(child),
                   trailing: IconButton(
-                    tooltip: 'Désinstaller à distance',
-                    onPressed: () => uninstallChildApp(child, app),
-                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                    tooltip: 'Modifier et appliquer à plusieurs téléphones',
+                    onPressed: () => manageChildTime(child),
+                    icon: const Icon(Icons.tune_rounded, color: forest),
                   ),
                 ),
+                if (_childSettings(child) case final settings?)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Contrôler les installations'),
+                    subtitle: const Text('Exiger l’accord d’un parent'),
+                    value: settings.protected,
+                    onChanged: (value) => setChildProtection(child, value),
+                  )
+                else
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Contrôler les installations'),
+                    subtitle: const Text('Vérifier l’état et modifier'),
+                    trailing: const Icon(Icons.sync, color: forest),
+                    onTap: () => setChildProtection(child),
+                  ),
+                AutomaticUpdatesTile(
+                  remote: true,
+                  allowed: child['autoUpdates'] != false,
+                  pending: child['autoUpdatesPending'] == true,
+                  protected: (child['settings'] as RowData?)?['protected'] != false,
+                  onChanged: online
+                      ? (allowed) => execute('setChildUpdates', {
+                          'channel': child['channel'],
+                          'allowed': allowed,
+                        })
+                      : null,
+                ),
+                const Divider(),
+                const Text('Applications installées'),
+                if (child['apps'] is! List || (child['apps'] as List).isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text('Liste en attente. Synchronisez le téléphone de l’enfant.'),
+                  ),
+                for (final app in rows(child['apps']))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(app['label'] as String),
+                    subtitle: Text(app['packageName'] as String),
+                    leading: Switch(
+                      value: app['blocked'] != true,
+                      onChanged: (allowed) => execute('setChildApp', {
+                        'channel': child['channel'],
+                        'packageName': app['packageName'],
+                        'blocked': !allowed,
+                      }),
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Désinstaller à distance',
+                      onPressed: () => uninstallChildApp(child, app),
+                      icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
@@ -1277,7 +1365,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       const Text(
-        'Coupez l’accès à une application sans supprimer ses données. Les applications système, la galerie et l’appareil photo sont exclus.',
+        'Coupez l’accès à une application sans supprimer ses données. Les applications système, la supervision Google, la galerie et l’appareil photo sont exclus.',
       ),
       space,
       if (apps == null)
@@ -1328,7 +1416,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   );
 
   List<Widget> get settings => [
-    if (!parent || canCheckUpdates) const SectionTitle('Ce téléphone'),
+    if (!parent || canCheckUpdates || children.isEmpty)
+      const SectionTitle('Ce téléphone'),
+    if (parent && children.isEmpty && !owner)
+      option(
+        'Passer en mode Enfant',
+        Icons.face_outlined,
+        switchToChild,
+        'Ce téléphone est actuellement en mode Parent.',
+      ),
     if (!parent) ...[
       if (state?['deviceWarning'] case final String warning
           when owner && warning.isNotEmpty)
@@ -1361,6 +1457,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ? null
                 : () => checkUpdates('refreshCatalog'),
           ),
+        option(
+          'Compte Google enfant',
+          Icons.supervisor_account_outlined,
+          connectGoogleChild,
+          'Connecter un compte avec Family Link. Familly autorise automatiquement la supervision Google.',
+        ),
         if (time!['filter'] != true)
           option(
             'Activer les appels autorisés',
@@ -1501,7 +1603,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           key: ValueKey((configured, epoch)),
           create: !configured,
           owner: owner,
-          parentOnly: parentOnly,
           parentChoice: setupParent,
           onRoleChanged: (value) => setState(() => setupParent = value),
           onSubmit: (password, parent, cleanup) =>
@@ -1625,7 +1726,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 onDestinationSelected: (i) {
                   if (busy) return;
                   setState(() => tab = i);
-                  if (i == 0 && parent && online) execute('sync');
+                  if (i == 0 && (parent || ios) && online) execute('sync');
                   if (i == 1 && !parent && owner) execute('apps');
                   if (i == 2 && (owner || canCheckUpdates)) load();
                 },

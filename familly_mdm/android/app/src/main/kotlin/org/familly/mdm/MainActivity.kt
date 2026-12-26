@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import android.Manifest
+import android.accounts.AccountManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -47,6 +48,7 @@ class MainActivity : FlutterActivity() {
     private val policy by lazy { FamilyPolicy(applicationContext) }
     private val queue by lazy { ApkQueue(applicationContext) }
     private val remote by lazy { RemoteApprovals(applicationContext) }
+    private val family by lazy { FamilyStorage(applicationContext) }
     private val installer by lazy { ApprovedInstaller(applicationContext) }
     private val config by lazy { getSharedPreferences("device", MODE_PRIVATE) }
     private val parent get() = !policy.owner && auth.configured && config.getBoolean("parent", false)
@@ -189,7 +191,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
-                "configureDevice", "playClicks", "callFilter" -> openSettings(call, result)
+                "configureDevice", "connectGoogleChild", "playClicks", "callFilter" -> openSettings(call, result)
                 "emergency" -> emergency(result)
                 "refreshCatalog", "checkAppUpdate", "forceAppUpdate" -> {
                     // A slow connection must not block calls or answers after leaving settings.
@@ -329,6 +331,13 @@ class MainActivity : FlutterActivity() {
             auth.requireUnlocked()
             val settings = when (call.method) {
                 "configureDevice" -> systemSettings(Settings.ACTION_SETTINGS)
+                "connectGoogleChild" -> {
+                    check(AccountManager.get(this).authenticatorTypes.any {
+                        it.type == GoogleSupervision.ACCOUNT_TYPE && it.packageName == "com.google.android.gms"
+                    }) { "La connexion Google n’est pas disponible sur ce téléphone." }
+                    systemSettings(Settings.ACTION_ADD_ACCOUNT)
+                        .putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf(GoogleSupervision.ACCOUNT_TYPE))
+                }
                 "callFilter" -> TimeoutCalls.filterIntent(this)
                 "playClicks" -> {
                     val active = call.argument<Boolean>("active") == true
@@ -338,7 +347,7 @@ class MainActivity : FlutterActivity() {
                 else -> error("Réglage inconnu.")
             }
             if (settings != null) {
-                ScreenTimeService.openConfiguration(this) {
+                ScreenTimeService.openConfiguration(this, googleSetup = call.method == "connectGoogleChild") {
                     if (call.method == "callFilter") startActivityForResult(settings, CALL_FILTER)
                     else startActivity(settings)
                 }
@@ -441,6 +450,7 @@ class MainActivity : FlutterActivity() {
         val updates = admin && ManagedUpdate.available(policy)
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
+            "familySupported" to true,
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
             "deviceWarning" to if (admin && policy.owner) policy.deviceWarning() else "",
             "autoUpdates" to policy.automaticUpdates.allowed,
@@ -472,13 +482,14 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun saveRole(asParent: Boolean) {
+        check(!family.enrolled) { "Quittez la famille avant de changer de mode." }
         if (asParent) checkParentMode(policy.owner, remote.linked, queue.list())
         check(config.edit().putBoolean("parent", asParent).commit()) {
             "Impossible d’enregistrer le rôle de ce téléphone."
         }
     }
 
-    private fun handle(call: MethodCall): Any {
+    private fun handle(call: MethodCall): Any? {
         fun string(key: String) = requireNotNull(call.argument<String>(key))
         fun bool(key: String) = requireNotNull(call.argument<Boolean>(key))
         when (call.method) {
@@ -530,6 +541,11 @@ class MainActivity : FlutterActivity() {
                     val name = requireNotNull(PlayStore.packageFromLink(string("link"))) {
                         "Utilise le lien d’une fiche Google Play."
                     }
+                    if (name in GoogleSupervision.packages) {
+                        val ready = policy.restoreGoogleSupervision(name, requested = true)
+                        sharedPackage = ""
+                        return if (ready) "supervisionReady" else "supervisionApproved"
+                    }
                     if (policy.alreadyUpdatable(name)) {
                         sharedPackage = ""
                         return "alreadyUpdatable"
@@ -547,6 +563,15 @@ class MainActivity : FlutterActivity() {
         // No Flutter state, caller-supplied role or Intent can grant an admin session.
         auth.requireUnlocked()
         when (call.method) {
+            "familyRead" -> return family.read()
+            "familyDevices" -> return remote.familyDevices(parent)
+            "familyWrite" -> {
+                val json = string("json")
+                if (json.isNotEmpty()) remote.familyRelay(call.argument<String>("server"), parent)
+                family.write(json)
+                if (!parent) PlaySyncJob.refresh(applicationContext)
+                return Unit
+            }
             "setSyncSeconds" -> return remote.setSyncSeconds(requireNotNull(call.argument<Int>("seconds")))
             "change" -> return auth.changePassword(string("current"), string("password"))
             "relay" -> {
@@ -560,6 +585,15 @@ class MainActivity : FlutterActivity() {
         }
         if (parent) {
             return when (call.method) {
+                "familyApply" -> remote.familyApply(
+                    call.argument<List<*>>("devices") ?: error("Appareils de la famille manquants."),
+                    call.argument<List<*>>("removeChannels").orEmpty(),
+                    call.argument<String>("server"),
+                )
+                "switchToChild" -> {
+                    check(remote.children().isEmpty()) { "Retirez les téléphones associés avant de changer de mode." }
+                    saveRole(false)
+                }
                 "enablePush" -> remote.push.enable()
                 "disablePush" -> remote.push.disable()
                 "sync" -> remote.syncParent(call.argument<String>("channel"))

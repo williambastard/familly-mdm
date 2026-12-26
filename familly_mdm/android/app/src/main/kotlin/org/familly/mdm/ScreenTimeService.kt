@@ -1,5 +1,7 @@
 package org.familly.mdm
 
+import android.accounts.AccountManager
+import android.accounts.OnAccountsUpdateListener
 import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Notification
@@ -33,7 +35,7 @@ class ScreenTimeService : Service() {
 
         // Only the foreground activity can request this on the main thread. Nothing in
         // a service restart, intent or remote message can open a configuration session.
-        internal fun openConfiguration(activity: MainActivity, launch: () -> Unit) {
+        internal fun openConfiguration(activity: MainActivity, googleSetup: Boolean = false, launch: () -> Unit) {
             check(MainActivity.foreground === activity && activity.parentSession &&
                 ScreenTime.managed(activity) && ScreenTime.interactive(activity)) {
                 "Déverrouillez l’espace parent sur le téléphone géré."
@@ -41,7 +43,7 @@ class ScreenTimeService : Service() {
             val service = checkNotNull(running) { "Compteur indisponible. Rouvrez Familly MDM." }
             check(!configuring) { "Configuration déjà en cours." }
             val access = ScreenTime.sample(activity, pause = true).access
-            service.configuration = ParentConfiguration(SystemClock.elapsedRealtime(), access)
+            service.configuration = ParentConfiguration(SystemClock.elapsedRealtime(), access, googleSetup)
             try {
                 // Release lock task synchronously, before asking Android to open another app.
                 service.update()
@@ -49,6 +51,7 @@ class ScreenTimeService : Service() {
                     service.activities.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE) {
                     "Android n’a pas autorisé la sortie du mode kiosque."
                 }
+                if (googleSetup) service.installations.beginGoogleSetup()
                 launch()
             } catch (e: RuntimeException) {
                 endConfiguration()
@@ -59,7 +62,7 @@ class ScreenTimeService : Service() {
         internal fun endConfiguration() {
             val service = running ?: return
             if (service.configuration == null) return
-            service.configuration = null
+            service.clearConfiguration()
             service.update()
         }
 
@@ -97,6 +100,16 @@ class ScreenTimeService : Service() {
     private var accessBlocked: Boolean? = null
     private var lastFilter: Boolean? = null
     private val wake = Runnable { update() }
+    // Account visibility is limited. Ignore account details and always reconcile on
+    // package events and startup too, including when no account is visible to us.
+    private val accountChanges = OnAccountsUpdateListener {
+        val policy = installations
+        MainActivity.worker.execute {
+            runCatching { policy.restoreGoogleSupervision() }
+                .onFailure { Log.w(TAG, "Supervision Google indisponible.", it) }
+        }
+    }
+    private var accounts: AccountManager? = null
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -110,16 +123,24 @@ class ScreenTimeService : Service() {
 
     private val packages = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_PACKAGE_ADDED ||
-                intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            if (intent.action != Intent.ACTION_PACKAGE_ADDED) return
             val name = intent.data?.schemeSpecificPart ?: return
-            runCatching { installations.packageAdded(name) }.onFailure { updateStores(close = true) }
+            runCatching {
+                if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) installations.packageAdded(name)
+                else if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
+            }.onFailure { updateStores(close = true) }
         }
+    }
+
+    private fun clearConfiguration() {
+        if (configuration?.googleSetup == true) updateStores(close = true)
+        configuration = null
     }
 
     private fun updateStores(close: Boolean = false) {
         try {
-            if (close) installations.closeStoreUpdates() else installations.refreshStoreUpdates()
+            if (close) installations.closeStoreUpdates()
+            else if (configuration?.googleSetup != true) installations.refreshStoreUpdates()
         } catch (e: Exception) {
             Log.e(TAG, "Erreur de protection des installations.", e)
             warning = "Vérifiez le contrôle des installations et les applications installées."
@@ -151,6 +172,13 @@ class ScreenTimeService : Service() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(packages, added, RECEIVER_NOT_EXPORTED)
         else registerReceiver(packages, added)
         running = this
+        if (ScreenTime.managed(this)) {
+            accounts = runCatching {
+                AccountManager.get(applicationContext).also {
+                    it.addOnAccountsUpdatedListener(accountChanges, handler, true, arrayOf(GoogleSupervision.ACCOUNT_TYPE))
+                }
+            }.getOrNull()
+        }
         // Resume waiting for pending approvals after a reboot or process restart.
         val context = applicationContext
         MainActivity.worker.execute { PlaySyncJob.refresh(context) }
@@ -190,6 +218,7 @@ class ScreenTimeService : Service() {
         running = null
         updateStores(close = true)
         handler.removeCallbacks(wake)
+        accounts?.removeOnAccountsUpdatedListener(accountChanges)
         unregisterReceiver(packages)
         unregisterReceiver(receiver)
         super.onDestroy()
@@ -206,7 +235,7 @@ class ScreenTimeService : Service() {
             var b = ScreenTime.sample(this, pause)
             val remaining = configuration?.remaining(SystemClock.elapsedRealtime(), interactive, b.access) ?: 0L
             if (configuration != null && remaining == 0L) {
-                configuration = null
+                clearConfiguration()
                 b = ScreenTime.sample(this, pause)
             }
             val kiosk = b.locked && !configuring

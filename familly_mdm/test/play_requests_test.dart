@@ -98,8 +98,9 @@ class _FakeWebViewWidget extends PlatformWebViewWidget {
 
 Future<List<MethodCall>> _start(
   WidgetTester tester,
-  Map<String, Object> initial,
-) async {
+  Map<String, Object> initial, {
+  String? playResult,
+}) async {
   final state = <String, Object>{
     'admin': false,
     'parent': false,
@@ -124,6 +125,7 @@ Future<List<MethodCall>> _start(
     switch (call.method) {
       case 'requestPlay':
         state['playShare'] = '';
+        if (playResult != null) return playResult;
         state['requests'] = [_play];
       case 'unlock':
         state['admin'] = true;
@@ -178,6 +180,26 @@ void main() {
     expect(find.text('Autoriser'), findsNothing);
     expect(find.text('Demander cette application'), findsNothing);
   });
+
+  for (final ready in [true, false]) {
+    testWidgets(
+      'Supervision Google sans demande au relais (disponible $ready)',
+      (tester) async {
+        final calls = await _start(tester, {
+          'playShare': 'com.google.android.gms.supervision',
+        }, playResult: ready ? 'supervisionReady' : 'supervisionApproved');
+        await _tap(tester, 'Demander cette application');
+        expect(calls.map((c) => c.method), ['requestPlay']);
+        expect(
+          find.textContaining(
+            ready ? 'déjà disponible' : 'Family Link est autorisé',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Demander cette application'), findsNothing);
+      },
+    );
+  }
 
   testWidgets('Le collage d’une fiche reste possible sans relais', (
     tester,
@@ -280,7 +302,7 @@ void main() {
       (tester) async {
         final calls = await _start(tester, {
           'parent': true,
-          'parentOnly': ios,
+          'ios': ios,
           'owner': false,
           'admin': true,
         });

@@ -39,11 +39,11 @@
 		import {$FAMILLY_IPA_ROUTE:no_ipa}
 	}
 	handle /v1/* {
-		@screenUpload {
+		@largeUpload {
 			method PUT
-			path_regexp screen ^/v1/[0-9a-f]{32}/screen$
+			path_regexp large ^/v1/([0-9a-f]{32}/screen|families/[0-9a-f]{32}(/roster|/joins/[0-9a-f]{32})?)$
 		}
-		handle @screenUpload {
+		handle @largeUpload {
 			request_body {
 				max_size 262144
 			}

@@ -78,6 +78,8 @@ class ApkQueue(private val context: Context) {
 
     fun list(): List<Map<String, Any>> = store.list()
     fun submitPlay(name: String) = store.submitPlay(name)
+    internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
+        store.acceptSupervision(name, available, requested)
     fun verifiedFile(id: String): File = store.verifiedFile(id)
     fun transition(id: String, from: String, to: String, message: String = ""): Boolean =
         store.transition(id, from, to, message)
@@ -118,6 +120,41 @@ internal class ApkStore(private val directory: File) {
         check(temp.renameTo(index)) { "Impossible d’enregistrer la demande." }
     }
 
+    private fun playRequest(name: String) = mapOf(
+        "source" to "play", "id" to UUID.randomUUID().toString(),
+        "packageName" to name, "status" to "pending", "createdAt" to System.currentTimeMillis(),
+        "label" to if (name.isEmpty()) "Application non identifiée" else "Google Play",
+        "sha256" to PlayStore.digest(name), "size" to 0L, "version" to "", "signerSha256" to "",
+    )
+
+    // Resolve only the exact Play listing, including a request left pending by an
+    // older version. Never turn a sign-in or service restart into a new request.
+    fun acceptSupervision(name: String, available: Boolean, requested: Boolean) = synchronized(indexLock) {
+        require(name in GoogleSupervision.packages)
+        val rows = list()
+        val existing = rows.firstOrNull {
+            it["source"] == "play" && it["packageName"] == name &&
+                it["sha256"] == PlayStore.digest(name) && (it["status"] == "pending" || it["status"] == "approved")
+        }
+        if (existing == null) {
+            if (!requested || available) return@synchronized
+            check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
+        }
+        if (!available && existing?.get("status") == "approved") return@synchronized
+        val row = (existing ?: playRequest(name)) + mapOf(
+            "status" to if (available) "installed" else "approved",
+            "message" to if (available) "Composant de supervision Google disponible."
+                else "Supervision Google autorisée. Un parent peut terminer le téléchargement dans Google Play.",
+        )
+        // Write the decision atomically. No intermediate pending item can reach the relay.
+        saveHistory(if (existing == null) listOf(row) + rows else rows.map { if (it === existing) row else it })
+    }
+
+    private fun saveHistory(rows: List<Map<String, Any>>) {
+        var historyCount = 0
+        save(rows.filter { it["status"] !in terminal || ++historyCount <= 50 })
+    }
+
     fun submitPlay(name: String) = synchronized(importLock) {
         require(name.isEmpty() || PlayStore.validPackage(name)) { "Fiche Google Play invalide." }
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
@@ -128,13 +165,7 @@ internal class ApkStore(private val directory: File) {
                 "Une demande est déjà en cours pour cette application."
             }
             check(active.size < 8) { "Traitez les demandes en attente avant d’en ajouter d’autres." }
-            val request = mapOf(
-                "source" to "play", "id" to UUID.randomUUID().toString(),
-                "packageName" to name, "status" to "pending", "createdAt" to System.currentTimeMillis(),
-                "label" to if (name.isEmpty()) "Application non identifiée" else "Google Play",
-                "sha256" to PlayStore.digest(name), "size" to 0L, "version" to "", "signerSha256" to "",
-            )
-            save(listOf(request) + rows)
+            save(listOf(playRequest(name)) + rows)
         }
     }
 
@@ -239,8 +270,7 @@ internal class ApkStore(private val directory: File) {
             }
             if (!valid) return false
             rows[position] = rows[position] + mapOf("status" to to, "message" to message.take(240))
-            var historyCount = 0
-            save(rows.filter { it["status"] !in terminal || ++historyCount <= 50 })
+            saveHistory(rows)
             if (to in terminal) File(directory, "$id.apk").delete()
             true
         }

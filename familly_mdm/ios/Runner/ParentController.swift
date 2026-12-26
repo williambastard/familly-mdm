@@ -7,9 +7,11 @@ import UIKit
 final class ParentController {
   private let store: ParentStore
   private var session: ParentStore.Session?
+  private var child: ChildDevice?
+  private var needsRestore = true
   private var generation = 0
   private var operation: String?
-  private var changingAccess: Bool { operation == "remove" || operation == "relay" }
+  private var changingAccess = false
   private var screenRead: Task<Data?, Error>?
   private var subscriptions = [String: Task<String?, Error>]()
   private var requestTags = [String: String]()
@@ -47,6 +49,12 @@ final class ParentController {
     requestTags.removeAll()
   }
 
+  private func beginAccessChange() {
+    changingAccess = true
+    screenRead?.cancel()
+    cancelSubscriptions()
+  }
+
   private func open(_ newSession: ParentStore.Session) {
     session = newSession
     expiresAt = uptime() + 120
@@ -70,20 +78,31 @@ final class ParentController {
   }
 
   func state() -> [String: Any] {
+    do { try restoreRole() } catch { return ["ios": true, "storageError": true] }
     let data = current?.data
+    let relay = child?.relay ?? data?.relay
     return [
-      "configured": store.configured, "parent": true, "parentOnly": true,
+      "configured": store.configured, "parent": child == nil, "ios": true, "familySupported": true,
       "admin": data != nil, "owner": false, "guarded": false,
-      "relay": data?.relay != nil, "server": data?.relay?.server ?? "",
-      "syncSeconds": data?.syncSeconds ?? ParentRelay.defaultSyncSeconds,
+      "linked": child?.linked == true,
+      "relay": relay != nil, "server": data == nil ? "" : relay?.server ?? "",
+      "syncSeconds": child?.syncSeconds ?? data?.syncSeconds ?? ParentRelay.defaultSyncSeconds,
       "pushEnabled": data?.push?.enabled == true, "pushStatus": pushStatus,
-      "children": data?.inbox.children ?? [], "requests": data?.inbox.requests ?? [],
+      "children": child == nil ? data?.inbox.children ?? [] : [],
+      "requests": child?.rows ?? data?.inbox.requests ?? [],
     ]
+  }
+
+  private func restoreRole() throws {
+    guard needsRestore else { return }
+    child = try store.loadChild()
+    needsRestore = false
   }
 
   func handle(_ method: String, _ arguments: [String: Any]) async throws -> Any? {
     if method == "state" { return state() }
     if method == "lock" { lock(); return nil }
+    try restoreRole()
     let started = generation
     func string(_ name: String) throws -> String {
       guard let value = arguments[name] as? String else { throw ParentError("Valeur manquante.") }
@@ -95,15 +114,18 @@ final class ParentController {
       return try await screenFrame(channel: string("channel"), started: started)
     }
     if method == "subscribe" {
+      if let child {
+        return try await subscribeToAnswers(child, started: started)
+      }
       return try await subscribe(channel: string("channel"), started: started)
     }
     guard operation == nil else { throw ParentError("Une opération est déjà en cours.") }
     operation = method
-    defer { operation = nil }
-    if changingAccess {
-      screenRead?.cancel()
-      cancelSubscriptions()
+    defer {
+      changingAccess = false
+      operation = nil
     }
+    if method == "remove" || method == "relay" { beginAccessChange() }
 
     if method == "create" || method == "unlock" || method == "change" {
       let password = try string("password")
@@ -128,13 +150,39 @@ final class ParentController {
       let needsRelay = next.data.relay == nil
       if needsRelay { next.data.relay = .defaultValue }
       guard generation == started else { throw ParentError("Session interrompue. Reconnectez-vous.") }
-      if method != "unlock" || needsRelay { try store.save(next) }
+      let role = method == "create" && arguments["parent"] as? Bool == false ? ChildDevice() : child
+      if method != "unlock" || needsRelay { try store.save(next, child: role) }
+      child = role
       open(next)
       return nil
     }
 
+    if ["familyRead", "familyWrite", "familyDevices", "familyApply"].contains(method) {
+      return try await handleFamily(method, arguments, started: started)
+    }
+    if method == "switchToChild" || method == "switchToParent" {
+      guard try requireSession(started).data.familyJSON == nil else {
+        throw ParentError("Quittez la famille avant de changer de mode.")
+      }
+    }
+
+    if let child {
+      return try await handleChild(method, arguments, device: child, started: started)
+    }
+
     var next = try requireSession(started)
     switch method {
+    case "switchToChild":
+      guard next.data.inbox.channels.isEmpty else {
+        throw ParentError("Retirez les téléphones associés avant de changer de mode.")
+      }
+      let device = next.data.archivedChild ?? ChildDevice()
+      next.data.archivedChild = nil
+      try store.save(next, child: device)
+      cancelSubscriptions()
+      child = device
+      session = next
+      return nil
     case "setSyncSeconds":
       guard let seconds = arguments["seconds"] as? Int, ParentRelay.syncRange.contains(seconds)
       else { throw ParentError("Choisissez un délai de 2 à 30 secondes.") }
@@ -303,8 +351,69 @@ final class ParentController {
   }
 
   private func save(_ next: ParentStore.Session) throws {
-    try store.save(next)
+    try store.save(next, child: child)
     session = next
+  }
+
+  private func handleFamily(_ method: String, _ arguments: [String: Any], started: Int) async throws -> Any? {
+    var next = try requireSession(started)
+    var device = child
+    let oldChannels = next.data.inbox.channels
+    let invalid = ParentError("Configuration de la famille invalide.")
+    var changed = false
+    switch method {
+    case "familyRead":
+      return next.data.familyJSON
+    case "familyDevices":
+      guard var local = child else { return next.data.inbox.familyDevices }
+      let code = try local.pairCode()
+      let channel = try local.pairing().channel
+      if child?.linked != true {
+        try store.saveChild(local)
+        child = local
+      }
+      return [["code": code, "channel": channel, "platform": "ios"]]
+    case "familyWrite":
+      guard let json = arguments["json"] as? String, json.utf8.count <= 120_000 else { throw invalid }
+      let value = json.isEmpty ? nil : json
+      changed = next.data.familyJSON != value
+      next.data.familyJSON = value
+    case "familyApply":
+      guard device == nil, let devices = arguments["devices"] as? [[String: Any]],
+        let removing = (arguments["removeChannels"] ?? [String]()) as? [String] else { throw invalid }
+      changed = try next.data.inbox.applyFamily(devices: devices, removing: removing)
+    default:
+      throw invalid
+    }
+
+    let previous = device?.relay ?? next.data.relay
+    var relayChanged = false
+    if let server = arguments["server"] {
+      guard let address = server as? String,
+        !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        let relay = try ParentRelay.configure(server: address, token: "", previous: previous)
+      else { throw invalid }
+      relayChanged = relay.server != previous?.server
+      if device != nil { device?.relay = relay } else { next.data.relay = relay }
+    }
+    guard changed || relayChanged else { return nil }
+    let channels = next.data.inbox.channels
+    let removed = oldChannels.filter { !channels.contains($0) }
+    if relayChanged || !removed.isEmpty {
+      beginAccessChange()
+      if device == nil {
+        try await detachPush(from: relayChanged ? oldChannels : removed, started: started)
+        if relayChanged || channels.isEmpty { next.data.push = nil }
+      }
+    }
+    let syncAlerts = device == nil && !channels.isEmpty && (relayChanged || oldChannels != channels)
+    let ask = syncAlerts && next.data.push == nil && method == "familyApply"
+    if ask { next.data.push = PushPreference() }
+    try store.save(next, child: device)
+    session = next
+    child = device
+    if syncAlerts, next.data.push?.enabled == true { try await syncPush(started: started, ask: ask) }
+    return nil
   }
 
   private func subscribe(channel: String, started: Int) async throws -> Bool? {
@@ -529,6 +638,117 @@ final class ParentController {
       }
     }
     _ = try requireSession(started)
+    requestTags[channel] = tag
+  }
+}
+
+private extension ParentController {
+  func handleChild(_ method: String, _ arguments: [String: Any], device: ChildDevice,
+                   started: Int) async throws -> Any? {
+    func string(_ name: String) throws -> String {
+      guard let value = arguments[name] as? String else { throw ParentError("Valeur manquante.") }
+      return value
+    }
+    var next = device
+    var result: String?
+    switch method {
+    case "requestAppStore":
+      try next.submit(link: string("link"))
+    case "openAppStore":
+      guard await UIApplication.shared.open(try next.approvedListing(id: string("id"))) else {
+        throw ParentError("Impossible d’ouvrir l’App Store.")
+      }
+      return nil
+    case "request":
+      return try device.message(id: string("id"))
+    case "applyAnswer":
+      try next.receive(string("token"))
+    case "sync":
+      try await syncChild(device, started: started)
+      return nil
+    default:
+      var admin = try requireSession(started)
+      switch method {
+      case "pairCode":
+        result = try next.pairCode()
+      case "remove":
+        guard try string("channel") == "local" else { throw ParentError("Association inconnue.") }
+        next.revoke()
+      case "relay":
+        guard let relay = try ParentRelay.configure(server: string("server"), token: string("token"),
+          previous: device.relay) else { throw ParentError("Adresse du relais invalide.") }
+        next.relay = relay
+      case "setSyncSeconds":
+        guard let seconds = arguments["seconds"] as? Int, ParentRelay.syncRange.contains(seconds)
+        else { throw ParentError("Choisissez un délai de 2 à 30 secondes.") }
+        cancelSubscriptions()
+        next.syncSeconds = seconds
+      case "decide":
+        guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
+        try next.decide(id: string("id"), approve: approve)
+      case "clear":
+        next.clearHistory()
+      case "switchToParent":
+        guard device.pending.isEmpty else { throw ParentError("Terminez d’abord les demandes en attente.") }
+        guard !device.linked else { throw ParentError("Révoquez d’abord le code d’association.") }
+        admin.data.archivedChild = device
+        try store.save(admin, child: nil)
+        cancelSubscriptions()
+        child = nil
+        session = admin
+        return nil
+      default:
+        throw ParentError("Action indisponible sur ce téléphone.")
+      }
+    }
+    try store.saveChild(next)
+    child = next
+    return result
+  }
+
+  func subscribeToAnswers(_ device: ChildDevice, started: Int) async throws -> Bool? {
+    let (channel, auth) = try device.pairing()
+    guard !changingAccess, subscriptions[channel] == nil else { throw ParentError("Abonnement indisponible.") }
+    let tag = requestTags[channel]
+    let client = network === ParentRelay.session ? ParentRelay.subscriptions : network
+    let read = Task {
+      try await device.relay.subscribe(channel: channel, auth: auth, tag: tag,
+        seconds: device.syncSeconds, direction: "answers", session: client)
+    }
+    subscriptions[channel] = read
+    defer { subscriptions[channel] = nil }
+    let signal = try await read.value
+    guard !read.isCancelled, generation == started, child?.linked == true else { throw CancellationError() }
+    return signal.map { $0 != requestTags[channel] }
+  }
+
+  func syncChild(_ device: ChildDevice, started: Int) async throws {
+    let (channel, auth) = try device.pairing()
+    func checkActive() throws {
+      try Task.checkCancellation()
+      guard generation == started else { throw CancellationError() }
+    }
+    var tag: String?
+    let answers = try await device.relay.get(channel: channel, direction: "answers", auth: auth,
+      session: network) { tag = $0 }
+    try checkActive()
+    var next = device
+    for message in answers where !next.pending.isEmpty {
+      try? next.receive(message)
+    }
+    if next.pending.count != device.pending.count {
+      try store.saveChild(next)
+      child = next
+      onRequestsChanged?()
+    }
+    let published = try await device.relay.get(channel: channel, direction: "requests",
+      auth: auth, session: network)
+    try checkActive()
+    for item in next.outgoing where !published.contains(item.message) {
+      try await device.relay.put(channel: channel, direction: "requests", id: item.id,
+        message: item.message, auth: auth, session: network)
+      try checkActive()
+    }
     requestTags[channel] = tag
   }
 }

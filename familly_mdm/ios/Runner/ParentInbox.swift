@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Pairing keys remain local. Live frames are never added to the persisted inbox.
+/// Live frames are never added to the persisted inbox.
 struct ParentInbox: Codable {
   static func playListing(_ packageName: String) -> URL? {
     let pattern = #"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+\z"#
@@ -18,6 +18,7 @@ struct ParentInbox: Codable {
     var uninstall: [String] = []
     var policyVersion: Int64 = 0
     var rules: [String: Bool] = [:]
+    var platform: String?
     var reportedSettings: DeviceSettings?
     var desiredSettings: DeviceSettings?
     var settingsVersion: Int64 = 0
@@ -26,7 +27,7 @@ struct ParentInbox: Codable {
 
     private enum CodingKeys: String, CodingKey {
       case name, key, items, apps, uninstall, policyVersion, rules
-      case reportedSettings, desiredSettings, settingsVersion, access, updates
+      case platform, reportedSettings, desiredSettings, settingsVersion, access, updates
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
          uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
@@ -46,6 +47,7 @@ struct ParentInbox: Codable {
       uninstall = try values.decodeIfPresent([String].self, forKey: .uninstall) ?? []
       policyVersion = try values.decodeIfPresent(Int64.self, forKey: .policyVersion) ?? 0
       rules = try values.decodeIfPresent([String: Bool].self, forKey: .rules) ?? [:]
+      platform = try values.decodeIfPresent(String.self, forKey: .platform)
       reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
       settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
@@ -91,6 +93,15 @@ struct ParentInbox: Codable {
       self.minutes = minutes; self.numbers = numbers; self.level = level; self.bonus = bonus
       self.repeatBonus = repeatBonus; self.protected = protected; self.filter = filter
     }
+
+    init(command: [String: Any]) throws {
+      guard let minutes = command["minutes"] as? Int, let numbers = command["numbers"] as? [String],
+        let level = command["level"] as? Int, let bonus = command["bonus"] as? Int,
+        let repeatBonus = command["repeat"] as? Bool, let protected = command["protected"] as? Bool
+      else { throw ParentError("Réglages incomplets.") }
+      try self.init(minutes: minutes, numbers: numbers, level: level, bonus: bonus,
+        repeatBonus: repeatBonus, protected: protected)
+    }
   }
 
   private struct RemoteApp: Codable, Equatable {
@@ -114,6 +125,10 @@ struct ParentInbox: Codable {
       }
       guard status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
+      if source == "appstore" {
+        return ChildDevice.validID(packageName) && sha256 == ChildDevice.digest(packageName)
+          && label.utf16.count <= 120 && size == 0 && signerSha256.isEmpty && version.isEmpty
+      }
       if source == "play" {
         let binding = SHA256.hash(data: Data("play:\(packageName)".utf8))
           .map { String(format: "%02x", $0) }.joined()
@@ -156,20 +171,64 @@ struct ParentInbox: Codable {
 
   func relayCredential(channel: String) throws -> String {
     guard let phone = phones[channel] else { throw Self.invalid }
+    return Self.relayCredential(key: phone.key)
+  }
+
+  static func relayCredential(key: Data) -> String {
     let proof = HMAC<SHA256>.authenticationCode(
-      for: Data("familly/relay/v1".utf8), using: SymmetricKey(data: phone.key))
+      for: Data("familly/relay/v1".utf8), using: SymmetricKey(data: key))
     return proof.map { String(format: "%02x", $0) }.joined()
   }
 
   var children: [[String: Any]] {
     phones.sorted { $0.value.name < $1.value.name }
-      .map { ["channel": $0.key, "name": $0.value.name, "apps": $0.value.apps.map(\.row),
+      .map { ["channel": $0.key, "name": $0.value.name, "platform": $0.value.platform ?? "android", "apps": $0.value.apps.map(\.row),
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
         "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
   }
 
-  private func open(_ token: String, channel: String, key: Data, purpose: String) throws -> [String: Any] {
+  static func pairCode(key: Data, channel: String) -> String {
+    let digits = key.map { String(format: "%02x", $0) }.joined() + channel.prefix(4)
+    return stride(from: 0, to: digits.count, by: 4).map {
+      String(digits.dropFirst($0).prefix(4))
+    }.joined(separator: "-")
+  }
+
+  // Only for the unlocked family enrollment flow. Never include these keys in state().
+  var familyDevices: [[String: String]] {
+    phones.sorted { $0.key < $1.key }.map { channel, phone in
+      ["channel": channel, "name": phone.name, "platform": phone.platform ?? "android",
+       "code": Self.pairCode(key: phone.key, channel: channel)]
+    }
+  }
+
+  mutating func applyFamily(devices: [[String: Any]], removing: [String]) throws -> Bool {
+    let removed = Set(removing)
+    guard devices.count <= 10, removed.allSatisfy({
+      $0.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil
+    }) else { throw Self.invalid }
+    // Validate the entire batch on a copy before removing any local history.
+    var next = self
+    for channel in removed { next.phones[channel] = nil }
+    var seen = Set<String>()
+    for device in devices {
+      guard let name = device["name"] as? String, let code = device["code"] as? String,
+        let channel = device["channel"] as? String, !removed.contains(channel),
+        seen.insert(channel).inserted else { throw Self.invalid }
+      try next.addChild(name: name, code: code, expectedChannel: channel)
+      if let value = device["platform"] {
+        guard let platform = value as? String, ["ios", "android"].contains(platform)
+        else { throw Self.invalid }
+        next.phones[channel]?.platform = platform
+      }
+    }
+    guard familyDevices != next.familyDevices else { return false }
+    self = next
+    return true
+  }
+
+  static func open(_ token: String, channel: String, key: Data, purpose: String) throws -> [String: Any] {
     let parts = token.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count == 3, parts[0] == "F1", parts[1] == channel else { throw Self.invalid }
     let encoded = parts[2].replacingOccurrences(of: "-", with: "+")
@@ -184,7 +243,7 @@ struct ParentInbox: Codable {
     return json
   }
 
-  private func seal(_ object: [String: Any], channel: String, key: Data, purpose: String) throws -> String {
+  static func seal(_ object: [String: Any], channel: String, key: Data, purpose: String) throws -> String {
     let body = try JSONSerialization.data(withJSONObject: object)
     let box = try AES.GCM.seal(body, using: SymmetricKey(data: key),
       authenticating: Data("familly/1/\(channel)/\(purpose)".utf8))
@@ -199,7 +258,7 @@ struct ParentInbox: Codable {
     let parts = token.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count == 3, parts[0] == "F1", let channel = parts.dropFirst().first.map(String.init),
       var phone = phones[channel] else { throw Self.invalid }
-    let body = try open(token, channel: channel, key: phone.key, purpose: "app-inventory")
+    let body = try Self.open(token, channel: channel, key: phone.key, purpose: "app-inventory")
     guard let rows = body["apps"] as? [[String: Any]], rows.count <= 300 else { throw Self.invalid }
     let apps = try rows.map { row -> RemoteApp in
       guard let name = row["packageName"] as? String, Self.playListing(name) != nil,
@@ -245,7 +304,13 @@ struct ParentInbox: Codable {
     let parts = token.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count == 3, parts[0] == "F1", let channel = parts.dropFirst().first.map(String.init),
       var phone = phones[channel] else { throw Self.invalid }
-    let body = try open(token, channel: channel, key: phone.key, purpose: "device-state")
+    let body = try Self.open(token, channel: channel, key: phone.key, purpose: "device-state")
+    if body["platform"] as? String == "ios" {
+      guard phone.platform != "ios" else { return false }
+      phone.platform = "ios"
+      phones[channel] = phone
+      return true
+    }
     guard let time = body["time"] as? [String: Any], let minutes = time["minutes"] as? Int,
       let numbers = time["numbers"] as? [String], let level = time["level"] as? Int,
       let bonus = time["bonus"] as? Int, let repeatBonus = time["repeat"] as? Bool,
@@ -267,7 +332,7 @@ struct ParentInbox: Codable {
   func deviceStateRequest(channel: String) throws -> (id: String, message: String) {
     guard let phone = phones[channel] else { throw Self.invalid }
     // Replace a single mailbox entry. This signal never contains a policy or settings.
-    let message = try seal([:], channel: channel, key: phone.key, purpose: "device-state-request")
+    let message = try Self.seal([:], channel: channel, key: phone.key, purpose: "device-state-request")
     return ("ae000000000000000000000000000001", message)
   }
 
@@ -281,7 +346,7 @@ struct ParentInbox: Codable {
   func updatesCommand(channel: String) throws -> (id: String, message: String)? {
     guard let phone = phones[channel] else { throw Self.invalid }
     guard let updates = phone.updates, updates.pending else { return nil }
-    let message = try seal(["allowed": updates.allowed, "version": updates.version],
+    let message = try Self.seal(["allowed": updates.allowed, "version": updates.version],
       channel: channel, key: phone.key, purpose: "automatic-updates")
     return ("ad000000000000000000000000000001", message)
   }
@@ -289,7 +354,7 @@ struct ParentInbox: Codable {
   mutating func syncUpdates(channel: String, answers: [String]) throws -> (changed: Bool, retry: Bool) {
     guard var phone = phones[channel] else { throw Self.invalid }
     let sent = answers.compactMap { token -> AutomaticUpdates? in
-      guard let body = try? open(token, channel: channel, key: phone.key, purpose: "automatic-updates"),
+      guard let body = try? Self.open(token, channel: channel, key: phone.key, purpose: "automatic-updates"),
         let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
         let allowed = body["allowed"] as? Bool else { return nil }
       return AutomaticUpdates(version: version, allowed: allowed, pending: true)
@@ -314,7 +379,7 @@ struct ParentInbox: Codable {
   func accessCommand(channel: String) throws -> (id: String, message: String)? {
     guard let phone = phones[channel] else { throw Self.invalid }
     guard let access = phone.access, access.pending else { return nil }
-    let message = try seal(["blocked": access.blocked, "version": access.version],
+    let message = try Self.seal(["blocked": access.blocked, "version": access.version],
       channel: channel, key: phone.key, purpose: "device-access")
     return ("ac000000000000000000000000000001", message)
   }
@@ -325,7 +390,7 @@ struct ParentInbox: Codable {
     guard var phone = phones[channel] else { throw Self.invalid }
     func latest(_ messages: [String], receipt: Bool) -> DeviceAccess? {
       messages.compactMap { token -> DeviceAccess? in
-        guard let body = try? open(token, channel: channel, key: phone.key,
+        guard let body = try? Self.open(token, channel: channel, key: phone.key,
           purpose: receipt ? "device-access-state" : "device-access"),
           let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
           let blocked = body["blocked"] as? Bool else { return nil }
@@ -343,12 +408,8 @@ struct ParentInbox: Codable {
   }
 
   mutating func setDeviceSettings(channels: [String], values: [String: Any]) throws {
-    guard !channels.isEmpty, channels.count <= 10, let minutes = values["minutes"] as? Int,
-      let numbers = values["numbers"] as? [String], let level = values["level"] as? Int,
-      let bonus = values["bonus"] as? Int, let repeatBonus = values["repeat"] as? Bool,
-      let protected = values["protected"] as? Bool else { throw ParentError("Réglages incomplets.") }
-    let settings = try DeviceSettings(minutes: minutes, numbers: numbers, level: level,
-      bonus: bonus, repeatBonus: repeatBonus, protected: protected)
+    guard !channels.isEmpty, channels.count <= 10 else { throw ParentError("Réglages incomplets.") }
+    let settings = try DeviceSettings(command: values)
     for channel in Set(channels) {
       guard var phone = phones[channel] else { throw Self.invalid }
       phone.desiredSettings = settings
@@ -362,16 +423,9 @@ struct ParentInbox: Codable {
     guard phone.settingsVersion > 0, let settings = phone.desiredSettings else { return nil }
     let hex = String(phone.settingsVersion, radix: 16)
     let id = "d" + String(repeating: "0", count: max(0, 31 - hex.count)) + String(hex.suffix(31))
-    let message = try seal(["version": phone.settingsVersion, "settings": settings.command],
+    let message = try Self.seal(["version": phone.settingsVersion, "settings": settings.command],
       channel: channel, key: phone.key, purpose: "device-settings")
     return (phone.settingsVersion, id, message)
-  }
-
-  func deviceSettingsVersion(_ token: String, channel: String) -> Int64? {
-    guard let phone = phones[channel],
-      let body = try? open(token, channel: channel, key: phone.key, purpose: "device-settings"),
-      let version = body["version"] as? Int64 else { return nil }
-    return version
   }
 
   func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {
@@ -379,7 +433,7 @@ struct ParentInbox: Codable {
       throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")
     }
     let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-    let message = try seal(["id": id, "packageName": packageName,
+    let message = try Self.seal(["id": id, "packageName": packageName,
       "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: channel, key: phone.key, purpose: "uninstall")
     return (id, message)
   }
@@ -389,16 +443,46 @@ struct ParentInbox: Codable {
     let version = max(phone.policyVersion, 1)
     let hex = String(version, radix: 16)
     let id = String(repeating: "0", count: max(0, 32 - hex.count)) + String(hex.suffix(32))
-    let message = try seal(["version": version, "packages": phone.rules,
+    let message = try Self.seal(["version": version, "packages": phone.rules,
       "uninstall": phone.uninstall], channel: channel, key: phone.key, purpose: "app-policy")
     return (version, id, message)
   }
 
-  func appPolicyVersion(_ token: String, channel: String) -> Int64? {
-    guard let phone = phones[channel],
-      let body = try? open(token, channel: channel, key: phone.key, purpose: "app-policy"),
-      let version = body["version"] as? Int64 else { return nil }
-    return version
+  // Use the newest validated policy as the base for the next edit, including on
+  // a newly paired parent whose local rule set is still empty.
+  mutating func syncPolicies(channel: String, answers: [String]) throws
+    -> (changed: Bool, retryPolicy: Bool, retrySettings: Bool) {
+    guard var phone = phones[channel] else { throw Self.invalid }
+    var changed = false
+    var policyVersion: Int64 = 0
+    var settingsVersion: Int64 = 0
+    for token in answers {
+      if let body = try? Self.open(token, channel: channel, key: phone.key, purpose: "app-policy"),
+        let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
+        let packages = body["packages"] as? [String: Bool], packages.count <= 500,
+        packages.keys.allSatisfy({ Self.playListing($0) != nil }),
+        let uninstall = (body["uninstall"] ?? [String]()) as? [String],
+        uninstall.allSatisfy({ Self.playListing($0) != nil }) {
+        policyVersion = max(policyVersion, version)
+        if version > phone.policyVersion {
+          phone.policyVersion = version
+          phone.rules = packages
+          phone.uninstall = uninstall
+          changed = true
+        }
+      } else if let body = try? Self.open(token, channel: channel, key: phone.key, purpose: "device-settings"),
+        let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
+        let command = body["settings"] as? [String: Any], let settings = try? DeviceSettings(command: command) {
+        settingsVersion = max(settingsVersion, version)
+        if version > phone.settingsVersion {
+          phone.settingsVersion = version
+          phone.desiredSettings = settings
+          changed = true
+        }
+      }
+    }
+    if changed { phones[channel] = phone }
+    return (changed, policyVersion < max(phone.policyVersion, 1), settingsVersion < phone.settingsVersion)
   }
 
   func answers(channel: String) -> [(id: String, message: String, sent: Bool)] {
@@ -409,6 +493,40 @@ struct ParentInbox: Codable {
     }
   }
 
+  static func openAnswer(_ token: String, channel: String, key: Data, now: Int64) throws
+    -> (id: String, sha256: String, approved: Bool) {
+    guard token.utf8.count <= 8192 else { throw Self.invalid }
+    let body = try Self.open(token, channel: channel, key: key, purpose: "answer")
+    guard let id = body["id"] as? String, let sha256 = body["sha256"] as? String,
+      let approve = body["approve"] as? NSNumber, CFGetTypeID(approve) == CFBooleanGetTypeID(),
+      let issued = body["issued"] as? Int64,
+      (now - 604_800_000...now + 300_000).contains(issued) else {
+      throw ParentError("Réponse incorrecte ou expirée.")
+    }
+    return (id, sha256, approve.boolValue)
+  }
+
+  mutating func syncAnswers(channel: String, messages: [String], only id: String? = nil,
+                           now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+    guard var phone = phones[channel] else { return false }
+    var changed = false
+    for token in messages {
+      guard let decision = try? Self.openAnswer(token, channel: channel, key: phone.key, now: now),
+        id == nil || id == decision.id,
+        let index = phone.items.firstIndex(where: { $0.request.id == decision.id && !$0.sent }),
+        phone.items[index].request.sha256 == decision.sha256,
+        !decision.approved || !phone.items[index].request.packageName.isEmpty else { continue }
+      // Only our own original envelope can be retried after a relay restart.
+      // A different confirmed decision supersedes any local unsent draft.
+      if phone.items[index].answer != token { phone.items[index].answer = nil }
+      phone.items[index].approved = decision.approved
+      phone.items[index].sent = true
+      changed = true
+    }
+    if changed { phones[channel] = phone }
+    return changed
+  }
+
   var requests: [[String: Any]] {
     phones.flatMap { channel, phone in
       phone.items.map { (item: $0, channel: channel, name: phone.name) }
@@ -416,7 +534,7 @@ struct ParentInbox: Codable {
       .map { $0.item.row(channel: $0.channel, name: $0.name) }
   }
 
-  mutating func addChild(name: String, code: String) throws {
+  mutating func addChild(name: String, code: String, expectedChannel: String? = nil) throws {
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard (1...40).contains(name.utf16.count) else {
       throw ParentError("Indiquez le nom du téléphone (40 caractères maximum).")
@@ -433,7 +551,8 @@ struct ParentInbox: Codable {
       hex = hex.dropFirst(2)
     }
     let channel = SHA256.hash(data: key).prefix(16).map { String(format: "%02x", $0) }.joined()
-    guard digits.suffix(4) == channel.prefix(4) else { throw Self.invalid }
+    guard digits.suffix(4) == channel.prefix(4), expectedChannel == nil || expectedChannel == channel
+    else { throw Self.invalid }
     if phones[channel] != nil {
       phones[channel]?.name = name
     } else {
@@ -496,11 +615,12 @@ struct ParentInbox: Codable {
 
     if phone.items.contains(where: { $0.request.id == request.id }) { return request.id }
     if phone.items.count >= 50 {
-      guard let oldest = phone.items.lastIndex(where: { $0.answer != nil }) else {
+      guard let oldest = phone.items.lastIndex(where: { $0.approved != nil }) else {
         throw ParentError("Trop de demandes en attente pour cet appareil.")
       }
       phone.items.remove(at: oldest)
     }
+    if request.source == "appstore" { phone.platform = "ios" }
     phone.items.append(Item(request: request))
     phone.items.sort { $0.request.createdAt > $1.request.createdAt }
     phones[channel] = phone
@@ -511,21 +631,14 @@ struct ParentInbox: Codable {
     guard var phone = phones[channel],
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
-    guard phone.items[index].answer == nil else { throw ParentError("Décision déjà enregistrée.") }
+    guard phone.items[index].approved == nil else { throw ParentError("Décision déjà enregistrée.") }
     if approve && phone.items[index].request.packageName.isEmpty {
       throw ParentError("Impossible d’autoriser une application non identifiée.")
     }
-    let body = try JSONSerialization.data(withJSONObject: [
+    let answer = try Self.seal([
       "id": id, "sha256": phone.items[index].request.sha256, "approve": approve,
       "issued": Int64(Date().timeIntervalSince1970 * 1000),
-    ])
-    let box = try AES.GCM.seal(
-      body, using: SymmetricKey(data: phone.key),
-      authenticating: Data("familly/1/\(channel)/answer".utf8))
-    guard let bytes = box.combined else { throw ParentError("Chiffrement impossible.") }
-    let encoded = bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-      .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-    let answer = "F1.\(channel).\(encoded)"
+    ], channel: channel, key: phone.key, purpose: "answer")
     phone.items[index].answer = answer
     phone.items[index].approved = approve
     phones[channel] = phone

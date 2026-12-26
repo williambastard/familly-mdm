@@ -33,7 +33,7 @@ void main() {
           'configured': true,
           'admin': true,
           'parent': true,
-          'parentOnly': iphone,
+          'ios': iphone,
           'children': devices,
           'relay': relay,
           if (signal != null) 'syncSeconds': 5,

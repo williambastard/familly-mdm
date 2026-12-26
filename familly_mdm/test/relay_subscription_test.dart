@@ -13,17 +13,21 @@ void main() {
   late Map<String, Completer<bool?>> reads;
   late Completer<void>? syncing;
 
-  Future<void> start(WidgetTester tester, {bool parent = true}) async {
+  Future<void> start(
+    WidgetTester tester, {
+    bool parent = true,
+    bool iphoneChild = false,
+  }) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.physicalSize = const Size(440, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     state = {
       'configured': true,
-      'admin': true,
+      'admin': !iphoneChild,
       'parent': parent,
-      'parentOnly': parent,
-      'owner': !parent,
+      'ios': parent || iphoneChild,
+      'owner': !parent && !iphoneChild,
       'linked': !parent,
       'relay': true,
       'syncSeconds': 5,
@@ -85,6 +89,20 @@ void main() {
     expect(calls.last.method, 'sync');
     expect(calls.last.arguments, {'channel': 'beta'});
   });
+
+  testWidgets(
+    'L’iPhone enfant écoute seulement ses réponses hors session parent',
+    (tester) async {
+      await start(tester, parent: false, iphoneChild: true);
+      expect(reads.keys, ['local']);
+      expect(find.text('Espace parent'), findsOneWidget);
+      reads['local']!.complete(true);
+      await tester.pump();
+      expect(calls.last.method, 'sync');
+      expect(calls.last.arguments, {'channel': 'local'});
+      expect(find.text('Espace parent'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'Deux signaux simultanés sont traités sans opérations concurrentes',

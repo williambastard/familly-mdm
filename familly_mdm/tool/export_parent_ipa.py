@@ -14,7 +14,7 @@ from parent_downloads import IPA_NAME, ios_version
 def export(archive: Path, folder: Path) -> None:
     app = plistlib.loads((archive / "Info.plist").read_bytes())["ApplicationProperties"]
     if app["CFBundleIdentifier"] != "org.familly.mdm.parent":
-        raise ValueError("L’archive doit contenir Familly Parent.")
+        raise ValueError("L’archive doit contenir Familly MDM.")
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         work = Path(tmp)
@@ -40,7 +40,7 @@ def export(archive: Path, folder: Path) -> None:
             raise ValueError("Profil Apple expiré, incompatible ou sans appareil enregistré.")
         # Ne remplacer la dernière version qu’après validation de l’export.
         ipa.replace(folder / IPA_NAME)
-        print(f"Familly Parent {version} · profil valable jusqu’au {expires.date()} · {folder / IPA_NAME}")
+        print(f"Familly MDM {version} · profil valable jusqu’au {expires.date()} · {folder / IPA_NAME}")
 
 
 if __name__ == "__main__":

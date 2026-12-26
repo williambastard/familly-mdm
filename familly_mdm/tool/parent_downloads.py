@@ -48,7 +48,7 @@ def render_page(template: Path, android: dict, iphone_version: str = "") -> str:
         instructions = ("L’IPA signée est indisponible. Sur un <strong>Mac</strong>, compilez le projet "
                         "avec Flutter et Xcode en suivant le "
                         '<a href="https://github.com/williambastard/familly-mdm/blob/main/familly_mdm/'
-                        'README.md#utiliser-familly-parent-sur-iphone">guide d’installation</a>.')
+                        'README.md#utiliser-familly-mdm-sur-iphone">guide d’installation</a>.')
     return (template.read_text(encoding="utf-8")
             .replace("{{IOS_URL}}", url)
             .replace("{{IOS_LABEL}}", html.escape(label))
@@ -69,7 +69,7 @@ def prepare_site(site: Path, template: Path, ipa: Path, password_hash: str) -> s
             version = ios_version(ipa)
         except (OSError, ValueError, KeyError, TypeError, BadZipFile, RuntimeError,
                 ExpatError, ZlibError, plistlib.InvalidFileException):
-            print("IPA désactivée. Vérifiez l’export Familly Parent et FAMILLY_IOS_PASSWORD_HASH.", file=sys.stderr)
+            print("IPA désactivée. Vérifiez l’export Familly MDM et FAMILLY_IOS_PASSWORD_HASH.", file=sys.stderr)
     android = json.loads((site / "version.json").read_text(encoding="utf-8"))
     (site / "index.html").write_text(render_page(template, android, version), encoding="utf-8")
     return "private_ipa" if version else "no_ipa"

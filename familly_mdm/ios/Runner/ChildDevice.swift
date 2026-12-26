@@ -1,0 +1,153 @@
+import CryptoKit
+import Foundation
+
+/// Local requests remain usable while the administrator's encrypted session is locked.
+struct ChildDevice: Codable {
+  struct Request: Codable {
+    let id: String
+    let appID: String
+    let label: String
+    let createdAt: Int64
+    var approved: Bool?
+    var envelope: String?
+
+    var metadata: [String: Any] {
+      ["id": id, "source": "appstore", "packageName": appID, "label": label,
+       "createdAt": createdAt, "version": "", "size": 0, "signerSha256": "",
+       "sha256": ChildDevice.digest(appID), "status": "pending"]
+    }
+  }
+
+  var relay = ParentRelay.defaultValue
+  var syncSeconds = ParentRelay.defaultSyncSeconds
+  private(set) var requests = [Request]()
+  private var key: Data?
+  private var report: String?
+
+  var linked: Bool { key != nil }
+  var pending: [Request] { requests.filter { $0.approved == nil } }
+  var rows: [[String: Any]] {
+    requests.map { item in
+      var row = item.metadata
+      if let approved = item.approved { row["status"] = approved ? "approved" : "denied" }
+      return row
+    }
+  }
+
+  static func validID(_ value: String) -> Bool {
+    value.range(of: #"\A[1-9][0-9]{0,17}\z"#, options: .regularExpression) != nil
+  }
+
+  static func digest(_ appID: String) -> String {
+    SHA256.hash(data: Data("appstore:\(appID)".utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
+  mutating func submit(link: String) throws {
+    let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
+    let invalid = ParentError("Collez le lien de la fiche de l’application sur apps.apple.com.")
+    guard link.utf8.count <= 2048, let url = URLComponents(string: link),
+      url.scheme?.lowercased() == "https", url.host?.lowercased() == "apps.apple.com",
+      url.user == nil, url.password == nil, url.port == nil else { throw invalid }
+    var parts = url.percentEncodedPath.split(separator: "/").map(String.init)
+    if parts.first?.range(of: #"^[a-zA-Z]{2}$"#, options: .regularExpression) != nil {
+      parts.removeFirst()
+    }
+    guard (2...3).contains(parts.count), parts.first == "app",
+      let last = parts.last, last.hasPrefix("id") else { throw invalid }
+    let appID = String(last.dropFirst(2))
+    guard Self.validID(appID) else { throw invalid }
+    guard !pending.contains(where: { $0.appID == appID }) else {
+      throw ParentError("Cette application a déjà une demande en attente.")
+    }
+    guard pending.count < 25 else { throw ParentError("Trop de demandes en attente.") }
+    if requests.count >= 50, let oldest = requests.lastIndex(where: { $0.approved != nil }) {
+      requests.remove(at: oldest)
+    }
+    let slug = parts.count == 3 ? (parts[1].removingPercentEncoding ?? "") : ""
+    let label = slug.components(separatedBy: CharacterSet.alphanumerics.inverted)
+      .filter { !$0.isEmpty }.joined(separator: " ")
+    var item = Request(id: UUID().uuidString.lowercased(), appID: appID,
+      label: !label.isEmpty && label.utf16.count <= 100 ? label.capitalized : "App Store · \(appID)",
+      createdAt: Int64(Date().timeIntervalSince1970 * 1000))
+    if linked { item.envelope = try seal(item.metadata, purpose: "request") }
+    requests.insert(item, at: 0)
+  }
+
+  func pairing() throws -> (channel: String, auth: String) {
+    guard let key else { throw ParentError("Associez d’abord le téléphone du parent.") }
+    let channel = SHA256.hash(data: key).prefix(16).map { String(format: "%02x", $0) }.joined()
+    return (channel, ParentInbox.relayCredential(key: key))
+  }
+
+  private func seal(_ object: [String: Any], purpose: String) throws -> String {
+    guard let key else { throw ParentError("Téléphone non associé.") }
+    return try ParentInbox.seal(object, channel: pairing().channel, key: key, purpose: purpose)
+  }
+
+  mutating func pairCode() throws -> String {
+    if key == nil {
+      key = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+      report = try seal(["platform": "ios"], purpose: "device-state")
+      for index in requests.indices where requests[index].approved == nil {
+        requests[index].envelope = try seal(requests[index].metadata, purpose: "request")
+      }
+    }
+    guard let key else { throw ParentError("Association impossible.") }
+    return try ParentInbox.pairCode(key: key, channel: pairing().channel)
+  }
+
+  mutating func revoke() {
+    key = nil
+    report = nil
+    for index in requests.indices { requests[index].envelope = nil }
+  }
+
+  func message(id: String) throws -> String {
+    guard let token = pending.first(where: { $0.id == id })?.envelope else {
+      throw ParentError("Demande inconnue ou téléphone non associé.")
+    }
+    return token
+  }
+
+  mutating func decide(id: String, approve: Bool) throws {
+    guard let i = requests.firstIndex(where: { $0.id == id && $0.approved == nil }) else {
+      throw ParentError("Demande inconnue ou déjà traitée.")
+    }
+    requests[i].approved = approve
+    requests[i].envelope = nil
+  }
+
+  mutating func receive(_ token: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) throws {
+    guard let key, token.utf8.count <= 8192 else { throw ParentError("Réponse incorrecte.") }
+    let decision = try ParentInbox.openAnswer(token.trimmingCharacters(in: .whitespacesAndNewlines),
+      channel: pairing().channel, key: key, now: now)
+    guard let item = pending.first(where: { $0.id == decision.id }),
+      decision.sha256 == Self.digest(item.appID) else {
+      throw ParentError("Réponse expirée, déjà traitée ou sans demande correspondante.")
+    }
+    try decide(id: decision.id, approve: decision.approved)
+  }
+
+  mutating func clearHistory() { requests.removeAll { $0.approved != nil } }
+
+  func approvedListing(id: String) throws -> URL {
+    guard let item = requests.first(where: { $0.id == id && $0.approved == true }),
+      Self.validID(item.appID), let url = URL(string: "https://apps.apple.com/app/id\(item.appID)") else {
+      throw ParentError("Aucune autorisation pour cette application.")
+    }
+    return url
+  }
+
+  // Reuse the original encrypted messages across retries. A new random envelope
+  // on every poll would wake the parent even when nothing had changed.
+  var outgoing: [(id: String, message: String)] {
+    var rows = [(String, String)]()
+    if let report { rows.append(("00000000000000000000000000000002", report)) }
+    for item in pending {
+      if let envelope = item.envelope {
+        rows.append((item.id.replacingOccurrences(of: "-", with: ""), envelope))
+      }
+    }
+    return rows
+  }
+}

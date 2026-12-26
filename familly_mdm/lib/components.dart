@@ -151,14 +151,12 @@ class EntryForm extends StatefulWidget {
     super.key,
     required this.create,
     required this.owner,
-    required this.parentOnly,
     required this.parentChoice,
     required this.onRoleChanged,
     required this.onSubmit,
   });
   final bool create;
   final bool owner;
-  final bool parentOnly;
   final bool? parentChoice;
   final ValueChanged<bool> onRoleChanged;
   final void Function(String password, bool parent, bool cleanup) onSubmit;
@@ -169,7 +167,7 @@ class EntryForm extends StatefulWidget {
 class _EntryFormState extends State<EntryForm> {
   final password = TextEditingController();
   final confirm = TextEditingController();
-  bool get chooseRole => widget.create && !widget.owner && !widget.parentOnly;
+  bool get chooseRole => widget.create && !widget.owner;
   bool get needsRole => chooseRole && widget.parentChoice == null;
   bool cleanup = true;
   bool obscure = true;
@@ -204,7 +202,7 @@ class _EntryFormState extends State<EntryForm> {
       });
       widget.onSubmit(
         value,
-        widget.parentOnly || (chooseRole && widget.parentChoice == true),
+        chooseRole && widget.parentChoice == true,
         cleanup,
       );
     }
@@ -215,15 +213,13 @@ class _EntryFormState extends State<EntryForm> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       BannerPanel(
-        !widget.create || widget.parentOnly
+        !widget.create
             ? 'Espace parent'
             : widget.owner
             ? 'Téléphone de l’enfant'
             : 'Bienvenue en famille',
         !widget.create
             ? 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.'
-            : widget.parentOnly
-            ? 'Créez un mot de passe sur cet iPhone. Associez ensuite le téléphone Android de votre enfant pour répondre à ses demandes d’installation.'
             : widget.owner
             ? 'Android a confié la gestion de ce téléphone à Familly MDM. Seul le mode Enfant est disponible.'
             : 'Choisissez le rôle de ce téléphone, puis créez votre mot de passe administrateur.',
@@ -263,7 +259,7 @@ class _EntryFormState extends State<EntryForm> {
           child: SwitchListTile(
             title: const Text('Nettoyer ce téléphone'),
             subtitle: const Text(
-              'Les applications non indispensables et leurs données seront supprimées définitivement. Le Play Store, la galerie et l’appareil photo seront conservés. Certaines applications préinstallées seront masquées.',
+              'Les applications non indispensables et leurs données seront supprimées définitivement. Le Play Store, la supervision Google, la galerie et l’appareil photo seront conservés. Certaines applications préinstallées seront masquées.',
             ),
             value: cleanup,
             onChanged: (v) => setState(() => cleanup = v),

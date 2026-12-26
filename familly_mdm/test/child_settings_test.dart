@@ -60,7 +60,7 @@ void main() {
           'configured': true,
           'admin': admin,
           'parent': true,
-          'parentOnly': iphone,
+          'ios': iphone,
           'relay': relay,
           'server': 'https://relay.example',
           'children': admin ? children : [],

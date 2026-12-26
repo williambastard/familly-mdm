@@ -3,12 +3,17 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'components.dart';
 
-/// Shows the official Google Play listing inside Familly MDM so checking it
+/// Shows the official store listing inside Familly MDM so checking it
 /// does not suspend or close the parent's session.
 class PlayListingPage extends StatefulWidget {
-  const PlayListingPage({super.key, required this.packageName});
+  const PlayListingPage({
+    super.key,
+    required this.packageName,
+    this.appStore = false,
+  });
 
   final String packageName;
+  final bool appStore;
 
   @override
   State<PlayListingPage> createState() => _PlayListingPageState();
@@ -16,7 +21,9 @@ class PlayListingPage extends StatefulWidget {
 
 class _PlayListingPageState extends State<PlayListingPage> {
   late final WebViewController controller;
-  String title = 'Fiche Google Play';
+  String get store => widget.appStore ? 'App Store' : 'Google Play';
+  String get host => widget.appStore ? 'apps.apple.com' : 'play.google.com';
+  late String title = 'Fiche $store';
   int progress = 0;
 
   @override
@@ -38,25 +45,30 @@ class _PlayListingPageState extends State<PlayListingPage> {
           },
           onNavigationRequest: (request) {
             final uri = Uri.tryParse(request.url);
-            return uri?.scheme == 'https' && uri?.host == 'play.google.com'
+            return uri?.scheme == 'https' &&
+                    uri?.host == host &&
+                    uri?.userInfo == '' &&
+                    uri?.port == 443
                 ? NavigationDecision.navigate
                 : NavigationDecision.prevent;
           },
         ),
       )
       ..loadRequest(
-        Uri.https('play.google.com', '/store/apps/details', {
-          'id': widget.packageName,
-          'hl': 'fr',
-          'gl': 'FR',
-        }),
+        widget.appStore
+            ? Uri.https(host, '/fr/app/id${widget.packageName}')
+            : Uri.https(host, '/store/apps/details', {
+                'id': widget.packageName,
+                'hl': 'fr',
+                'gl': 'FR',
+              }),
       );
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Fiche Google Play'),
+      title: Text('Fiche $store'),
       bottom: progress < 100
           ? PreferredSize(
               preferredSize: const Size.fromHeight(3),
@@ -77,9 +89,9 @@ class _PlayListingPageState extends State<PlayListingPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Nom sur Google Play',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
+              Text(
+                widget.appStore ? 'Nom sur l’App Store' : 'Nom sur Google Play',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
               ),
               Text(
                 title,
@@ -92,7 +104,7 @@ class _PlayListingPageState extends State<PlayListingPage> {
               ),
               const SizedBox(height: 3),
               Text(
-                'Package · ${widget.packageName}',
+                '${widget.appStore ? 'Identifiant' : 'Package'} · ${widget.packageName}',
                 style: const TextStyle(fontSize: 12),
               ),
             ],
