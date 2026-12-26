@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 import publish_exercises as exercises
 import verify_release as release
+from parent_downloads import render_page
+from publish_apk import TEMPLATE
 
 
 class ReleaseTest(unittest.TestCase):
@@ -35,7 +37,7 @@ class ReleaseTest(unittest.TestCase):
         }
         for name in (self.filename, "familly-mdm.apk"):
             (self.folder / name).write_bytes(content)
-        (self.folder / "index.html").write_text(f"/familly-mdm.apk /provision.png {digest} 42")
+        (self.folder / "index.html").write_text(render_page(TEMPLATE, self.data))
         (self.folder / "provision.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         shutil.copytree(self.site / "exercises", self.folder / "exercises")
         env = patch.dict(os.environ, {"ANDROID_HOME": str(self.folder)})
@@ -84,6 +86,12 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "empreinte"):
                 self.verify()
             path.write_bytes(content)
+
+    def test_requires_an_iphone_download(self):
+        page = self.folder / "index.html"
+        page.write_text(page.read_text().replace(release.IOS_PROJECT, "#"))
+        with self.assertRaisesRegex(ValueError, "iPhone"):
+            self.verify()
 
     def test_release_requires_matching_exercise_catalog(self):
         catalog = self.folder / "exercises/v1/catalog.json"

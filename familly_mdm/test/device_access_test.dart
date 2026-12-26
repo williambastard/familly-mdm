@@ -114,14 +114,20 @@ void main() {
     await tap(tester, 'Annuler');
     await tap(tester, 'Bloquer l’accès');
     await tap(tester, 'Téléphone 1');
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    // Hidden apps do not render the dialog's dismissal until frames resume.
+    for (final status in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(status);
+    }
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(commands, isEmpty);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
   });
 
   testWidgets('Le relais familial est requis pour envoyer la commande', (

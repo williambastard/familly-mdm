@@ -11,6 +11,8 @@ final class ParentController {
   private var operation: String?
   private var changingAccess: Bool { operation == "remove" || operation == "relay" }
   private var screenRead: Task<Data?, Error>?
+  private var subscriptions = [String: Task<String?, Error>]()
+  private var requestTags = [String: String]()
   private var expiresAt: TimeInterval = 0
   private var expiry: Task<Void, Never>?
   private let uptime: () -> TimeInterval
@@ -31,11 +33,17 @@ final class ParentController {
   func lock() {
     generation += 1
     screenRead?.cancel()
+    cancelSubscriptions()
     expiry?.cancel()
     expiry = nil
     session = nil
     push.cancel()
     pushStatus = ""
+  }
+
+  private func cancelSubscriptions() {
+    for subscription in subscriptions.values { subscription.cancel() }
+    requestTags.removeAll()
   }
 
   private func open(_ newSession: ParentStore.Session) {
@@ -66,6 +74,7 @@ final class ParentController {
       "configured": store.configured, "parent": true, "parentOnly": true,
       "admin": data != nil, "owner": false, "guarded": false,
       "relay": data?.relay != nil, "server": data?.relay?.server ?? "",
+      "syncSeconds": data?.syncSeconds ?? ParentRelay.defaultSyncSeconds,
       "pushEnabled": data?.push?.enabled == true, "pushStatus": pushStatus,
       "children": data?.inbox.children ?? [], "requests": data?.inbox.requests ?? [],
     ]
@@ -84,10 +93,16 @@ final class ParentController {
     if method == "screenFrame" {
       return try await screenFrame(channel: string("channel"), started: started)
     }
+    if method == "subscribe" {
+      return try await subscribe(channel: string("channel"), started: started)
+    }
     guard operation == nil else { throw ParentError("Une opération est déjà en cours.") }
     operation = method
     defer { operation = nil }
-    if changingAccess { screenRead?.cancel() }
+    if changingAccess {
+      screenRead?.cancel()
+      cancelSubscriptions()
+    }
 
     if method == "create" || method == "unlock" || method == "change" {
       let password = try string("password")
@@ -119,6 +134,11 @@ final class ParentController {
 
     var next = try requireSession(started)
     switch method {
+    case "setSyncSeconds":
+      guard let seconds = arguments["seconds"] as? Int, ParentRelay.syncRange.contains(seconds)
+      else { throw ParentError("Choisissez un délai de 2 à 30 secondes.") }
+      next.data.syncSeconds = seconds
+      cancelSubscriptions()
     case "addChild":
       try next.data.inbox.addChild(name: string("name"), code: string("code"))
       if next.data.push == nil {
@@ -242,6 +262,10 @@ final class ParentController {
       return nil
     case "sync":
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      if let channel = arguments["channel"] as? String {
+        try await sync(channel: channel, relay: relay, started: started)
+        return nil
+      }
       for channel in next.data.inbox.channels {
         try await sync(channel: channel, relay: relay, started: started)
       }
@@ -257,6 +281,26 @@ final class ParentController {
   private func save(_ next: ParentStore.Session) throws {
     try store.save(next)
     session = next
+  }
+
+  private func subscribe(channel: String, started: Int) async throws -> Bool? {
+    let data = try requireSession(started).data
+    guard let relay = data.relay, !changingAccess, subscriptions[channel] == nil
+    else { throw ParentError("Abonnement indisponible.") }
+    let auth = try data.inbox.relayCredential(channel: channel)
+    let seconds = data.syncSeconds ?? ParentRelay.defaultSyncSeconds
+    let tag = requestTags[channel]
+    let client = network === ParentRelay.session ? ParentRelay.subscriptions : network
+    let read = Task {
+      try await relay.subscribe(channel: channel, auth: auth, tag: tag, seconds: seconds, session: client)
+    }
+    subscriptions[channel] = read
+    defer { subscriptions[channel] = nil }
+    let signal = try await read.value
+    let active = try requireSession(started).data
+    guard !read.isCancelled, active.relay?.server == relay.server, active.inbox.channels.contains(channel)
+    else { throw CancellationError() }
+    return signal.map { $0 != requestTags[channel] }
   }
 
   private func screenFrame(channel: String, started: Int) async throws -> ParentInbox.ScreenFrame? {
@@ -334,7 +378,10 @@ final class ParentController {
 
   private func sync(channel: String, relay: ParentRelay, started: Int) async throws {
     let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
-    let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
+    var tag: String?
+    let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network) {
+      tag = $0
+    }
     var next = try requireSession(started)
     var requested = Set<String>()
     var inventoryChanged = false
@@ -373,16 +420,14 @@ final class ParentController {
     }
 
     if let settings = try next.data.inbox.deviceSettingsCommand(channel: channel) {
-      let deliveredSettings = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
-      if !deliveredSettings.contains(where: { next.data.inbox.deviceSettingsVersion($0, channel: channel) == settings.version }) {
+      if !deliveredPolicies.contains(where: { next.data.inbox.deviceSettingsVersion($0, channel: channel) == settings.version }) {
         try await relay.put(channel: channel, id: settings.id, message: settings.message, auth: auth, session: network)
         _ = try requireSession(started)
       }
     }
 
     let answers = next.data.inbox.answers(channel: channel)
-    guard !answers.isEmpty else { return }
-    let delivered = try await Set(relay.get(channel: channel, direction: "answers", auth: auth, session: network))
+    let delivered = Set(deliveredPolicies)
     for answer in answers.reversed() {
       // Reuse the original answer after a relay restart to preserve the expiry date.
       if answer.sent && (!requested.contains(answer.id) || delivered.contains(answer.message)) { continue }
@@ -396,5 +441,6 @@ final class ParentController {
       }
     }
     _ = try requireSession(started)
+    requestTags[channel] = tag
   }
 }

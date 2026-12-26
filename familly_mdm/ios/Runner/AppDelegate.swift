@@ -67,13 +67,13 @@ import UserNotifications
       case "state":
         reply(parent.state())
       default:
-        let frameRead = call.method == "screenFrame"
-        guard frameRead || operation == nil else {
+        let readOnly = call.method == "screenFrame" || call.method == "subscribe"
+        guard readOnly || operation == nil else {
           reply(FlutterError(code: "mdm", message: "Une opération est déjà en cours.", details: nil))
           return
         }
         let task = Task { @MainActor in
-          defer { if !frameRead { operation = nil } }
+          defer { if !readOnly { operation = nil } }
           do {
             try Task.checkCancellation()
             let value = try await parent.handle(call.method, call.arguments as? [String: Any] ?? [:])
@@ -89,8 +89,8 @@ import UserNotifications
             reply(FlutterError(code: "mdm", message: message, details: nil))
           }
         }
-        // ParentController owns and cancels its separate, bounded screen read on lock.
-        if !frameRead { operation = task }
+        // ParentController owns and cancels the independent reads on lock.
+        if !readOnly { operation = task }
       }
     }
   }

@@ -11,6 +11,7 @@ struct ParentData: Codable {
   var inbox = ParentInbox()
   var relay: ParentRelay? = .defaultValue
   var push: PushPreference?
+  var syncSeconds: Int?
 }
 
 struct PushPreference: Codable {

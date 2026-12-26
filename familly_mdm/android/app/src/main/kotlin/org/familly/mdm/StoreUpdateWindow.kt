@@ -24,6 +24,8 @@ internal class StoreUpdateWindow(private val context: Context) {
     companion object {
         const val EXPIRE = "org.familly.mdm.EXPIRE_STORE_UPDATES"
         private const val BASELINE = "installed"
+        private const val PENDING = "pending"
+        private const val FAILURES = "failures"
     }
 
     private val state = context.getSharedPreferences("store_updates", Context.MODE_PRIVATE)
@@ -34,6 +36,8 @@ internal class StoreUpdateWindow(private val context: Context) {
         Intent(context, PlayInstallGateReceiver::class.java).setAction(EXPIRE),
         PendingIntent.FLAG_IMMUTABLE)
     val active get() = state.contains(BASELINE)
+    val warning get() = if (state.getStringSet(FAILURES, null).isNullOrEmpty()) null
+        else "Android a refusé la suspension d’une application. Vérifiez la liste des applications."
 
     fun eligible(rule: AutomaticUpdates, protected: Boolean) = rule.permitsStoreUpdates(
         protected, context.getSystemService(PowerManager::class.java).isInteractive,
@@ -54,13 +58,15 @@ internal class StoreUpdateWindow(private val context: Context) {
             // Backup if the service dies. The normal close happens on SCREEN_ON.
             context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 30 * 60_000L, alarm)
-            if (context.getSystemService(PowerManager::class.java).isInteractive) {
+            if (context.getSystemService(PowerManager::class.java).isInteractive ||
+                !context.getSystemService(BatteryManager::class.java).isCharging) {
                 close(true)
                 return
             }
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
-            check(context.getSystemService(UserManager::class.java)
-                .hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY))
+            val users = context.getSystemService(UserManager::class.java)
+            check(!users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
+                users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY))
         } catch (e: Exception) {
             close(true)
             throw e
@@ -73,14 +79,26 @@ internal class StoreUpdateWindow(private val context: Context) {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
             check(context.getSystemService(UserManager::class.java)
                 .hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS))
-            // Recover even when Android missed a broadcast or restarted the process.
-            for ((name, identity) in inventory()) if (identity !in before) checkNewPackage(name)
+            // A store may commit an already-open session after the screen wakes.
+            val sessions = pm.packageInstaller.allSessions.mapNotNull { it.appPackageName }.toSet()
+            val after = inventory()
+            val pending = state.getStringSet(PENDING, emptySet()).orEmpty()
+            for ((name, identity) in after) {
+                if (identity !in before || name in pending) checkNewPackage(name)
+            }
+            check(state.edit().putStringSet(PENDING, sessions - after.keys).commit())
         }
         check(state.edit().remove(BASELINE).commit())
         context.getSystemService(AlarmManager::class.java).cancel(alarm)
     }
 
-    fun checkNewPackage(name: String) {
+    fun packageAdded(name: String) {
+        val pending = state.getStringSet(PENDING, null).orEmpty()
+        if (active || name in pending) checkNewPackage(name)
+        if (name in pending) state.edit().putStringSet(PENDING, pending - name).apply()
+    }
+
+    private fun checkNewPackage(name: String) {
         if (name == context.packageName) return
         val app = try {
             pm.getApplicationInfo(name, 0)
@@ -91,9 +109,14 @@ internal class StoreUpdateWindow(private val context: Context) {
         if (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
             pm.getInstallerPackageName(name) == context.packageName || pm.isPackageSuspended(name)) return
         // A newly installed app stays unavailable until a parent enables it in Applications.
-        if (dpm.setPackagesSuspended(admin, arrayOf(name), true).isNotEmpty()) {
-            Log.e("FamillyMDM", "Android a refusé la suspension d’une nouvelle application.")
-            error("Vérifiez les applications installées avant de rendre le téléphone.")
+        val suspended = runCatching { dpm.setPackagesSuspended(admin, arrayOf(name), true).isEmpty() }
+            .getOrDefault(false)
+        val failed = state.getStringSet(FAILURES, null).orEmpty()
+        if (!suspended) {
+            Log.e("FamillyMDM", "Suspension d’une nouvelle application refusée.")
+            state.edit().putStringSet(FAILURES, failed + name).apply()
+        } else if (name in failed) {
+            state.edit().putStringSet(FAILURES, failed - name).apply()
         }
     }
 }

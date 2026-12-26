@@ -4,7 +4,9 @@ Familly MDM a besoin du rôle Android *Device Owner* pour administrer tout le t�
 
 **Commencez sur un appareil de test Android 10 ou ultérieur.** Gardez le téléphone en main jusqu’à la création du mot de passe administrateur. Celui qui effectue cette étape initiale contrôle les réglages. Conservez le mot de passe en lieu sûr. Retirer un gestionnaire de l’appareil ou reprendre une configuration interrompue peut nécessiter un retour aux paramètres d’usine, qui efface les données. Sauvegardez-les au préalable.
 
-**Attention à la création du compte.** Le nettoyage initial est activé par défaut sur un appareil entièrement géré. Il désinstalle les applications utilisateur non indispensables avec leurs données et masque certaines applications système. Le Play Store reste installé. Décochez **Nettoyer ce téléphone** avant de créer le compte pour conserver les applications. Consultez les [réglages du téléphone de l’enfant](../README.md#préparer-le-téléphone-de-lenfant).
+**Avant l’inscription ou la mise à jour**, vérifiez que les données mobiles sont actives. La gestion complète verrouille les réglages du réseau mobile même si les données sont déjà coupées.
+
+**Attention à la création du compte.** Le nettoyage initial est activé par défaut sur un appareil entièrement géré. Il désinstalle les applications utilisateur non indispensables avec leurs données et masque certaines applications système. Le Play Store, les galeries et les appareils photo reconnus restent installés. Décochez **Nettoyer ce téléphone** avant de créer le compte pour conserver les applications. Consultez les [réglages du téléphone de l’enfant](../README.md#préparer-le-téléphone-de-lenfant).
 
 ## Utiliser un QR au premier démarrage
 
@@ -45,6 +47,9 @@ Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge
 
 ## Vérifier la protection
 
+- Dans les paramètres Android, vérifiez que la réinitialisation d’usine et la remise à zéro du réseau sont indisponibles. Ne confirmez aucun effacement.
+- Avec une SIM active, vérifiez que le mode avion et la coupure des données mobiles sont bloqués dans les paramètres et les raccourcis, écran verrouillé puis déverrouillé. Refaites le test après redémarrage. Vérifiez les avertissements dans **Espace parent → Réglages**.
+- Prenez une photo de test et ouvrez-la depuis Photos ou Galerie. Vérifiez que la désinstallation est bloquée et que l’application ne figure pas parmi les applications à suspendre. Sur un téléphone mis à jour, vérifiez aussi qu’une galerie précédemment masquée par Familly est de nouveau visible.
 - Dans **Espace parent → Applications**, vérifiez le bilan du nettoyage. Contrôlez aussi la présence du Play Store, de l’application Téléphone et du clavier.
 - Pour un essai court, choisissez une minute dans **Réglages → Temps d’écran**. Ajoutez un numéro de test autorisé, activez les exercices et choisissez un niveau et un bonus. Accordez le rôle de redirection dans **Activer les appels autorisés** avant de confier l’appareil.
 - Quittez la session parent. Laissez une autre application ouverte, éteignez l’écran quelques instants, puis rallumez-le. Vérifiez le décompte et l’apparition de **Time Out !** une fois la minute utilisée. Les touches Accueil, Retour et Applications récentes doivent laisser le téléphone bloqué. Vérifiez les appels avec un correspondant consentant, sans appeler de numéro d’urgence.

@@ -42,6 +42,7 @@ class PlayAttemptService : AccessibilityService() {
                 ScreenTime.allowedDuringTimeout(context) != null) return@execute
             val policy = FamilyPolicy(context)
             runCatching { policy.expirePlayInstallWindow() }
+            if (policy.alreadyUpdatable(name)) return@execute
             if (name.isNotEmpty() && ApkQueue(context).list().any {
                     it["source"] == "play" && it["packageName"] == name && it["status"] == "approved"
                 }) {
@@ -86,54 +87,58 @@ class PlaySyncJob : JobService() {
 
         // All queue and pairing operations use the same serial worker as the app.
         private fun canWatch(context: Context, remote: RemoteApprovals) =
-            remote.linked && remote.relay.configured && ScreenTime.managed(context)
+            remote.linked && remote.relay.configured &&
+                (ScreenTime.managed(context) || MainActivity.foreground != null)
 
         private fun pending(context: Context, remote: RemoteApprovals) =
-            canWatch(context, remote) && FamilyPolicy(context).enabled &&
-                ApkQueue(context).list().any { it["status"] == "pending" }
+            remote.linked && remote.relay.configured && ScreenTime.managed(context) &&
+                FamilyPolicy(context).enabled && ApkQueue(context).list().any { it["status"] == "pending" }
 
-        // Never hold the installer/pairing worker during the long HTTP read. Recheck
-        // the pairing, relay and pending requests before applying a late response.
-        private fun watch(context: Context, remote: RemoteApprovals, tag: String? = null) {
+        // Wait off the policy worker. A missed signal is recovered from the mailbox
+        // version, which advances here only once all commands were processed.
+        private fun watch(context: Context, remote: RemoteApprovals, tag: String? = null,
+                          legacy: List<String>? = null) {
             if (watching || !canWatch(context, remote)) return
             val link = remote.local()
             val server = remote.relay.server
+            val seconds = remote.syncSeconds
             watching = true
             network.execute {
-                val batch = runCatching {
-                    remote.relay.waitForAnswers(link.channel, link.relayCredential, server, tag)
-                }.getOrNull()
+                var next = tag
+                var fallback = false
+                val result = runCatching {
+                    val signal = remote.relay.subscribe(link.channel, "answers", link.relayCredential,
+                        server, tag, seconds)
+                    fallback = signal == null
+                    if (!fallback && signal == tag) null else {
+                        next = signal
+                        remote.relay.get(link.channel, "answers", link.relayCredential, server) {
+                            if (it != null) next = it
+                        }
+                    }
+                }
                 MainActivity.worker.execute handleBatch@{
                     watching = false
                     if (!canWatch(context, remote)) return@handleBatch
-                    if (remote.local().channel != link.channel || remote.relay.server != server) {
+                    fun samePair() = remote.local().channel == link.channel && remote.relay.server == server
+                    if (!samePair()) {
                         watch(context, remote)
                         return@handleBatch
                     }
-                    var next = batch?.tag
-                    if (batch != null && batch.messages.isNotEmpty()) {
-                        if (pending(context, remote)) {
-                            val before = ApkQueue(context).list()
-                            runCatching { remote.applyAnswers(link, batch.messages) }.onFailure { next = null }
-                            if (before != ApkQueue(context).list()) {
-                                main.post { MainActivity.foreground?.requestsChanged() }
-                            }
-                        }
-                        runCatching { remote.applyAccess(link, batch.messages) }.onFailure { next = null }
-                        runCatching { remote.applyUpdates(link, batch.messages) }.onFailure { next = null }
+                    val messages = result.getOrNull()
+                    val success = result.isSuccess && (messages == null || messages == legacy || runCatching {
+                        remote.syncChild(received = messages)
+                    }.isSuccess)
+                    if (messages != null && messages != legacy) {
+                        main.post { MainActivity.foreground?.requestsChanged() }
                     }
-                    // Legacy relays ignore Prefer. Avoid a tight loop on them or on errors.
-                    val delay = when {
-                        batch == null -> 10_000L
-                        next == null -> if (pending(context, remote)) 3_000L else 15_000L
-                        else -> 100L
-                    }
+                    val delay = if (success && !fallback) 100L else remote.syncSeconds * 1000L
                     main.postDelayed({
                         MainActivity.worker.execute {
-                            if (canWatch(context, remote)) {
-                                val same = remote.local().channel == link.channel && remote.relay.server == server
-                                watch(context, remote, if (same) next else null)
-                            }
+                            if (!canWatch(context, remote)) return@execute
+                            if (!samePair()) watch(context, remote)
+                            else watch(context, remote, if (success) next else tag,
+                                if (success && fallback) messages else null)
                         }
                     }, delay)
                 }

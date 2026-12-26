@@ -84,8 +84,8 @@ class FamilyPolicy(private val context: Context) {
         if (!enabled) return@synchronized
         if (playInstall.getString("packageName", null) == name) {
             completeApprovedPlayInstall(name)
-        } else if (storeUpdates.active) {
-            storeUpdates.checkNewPackage(name)
+        } else {
+            storeUpdates.packageAdded(name)
         }
     }
 
@@ -109,6 +109,7 @@ class FamilyPolicy(private val context: Context) {
                 context.getSystemService(TelephonyManager::class.java)?.isDataEnabled == false
         }.getOrDefault(false)
         return listOfNotNull(
+            storeUpdates.warning,
             if (missing.isEmpty()) null else "Restrictions inactives • ${missing.joinToString()}.",
             if (!dataOff) null else "Les données mobiles sont désactivées. Vérifiez la connexion avant de confier le téléphone.",
         ).joinToString("\n")
@@ -182,6 +183,18 @@ class FamilyPolicy(private val context: Context) {
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
         clearPlayInstallWindow()
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun alreadyUpdatable(name: String): Boolean {
+        if (!automaticUpdates.allowed || !guarded || !PlayStore.validPackage(name)) return false
+        return try {
+            val app = pm.getApplicationInfo(name, 0)
+            app.enabled && app.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
+                !dpm.isApplicationHidden(admin, name) && !pm.isPackageSuspended(name)
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
     }
 
     /** Restore only an existing system/Play package. Never open an interactive
@@ -368,7 +381,9 @@ class PlayInstallGateReceiver : BroadcastReceiver() {
         val policy = FamilyPolicy(context)
         when (intent.action) {
             StoreUpdateWindow.EXPIRE -> {
-                policy.closeStoreUpdates()
+                runCatching { policy.closeStoreUpdates() }.onFailure {
+                    Log.e("FamillyMDM", "Rétablissement du blocage des installations impossible.", it)
+                }
                 ScreenTimeService.refresh(context)
             }
             "org.familly.mdm.EXPIRE_PLAY_INSTALL" -> policy.expirePlayInstallWindow()

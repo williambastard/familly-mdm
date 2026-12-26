@@ -7,7 +7,9 @@ import plistlib
 import re
 import sys
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 IOS_PROJECT = "https://github.com/williambastard/familly-mdm/archive/refs/heads/main.zip"
 IPA_NAME = "familly-parent.ipa"
@@ -28,7 +30,10 @@ def ios_version(ipa: Path) -> str:
         for item in (info["CFBundleExecutable"], "embedded.mobileprovision", "_CodeSignature/CodeResources"):
             if not archive.getinfo(folder + item).file_size:
                 raise ValueError("Export iOS incomplet.")
-        return str(info["CFBundleShortVersionString"])
+        version = info["CFBundleShortVersionString"]
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+            raise ValueError("Version iOS invalide.")
+        return version
 
 
 def render_page(template: Path, android: dict, iphone_version: str = "") -> str:
@@ -62,7 +67,8 @@ def prepare_site(site: Path, template: Path, ipa: Path, password_hash: str) -> s
             if not re.fullmatch(r"\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}", password_hash):
                 raise ValueError("Empreinte bcrypt requise.")
             version = ios_version(ipa)
-        except (OSError, ValueError, KeyError, TypeError, BadZipFile, plistlib.InvalidFileException):
+        except (OSError, ValueError, KeyError, TypeError, BadZipFile, RuntimeError,
+                ExpatError, ZlibError, plistlib.InvalidFileException):
             print("IPA désactivée. Vérifiez l’export Familly Parent et FAMILLY_IOS_PASSWORD_HASH.", file=sys.stderr)
     android = json.loads((site / "version.json").read_text(encoding="utf-8"))
     (site / "index.html").write_text(render_page(template, android, version), encoding="utf-8")

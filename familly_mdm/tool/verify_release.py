@@ -15,6 +15,7 @@ from typing import Optional
 
 import publish_exercises as exercises
 import exercise_bank as bank
+from parent_downloads import IPA_NAME, IOS_PROJECT
 from publish_apk import CERTIFICATE, PACKAGE, verify_apk
 
 HOST = "mdm.corevault.fr"
@@ -90,8 +91,21 @@ def verify(folder: Optional[Path]) -> None:
 
     with resource(folder, "") as stream:
         page = stream.read(1024**2)
-    if not all(item in page for item in (b"/familly-mdm.apk", b"/provision.png", digest.encode(), str(code).encode())):
+    if not all(item in page for item in (b'href="/familly-mdm.apk"', b"/provision.png", digest.encode(), str(code).encode())):
         raise ValueError("Page de téléchargement absente ou obsolète.")
+    private = f'href="/{IPA_NAME}"'.encode() in page
+    sources = f'href="{IOS_PROJECT}"'.encode() in page
+    if private == sources or b"{{IOS_" in page:
+        raise ValueError("Lien de téléchargement iPhone absent ou ambigu.")
+    if folder is None:
+        connection = http.client.HTTPSConnection(HOST, timeout=30)
+        try:
+            connection.request("HEAD", "/" + IPA_NAME)
+            with connection.getresponse() as response:
+                if response.status != (401 if private else 404):
+                    raise ValueError("Protection de l’IPA iPhone incorrecte.")
+        finally:
+            connection.close()
     with resource(folder, "provision.png") as stream:
         if stream.read(8) != b"\x89PNG\r\n\x1a\n":
             raise ValueError("Image PNG d’inscription absente ou invalide.")

@@ -94,7 +94,7 @@ class RelayTest(unittest.TestCase):
         status, body, tag = self.wait_answers()
         self.assertEqual((status, body), (200, b"[]"))
         self.assertRegex(tag, '^"[a-f0-9]{64}"$')
-        changed = self.server.boxes.answers_changed
+        changed = self.server.boxes.changed
         wait = changed.wait
         started = threading.Event()
 

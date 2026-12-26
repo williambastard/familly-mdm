@@ -255,9 +255,25 @@ void main() {
     final phone = _Phone(configured: false);
     await phone.start(tester);
     expect(find.textContaining('définitivement'), findsOneWidget);
+    expect(find.textContaining('la galerie et l’appareil photo'), findsOneWidget);
     await _tap(tester, 'Nettoyer ce téléphone');
     await _create(tester);
     expect(phone.actions.single.arguments['cleanup'], isFalse);
+  });
+
+  testWidgets('Les réglages signalent les restrictions Android manquantes', (
+    tester,
+  ) async {
+    const warning = 'Restrictions inactives • mode avion.';
+    final phone = _Phone();
+    phone.state['deviceWarning'] = warning;
+    phone.state['guarded'] = false;
+    await phone.start(tester);
+    expect(find.text(warning), findsNothing);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    expect(find.text('Protection à vérifier'), findsOneWidget);
+    expect(find.text(warning), findsOneWidget);
   });
 
   for (final blocked in [false, true]) {

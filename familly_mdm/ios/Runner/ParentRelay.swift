@@ -3,6 +3,8 @@ import Foundation
 /// Installation details travel in encrypted envelopes. Push tokens are sent separately.
 struct ParentRelay: Codable {
   static let defaultOrigin = "https://mdm.corevault.fr"
+  static let defaultSyncSeconds = 5
+  static let syncRange = 2...30
   let server: String
   private let token: String?
 
@@ -49,15 +51,19 @@ struct ParentRelay: Codable {
     return ParentRelay(server: base, token: secret)
   }
 
-  static let session: URLSession = {
+  static let session = makeSession()
+  static let subscriptions = makeSession(listening: true)
+
+  private static func makeSession(listening: Bool = false) -> URLSession {
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
     config.httpCookieStorage = nil
     config.urlCredentialStorage = nil
     config.timeoutIntervalForRequest = 7
-    config.timeoutIntervalForResource = 15
+    config.timeoutIntervalForResource = listening ? 40 : 15
+    if listening { config.httpMaximumConnectionsPerHost = 10 }
     return URLSession(configuration: config)
-  }()
+  }
 
   private static func validID(_ value: String) -> Bool {
     value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -67,12 +73,27 @@ struct ParentRelay: Codable {
     (1...maxBytes).contains(text.utf8.count) && text.utf8.allSatisfy { $0 < 128 }
   }
 
-  func get(channel: String, direction: String, auth: String = "", session: URLSession = ParentRelay.session) async throws -> [String] {
+  private static func validTag(_ tag: String) -> Bool {
+    tag.range(of: #"\A"[0-9a-f]{64}"\z"#, options: .regularExpression) != nil
+  }
+
+  func subscribe(channel: String, auth: String, tag: String?, seconds: Int,
+                 session: URLSession = ParentRelay.subscriptions) async throws -> String? {
+    guard Self.validID(channel), Self.syncRange.contains(seconds),
+      tag.map(Self.validTag) ?? true else { throw ParentError("Abonnement invalide.") }
+    var current: String?
+    _ = try await exchange("/v1/\(channel)/pub/sub/requests", channel: channel, auth: auth,
+      message: nil, session: session, wait: seconds, previous: tag) { current = $0 }
+    return current
+  }
+
+  func get(channel: String, direction: String, auth: String = "", session: URLSession = ParentRelay.session,
+           onTag: (String?) -> Void = { _ in }) async throws -> [String] {
     guard Self.validID(channel), direction == "requests" || direction == "answers" else {
       throw ParentError("Canal de communication invalide.")
     }
     guard let data = try await exchange("/v1/\(channel)/\(direction)", channel: channel, auth: auth,
-      message: nil, session: session),
+      message: nil, session: session, onTag: onTag),
       let messages = try? JSONDecoder().decode([String].self, from: data),
       messages.count <= Self.maxMessages, messages.allSatisfy(Self.validMessage)
     else { throw ParentError("Réponse du relais invalide ou trop volumineuse.") }
@@ -104,12 +125,18 @@ struct ParentRelay: Codable {
   }
 
   private func exchange(
-    _ route: String, channel: String, auth: String, message: String?, session: URLSession, screen: Bool = false
+    _ route: String, channel: String, auth: String, message: String?, session: URLSession, screen: Bool = false,
+    wait: Int? = nil, previous: String? = nil, onTag: (String?) -> Void = { _ in }
   ) async throws -> Data? {
     guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: screen ? 3 : 7)
     let credential = token.map { "Bearer \($0)" } ?? "Familly \(auth.isEmpty ? channel : auth)"
     request.setValue(credential, forHTTPHeaderField: "Authorization")
+    if let wait {
+      request.timeoutInterval = TimeInterval(wait + 7)
+      request.setValue("wait=\(wait)", forHTTPHeaderField: "Prefer")
+      request.setValue(previous, forHTTPHeaderField: "If-None-Match")
+    }
     if screen {
       request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
       request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
@@ -129,6 +156,16 @@ struct ParentRelay: Codable {
       guard let http = response as? HTTPURLResponse else { throw invalid }
       if http.statusCode == 401 || http.statusCode == 403 {
         throw ParentError("Le relais a refusé le jeton.")
+      }
+      let tag = http.value(forHTTPHeaderField: "ETag").flatMap { Self.validTag($0) ? $0 : nil }
+      if wait != nil {
+        switch http.statusCode {
+        case 304 where previous != nil: onTag(previous)
+        case 204 where tag != nil && tag != previous: onTag(tag)
+        case 404, 429: break // Legacy or saturated relay. Fall back to periodic reads.
+        default: throw invalid
+        }
+        return nil
       }
       if http.statusCode == 503 && route.contains("/push/") {
         throw ParentError("Les notifications Apple sont indisponibles sur ce relais.")
@@ -150,6 +187,7 @@ struct ParentRelay: Codable {
       }
       try Task.checkCancellation()
       if screen && data.count < 37 { throw invalid }
+      onTag(tag)
       return data
     } catch let error as ParentError {
       throw error

@@ -20,8 +20,9 @@ class FamilyRelayTest {
     private val config by lazy { folder.root.resolve("relay.conf") }
     private lateinit var connection: TestConnection
     private var status = 204
+    private var etag: String? = null
     private fun relay() = FamilyRelay(config) { url ->
-        TestConnection(url, status).also { connection = it }
+        TestConnection(url, status, etag).also { connection = it }
     }
 
     @Test fun secretCanOnlyBeReusedWithTheSameBase() {
@@ -107,27 +108,52 @@ class FamilyRelayTest {
         assertFalse(::connection.isInitialized)
     }
 
-    @Test fun waitsOnlyForAuthenticatedAnswersOnTheOriginalRelay() {
+    @Test fun listensOnlyOnTheOriginalAuthenticatedRelayForBothDirections() {
         val tag = "\"" + "b".repeat(64) + "\""
         val client = relay()
         client.configure(base, "")
         val auth = "a".repeat(64)
         status = 304
+        for (invalid in listOf("$tag\n", "old", "a".repeat(64))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                client.subscribe(id, "answers", auth, base, invalid, 5)
+            }
+        }
+        for (invalid in listOf(0, 1, 31)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                client.subscribe(id, "requests", auth, base, tag, invalid)
+            }
+        }
         assertThrows(IllegalArgumentException::class.java) {
-            client.waitForAnswers(id, auth, base, "$tag\n")
+            client.subscribe(id, "push", auth, base, tag, 5)
         }
         assertThrows(IllegalStateException::class.java) {
-            client.waitForAnswers(id, auth, "https://other.example", tag)
+            client.subscribe(id, "answers", auth, "https://other.example", tag, 5)
         }
         assertFalse(::connection.isInitialized)
-        assertEquals(FamilyRelay.Answers(emptyList(), tag), client.waitForAnswers(id, auth, base, tag))
-        assertEquals("$base/v1/$id/answers", connection.url.toString())
-        assertEquals("Familly $auth", connection.getRequestProperty("Authorization"))
-        assertEquals("wait=20", connection.getRequestProperty("Prefer"))
-        assertEquals(tag, connection.getRequestProperty("If-None-Match"))
-        assertTrue(connection.readTimeout > 20_000)
-        assertTrue(connection.closed)
-        assertThrows(IllegalStateException::class.java) { client.waitForAnswers(id, auth, base, null) }
+        for ((box, seconds) in listOf("requests" to 2, "answers" to 30)) {
+            assertEquals(tag, client.subscribe(id, box, auth, base, tag, seconds))
+            assertEquals("$base/v1/$id/pub/sub/$box", connection.url.toString())
+            assertEquals("Familly $auth", connection.getRequestProperty("Authorization"))
+            assertEquals("wait=$seconds", connection.getRequestProperty("Prefer"))
+            assertEquals(tag, connection.getRequestProperty("If-None-Match"))
+            assertTrue(connection.readTimeout > seconds * 1000)
+            assertTrue(connection.closed)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            client.subscribe(id, "answers", auth, base, null, 5)
+        }
+        status = 204
+        etag = "bad tag"
+        assertThrows(IllegalStateException::class.java) {
+            client.subscribe(id, "answers", auth, base, null, 5)
+        }
+        etag = tag
+        assertEquals(tag, client.subscribe(id, "answers", auth, base, null, 5))
+        for (code in listOf(404, 429)) {
+            status = code
+            assertEquals(null, client.subscribe(id, "requests", auth, base, tag, 5))
+        }
     }
 
     @Test fun rejectRedirectsAuthFailuresAndUnboundedResponses() {
@@ -144,7 +170,7 @@ class FamilyRelayTest {
         }
     }
 
-    private class TestConnection(url: URL, private val status: Int) : HttpsURLConnection(url) {
+    private class TestConnection(url: URL, private val status: Int, private val etag: String?) : HttpsURLConnection(url) {
         val sent = ByteArrayOutputStream()
         val sentLength get() = fixedContentLength
         var closed = false
@@ -153,6 +179,7 @@ class FamilyRelayTest {
         override fun usingProxy() = false
         override fun getOutputStream() = sent
         override fun getResponseCode() = status
+        override fun getHeaderField(name: String): String? = if (name == "ETag") etag else null
         override fun getContentLengthLong() = Long.MAX_VALUE
         override fun getInputStream(): Nothing = throw AssertionError("Unexpected response read")
         override fun getCipherSuite() = "stub"

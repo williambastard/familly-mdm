@@ -26,8 +26,15 @@ MAX_BYTES = 8192
 MAX_PER_BOX = 32
 MAX_TOTAL = 2048
 ANSWER_WAIT_SECONDS = 20
+DEFAULT_WAIT_SECONDS = 5
+MAX_WAIT_SECONDS = 30
 TTL = 7 * 24 * 60 * 60
 ROUTE = re.compile(r"/v1/([0-9a-f]{32})/(requests|answers|push)(?:/([0-9a-f]{32}))?")
+SUBSCRIBE = re.compile(r"/v1/([0-9a-f]{32})/pub/sub/(requests|answers)")
+ETAG = re.compile(r'"[0-9a-f]{64}"')
+# These fixed IDs carry inventory, settings and access receipts, never installation requests.
+REPORTS = {"00000000000000000000000000000001", "00000000000000000000000000000002",
+           "ac000000000000000000000000000001"}
 
 SCREEN_ROUTE = re.compile(r"/v1/([0-9a-f]{32})/screen(/viewer)?")
 SCREEN_TYPE = "application/octet-stream"
@@ -119,7 +126,7 @@ class Mailboxes:
         self.clock = clock
         self.notifier = notifier
         self.lock = threading.Lock()
-        self.answers_changed = threading.Condition(self.lock)
+        self.changed = threading.Condition(self.lock)
         self.wait_slots = threading.BoundedSemaphore(32)
         self.closed = False
         self.db = sqlite3.connect(database, check_same_thread=False)
@@ -229,28 +236,27 @@ class Mailboxes:
             """, (channel, device, provider, token, now))
             return 204
 
-    def put(self, box, message_id, text):
-        devices = []
+    def _store(self, box, message_id, text):
         with self.lock, self.db:
             now = self.clock()
             self._expire(now)
             self.position += 1
             # Waiters cannot read until this transaction releases the lock. Wake
             # for replacements too, since an earlier envelope can be invalid.
-            if box.endswith("/answers"):
-                self.answers_changed.notify_all()
+            self.changed.notify_all()
             changed = self.db.execute(
                 "UPDATE messages SET body=?, written=?, position=? WHERE box=? AND id=?",
                 (text, now, self.position, box, message_id),
             )
             if changed.rowcount:
-                return  # A child sync re-encrypts the same request every time.
+                return []  # Replacements wake subscribers without another installation alert.
             seq = self.db.execute(
                 "INSERT INTO messages(box,id,body,written,position) VALUES(?,?,?,?,?)",
                 (box, message_id, text, now, self.position),
             ).lastrowid
             channel, _, direction = box.partition("/")
-            if direction == "requests":
+            devices = []
+            if direction == "requests" and message_id not in REPORTS:
                 unanswered = self.db.execute(
                     "SELECT 1 FROM messages WHERE box=? AND id=?",
                     (channel + "/answers", message_id),
@@ -277,8 +283,18 @@ class Mailboxes:
                 DELETE FROM messages WHERE seq IN
                 (SELECT seq FROM messages ORDER BY position DESC LIMIT -1 OFFSET ?)
             """, (MAX_TOTAL,))
+            return devices
 
+    def put(self, box, message_id, text):
+        devices = self._store(box, message_id, text)
         # A Redis outage must not roll back a request or hold the SQLite lock.
+        if self.notifier is None:
+            return
+        try:
+            self.notifier.publish("familly:sync:" + box, "changed")
+        except Exception:
+            print("Publication Redis indisponible, message enregistré.", file=sys.stderr)
+        channel = box.partition("/")[0]
         for (device,) in devices:
             key = f"familly:push:{channel}:{device}"
             try:
@@ -299,32 +315,61 @@ class Mailboxes:
             "SELECT body FROM messages WHERE box=? ORDER BY position DESC", (box,)
         )]
 
-    def wait_answers(self, box, previous):
-        deadline = time.monotonic() + ANSWER_WAIT_SECONDS
+    def _snapshot(self, box):
+        with self.db:
+            self._expire(self.clock())
+            body = json.dumps(self._messages(box)).encode("ascii")
+        return body, '"' + hashlib.sha256(body).hexdigest() + '"'
+
+    def snapshot(self, box):
+        with self.lock:
+            return self._snapshot(box)
+
+    def wait_for_change(self, box, previous, seconds):
+        deadline = time.monotonic() + seconds
         if not self.wait_slots.acquire(blocking=False):
             return 429, b"", None
         try:
-            with self.answers_changed:
+            if self.notifier is not None and previous:
+                try:
+                    with self.notifier.pubsub() as subscription:
+                        subscription.subscribe("familly:sync:" + box)
+                        # Check SQLite after SUBSCRIBE is acknowledged. A PUT before
+                        # the acknowledgement is then visible even if its signal was lost.
+                        ack = subscription.get_message(timeout=1)
+                        if ack and ack["type"] == "subscribe":
+                            while True:
+                                with self.lock:
+                                    if self.closed:
+                                        return 503, b"", None
+                                    body, tag = self._snapshot(box)
+                                if previous != tag:
+                                    return 200, body, tag
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0:
+                                    return 304, b"", tag
+                                subscription.get_message(timeout=remaining)
+                except Exception:
+                    # The single relay can still wake its local subscribers.
+                    pass
+            with self.changed:
                 while not self.closed:
-                    with self.db:
-                        self._expire(self.clock())
-                        body = json.dumps(self._messages(box)).encode("ascii")
-                    tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                    body, tag = self._snapshot(box)
                     if previous != tag:
                         return 200, body, tag
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return 304, b"", tag
                     # Atomically release the lock while waiting for the next PUT.
-                    self.answers_changed.wait(remaining)
+                    self.changed.wait(remaining)
                 return 503, b"", None
         finally:
             self.wait_slots.release()
 
     def close(self):
-        with self.answers_changed:
+        with self.changed:
             self.closed = True
-            self.answers_changed.notify_all()
+            self.changed.notify_all()
             self.db.close()
 
     def poll(self, channel, device):
@@ -447,7 +492,8 @@ class Handler(BaseHTTPRequestHandler):
         screen = SCREEN_ROUTE.fullmatch(self.path)
         if self.command == "DELETE" and not screen:
             return self.reply(501)
-        route = ROUTE.fullmatch(self.path)
+        subscribe = SUBSCRIBE.fullmatch(self.path) if self.command == "GET" else None
+        route = subscribe or ROUTE.fullmatch(self.path)
         if not screen and not route:
             return self.reply(404)
         channel = screen[1] if screen else route[1]
@@ -455,6 +501,21 @@ class Handler(BaseHTTPRequestHandler):
         authorized = len(auth) == 1 and auth[0].isascii() and self.server.authorize(channel, auth[0])
         if not authorized:
             return self.reply(401)
+
+        if subscribe:
+            preferences = self.headers.get_all("Prefer", [f"wait={DEFAULT_WAIT_SECONDS}"])
+            tags = self.headers.get_all("If-None-Match", [])
+            if ("Transfer-Encoding" in self.headers or
+                    self.headers.get_all("Content-Length", []) not in ([], ["0"]) or
+                    len(tags) > 1 or (tags and not ETAG.fullmatch(tags[0])) or
+                    len(preferences) != 1 or not re.fullmatch(r"wait=[1-9][0-9]?", preferences[0])):
+                return self.reply(400)
+            seconds = int(preferences[0][5:])
+            if seconds > MAX_WAIT_SECONDS:
+                return self.reply(400)
+            status, _, tag = self.server.boxes.wait_for_change(
+                channel + "/" + subscribe[2], self.headers.get("If-None-Match"), seconds)
+            return self.reply(204 if status == 200 else status, etag=tag)
 
         if screen:
             try:
@@ -479,10 +540,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, b"request", "text/plain") if message else self.reply(204)
         if self.command == "GET":
             if route[2] == "answers" and self.headers.get("Prefer") == "wait=20":
-                status, body, tag = self.server.boxes.wait_answers(box, self.headers.get("If-None-Match"))
+                status, body, tag = self.server.boxes.wait_for_change(
+                    box, self.headers.get("If-None-Match"), ANSWER_WAIT_SECONDS)
                 return self.reply(status, body, etag=tag)
-            messages = self.server.boxes.get(box)
-            return self.reply(200, json.dumps(messages).encode("ascii"))
+            body, tag = self.server.boxes.snapshot(box)
+            return self.reply(200, body, etag=tag)
 
         size = self.body_size("text/plain", MAX_BYTES)
         if size is None:

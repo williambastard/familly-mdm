@@ -20,7 +20,7 @@ L’application `familly-mdm-apk` du projet `mdm`, environnement `production`, u
 | Dockerfile Location | `/Dockerfile` |
 | Domaine | `https://mdm.corevault.fr` |
 | Port interne | `8080` |
-| Contrôle de santé | Intégré au Dockerfile, vérifie `/version.json` et une route du relais via Caddy |
+| Contrôle de santé | Intégré au Dockerfile, vérifie `/`, `/version.json` et une route du relais via Caddy |
 | Auto deploy | [Deploy on push (webhooks)](https://coolify.io/docs/applications/sources/github/auto-deploy) |
 | Preview deployments | Désactivés |
 | Build secrets | Docker BuildKit secrets |
@@ -64,13 +64,31 @@ Interrogez une route valide sans jeton, avec un canal fictif.
 curl -sS -o /dev/null -w '%{http_code}\n' https://mdm.corevault.fr/v1/00000000000000000000000000000000/requests
 ```
 
-Le résultat attendu est `401`. Le chemin incomplet `/v1/` renvoie `404`. En cas de `502`, vérifiez les journaux de démarrage, la valeur de `FAMILLY_RELAY_UPSTREAM` et les droits d’écriture dans `/data`. Dans le terminal du conteneur, `python -EBs /app/healthcheck.py` contrôle les deux routes utilisées par Docker. Un `503` lors de l’inscription aux alertes indique un problème de Redis sur Android ou de configuration APNs sur iPhone.
+Le résultat attendu est `401`. Le chemin incomplet `/v1/` renvoie `404`. En cas de `502`, vérifiez les journaux de démarrage, la valeur de `FAMILLY_RELAY_UPSTREAM` et les droits d’écriture dans `/data`. Dans le terminal du conteneur, `python -EBs /app/healthcheck.py` contrôle la page, le manifeste Android et le relais. Un `503` lors de l’inscription aux alertes indique un problème de Redis sur Android ou de configuration APNs sur iPhone.
+
+## Diffuser Familly Parent sur iPhone
+
+Le serveur Linux construit l’APK. L’IPA de **Familly Parent** est exportée séparément sur un Mac, avec un profil Apple qui inclut les [iPhone enregistrés](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices). Le profil embarqué contient les identifiants de ces appareils. Gardez l’IPA hors de Git et réservez le mot de passe de téléchargement aux parents concernés.
+
+1. Depuis `familly_mdm/` sur le Mac, exécutez les commandes suivantes. Vérifiez que le profil est à jour et que le dossier d’export contient une seule IPA.
+
+   ```sh
+   flutter build ipa --release --export-method development
+   mkdir -p build/ios/parent
+   cp build/ios/ipa/*.ipa build/ios/parent/familly-parent.ipa
+   ```
+
+2. Dans Coolify, montez le dossier contenant uniquement `familly-parent.ipa` en lecture seule sous `/srv/ios` dans le service du site. L’UID 65534 doit pouvoir lire le fichier. Avec Docker Compose, le montage de `./build/ios/parent` est déjà prévu. Ne placez aucun fichier iOS dans `/srv/release`.
+3. Créez un mot de passe de téléchargement distinct des comptes de l’application. Lancez `caddy hash-password` en mode interactif et copiez uniquement [l’empreinte bcrypt](https://caddyserver.com/docs/caddyfile/directives/basic_auth) dans `FAMILLY_IOS_PASSWORD_HASH`. Choisissez **Runtime** et **Literal** dans Coolify pour conserver les caractères `$`. Avec Compose, utilisez des guillemets simples dans le fichier `.env`.
+4. Redémarrez le service derrière HTTPS. Le site vérifie la structure de l’export et l’identifiant `org.familly.mdm.parent` au démarrage. Il affiche la version de l’IPA indépendamment de celle de l’APK. Sans fichier conforme ou sans empreinte, le bouton propose le projet ZIP à compiler sur Mac et la route IPA renvoie `404`.
+5. Vérifiez que `curl -I https://mdm.corevault.fr/familly-parent.ipa` renvoie `401`, puis que `curl -I -u parent https://mdm.corevault.fr/familly-parent.ipa` renvoie `200` après saisie du mot de passe. Testez [l’installation sur Mac](../README.md#utiliser-familly-parent-sur-iphone) avec un iPhone enregistré. Renouvelez l’export avant l’expiration du profil ou pour ajouter un iPhone, puis redémarrez le service.
 
 ## Première installation
 
 Après activation du domaine, ouvrez [la page de téléchargement](https://mdm.corevault.fr/).
 
-- **Parent** — Téléchargez [l’APK](https://mdm.corevault.fr/familly-mdm.apk), installez-le normalement et choisissez **Parent**. Les mises à jour se font manuellement avec le même lien.
+- **Parent sur Android** — Téléchargez [l’APK](https://mdm.corevault.fr/familly-mdm.apk), installez-le normalement et choisissez **Parent**. Les mises à jour se font manuellement avec le même lien.
+- **Parent sur iPhone** — Sur le Mac, suivez les [instructions de Familly Parent](../README.md#utiliser-familly-parent-sur-iphone).
 - **Enfant** — Utilisez le [QR d’inscription](https://mdm.corevault.fr/provision.png) de la version courante sur un appareil neuf ou déjà réinitialisé. Suivez le [guide de provisionnement](provisionnement.md). Une réinitialisation efface les données. Sauvegardez-les avant toute opération. Vérifiez **Accord parental requis** après la création du compte.
 
 Le QR change avec le fichier signé. Il vise le nom versionné servi par la publication courante. Après un déploiement, rechargez la page avant de scanner le QR. Les téléphones déjà inscrits n’ont pas à le scanner de nouveau.

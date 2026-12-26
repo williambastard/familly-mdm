@@ -12,15 +12,17 @@
 }
 
 (private_ipa) {
-	basic_auth {
-		parent {env.FAMILLY_IOS_PASSWORD_HASH}
+	route {
+		basic_auth {
+			parent {env.FAMILLY_IOS_PASSWORD_HASH}
+		}
+		root * /srv/ios
+		header {
+			Content-Type application/octet-stream
+			Content-Disposition "attachment; filename=familly-parent.ipa"
+		}
+		file_server
 	}
-	root * /srv/ios
-	header {
-		Content-Type application/octet-stream
-		Content-Disposition "attachment; filename=familly-parent.ipa"
-	}
-	file_server
 }
 
 :8080 {

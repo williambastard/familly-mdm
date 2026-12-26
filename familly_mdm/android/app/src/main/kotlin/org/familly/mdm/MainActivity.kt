@@ -30,6 +30,8 @@ class MainActivity : FlutterActivity() {
         internal val worker = Executors.newSingleThreadExecutor()
         private val updateWorker = Executors.newSingleThreadExecutor()
         private val viewerWorker = Executors.newSingleThreadExecutor()
+        // One independent long poll per paired child, outside the serial policy worker.
+        private val subscriptionWorker = Executors.newFixedThreadPool(10)
         private const val PICK_APK = 51
         private const val PARENT_PERMISSION = 52
         private const val SHARE_NOTIFICATION = 53
@@ -98,6 +100,9 @@ class MainActivity : FlutterActivity() {
         permissionRequest?.granted?.let { finishPermission(it) }
         if (awaitingConsent) askScreenConsent()
         ScreenTimeService.refresh(this)
+        worker.execute {
+            if (!parent && !policy.owner && auth.configured) PlaySyncJob.refresh(applicationContext)
+        }
         ExerciseUpdates.refreshIfDue(this)
     }
 
@@ -143,17 +148,19 @@ class MainActivity : FlutterActivity() {
                     ScreenShareService.stop(this)
                     result.success(null)
                 }
-                "screenFrame" -> {
+                "subscribe", "screenFrame" -> {
                     val started = generation
-                    run(result, viewerWorker) {
+                    val subscribe = call.method == "subscribe"
+                    run(result, if (subscribe) subscriptionWorker else viewerWorker) {
                         fun verifyViewer() {
                             check(foreground === this && started == generation && parent) { "Session interrompue." }
                             auth.requireUnlocked()
                         }
                         verifyViewer()
-                        val frame = remote.screenFrame(requireNotNull(call.argument<String>("channel")))
+                        val channel = requireNotNull(call.argument<String>("channel"))
+                        val response = if (subscribe) remote.subscribe(channel) else remote.screenFrame(channel)
                         verifyViewer()
-                        frame
+                        response
                     }
                 }
                 "requestPairCamera" -> requestParentPermission(Manifest.permission.CAMERA, result)
@@ -441,6 +448,7 @@ class MainActivity : FlutterActivity() {
             "appUpdate" to if (updates) ManagedUpdate.snapshot(this) else emptyMap<String, Any>(),
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
+            "syncSeconds" to remote.syncSeconds,
             "screenSharing" to ScreenShareService.active,
             "screenUntilLock" to ScreenShareService.untilLock,
             "screenFailure" to ScreenShareService.failure.orEmpty(),
@@ -522,6 +530,10 @@ class MainActivity : FlutterActivity() {
                     val name = requireNotNull(PlayStore.packageFromLink(string("link"))) {
                         "Utilise le lien d’une fiche Google Play."
                     }
+                    if (policy.alreadyUpdatable(name)) {
+                        sharedPackage = ""
+                        return "alreadyUpdatable"
+                    }
                     queue.submitPlay(name)
                     sharedPackage = ""
                     PlaySyncJob.refresh(applicationContext)
@@ -535,6 +547,7 @@ class MainActivity : FlutterActivity() {
         // No Flutter state, caller-supplied role or Intent can grant an admin session.
         auth.requireUnlocked()
         when (call.method) {
+            "setSyncSeconds" -> return remote.setSyncSeconds(requireNotNull(call.argument<Int>("seconds")))
             "change" -> return auth.changePassword(string("current"), string("password"))
             "relay" -> {
                 val server = string("server")
@@ -549,7 +562,7 @@ class MainActivity : FlutterActivity() {
             return when (call.method) {
                 "enablePush" -> remote.push.enable()
                 "disablePush" -> remote.push.disable()
-                "sync" -> remote.syncParent()
+                "sync" -> remote.syncParent(call.argument<String>("channel"))
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))

@@ -21,7 +21,10 @@ class FamilyRelay internal constructor(
 ) {
     companion object {
         const val DEFAULT_ORIGIN = "https://mdm.corevault.fr"
+        const val DEFAULT_SYNC_SECONDS = 5
+        val syncRange = 2..30
         private val ID = Regex("[0-9a-f]{32}")
+        private val TAG = Regex("\"[0-9a-f]{64}\"")
         private const val MAX_MESSAGES = 32
         private const val MAX_SCREEN = 256 * 1024
         private const val MAX_BYTES = 8192
@@ -68,24 +71,29 @@ class FamilyRelay internal constructor(
         exchange("${route(channel, direction)}/$id", message, auth)
     }
 
-    fun get(channel: String, direction: String, auth: String = channel): List<String> =
-        exchange(route(channel, direction), null, auth)
+    fun get(channel: String, direction: String, auth: String = channel,
+            server: String? = null, onTag: (String?) -> Unit = {}): List<String> =
+        exchange(route(channel, direction), "GET", null, "text/plain", 7000, server, auth) { connection, status ->
+            if (status != 200) throw RelayError("Réponse inattendue du relais (HTTP $status).")
+            readMessages(connection).also { onTag(connection.getHeaderField("ETag")?.takeIf(TAG::matches)) }
+        }
 
-    internal data class Answers(val messages: List<String>, val tag: String?)
-
-    internal fun waitForAnswers(channel: String, auth: String, server: String, tag: String?): Answers {
-        val validTag = Regex("\"[0-9a-f]{64}\"")
-        require(tag == null || validTag.matches(tag))
-        return exchange(route(channel, "answers"), "GET", null, "text/plain", 7000, server, auth,
+    // The signal never contains a command. Only the authenticated mailbox can supply one.
+    // A missing endpoint means the server predates Pub/Sub and requires periodic reads.
+    internal fun subscribe(channel: String, direction: String, auth: String, server: String,
+                           tag: String?, seconds: Int): String? {
+        require(seconds in syncRange && (tag == null || TAG.matches(tag)))
+        return exchange(route(channel, direction, subscribe = true), "GET", null, "text/plain", 7000, server, auth,
             prepare = { connection ->
-                connection.readTimeout = 27_000
-                connection.setRequestProperty("Prefer", "wait=20")
+                connection.readTimeout = (seconds + 7) * 1000
+                connection.setRequestProperty("Prefer", "wait=$seconds")
                 if (tag != null) connection.setRequestProperty("If-None-Match", tag)
             }) { connection, status ->
-            when {
-                status == 304 && tag != null -> Answers(emptyList(), tag)
-                status == 200 -> Answers(readMessages(connection),
-                    connection.getHeaderField("ETag")?.takeIf(validTag::matches))
+            when (status) {
+                304 -> tag ?: throw RelayError()
+                204 -> connection.getHeaderField("ETag")?.takeIf { TAG.matches(it) && it != tag }
+                    ?: throw RelayError()
+                404, 429 -> null
                 else -> throw RelayError("Réponse inattendue du relais (HTTP $status).")
             }
         }
@@ -110,11 +118,11 @@ class FamilyRelay internal constructor(
         }
     }
 
-    private fun route(channel: String, direction: String): String {
+    private fun route(channel: String, direction: String, subscribe: Boolean = false): String {
         require(ID.matches(channel) && (direction == "requests" || direction == "answers")) {
             "Canal de communication invalide."
         }
-        return "/v1/$channel/$direction"
+        return if (subscribe) "/v1/$channel/pub/sub/$direction" else "/v1/$channel/$direction"
     }
 
     private class Credentials(val base: String, val secret: String?)
@@ -185,13 +193,12 @@ class FamilyRelay internal constructor(
         }
     }
 
-    private fun exchange(path: String, message: String?, auth: String): List<String> =
-        exchange(path, if (message == null) "GET" else "PUT", message?.toByteArray(Charsets.US_ASCII),
+    private fun exchange(path: String, message: String, auth: String) =
+        exchange(path, "PUT", message.toByteArray(Charsets.US_ASCII),
             "text/plain", 7000, null, auth) { connection, status ->
             when {
                 status == 503 && "/push/" in path -> throw PushUnavailable()
-                message != null && status == 204 -> emptyList()
-                message == null && status == 200 -> readMessages(connection)
+                status == 204 -> Unit
                 else -> throw RelayError("Réponse inattendue du relais (HTTP $status).")
             }
         }

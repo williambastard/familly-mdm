@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import android.content.Context
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 /** An invalid envelope or an APK refused by Android must not block other decisions. */
@@ -31,6 +32,24 @@ internal class RemoteApprovals(private val context: Context) {
     val relay = FamilyRelay(context)
     val push by lazy { ParentPush(context) }
     val linked get() = prefs.contains("local")
+    val syncSeconds get() = prefs.getInt("syncSeconds", FamilyRelay.DEFAULT_SYNC_SECONDS)
+        .coerceIn(FamilyRelay.syncRange)
+    fun setSyncSeconds(seconds: Int) {
+        require(seconds in FamilyRelay.syncRange) { "Choisissez un délai de 2 à 30 secondes." }
+        check(prefs.edit().putInt("syncSeconds", seconds).commit())
+    }
+
+    // Only advance after a successful sync, never just because a signal was received.
+    private val requestTags = ConcurrentHashMap<String, String>()
+
+    fun subscribe(channel: String): Boolean? {
+        val server = relay.server
+        val credential = peer(channel).relayCredential
+        val tag = relay.subscribe(channel, "requests", credential, server, requestTags[channel], syncSeconds)
+            ?: return null
+        check(server == relay.server && peer(channel).relayCredential == credential)
+        return tag != requestTags[channel]
+    }
     private val queue = ApkQueue(context)
     private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
     private val handledUninstalls = context.getSharedPreferences("remote_uninstalls", Context.MODE_PRIVATE)
@@ -92,7 +111,10 @@ internal class RemoteApprovals(private val context: Context) {
         if (channel == "local" && ScreenTime.managed(context)) {
             ScreenTime.updateAccess(context, DeviceAccess())
         }
-        if (channel != "local") push.remove(channel, credential!!)
+        if (channel != "local") {
+            requestTags.remove(channel)
+            push.remove(channel, credential!!)
+        }
     }
 
     fun children() = channels().map { channel ->
@@ -221,9 +243,9 @@ internal class RemoteApprovals(private val context: Context) {
         if (report && lastUpdatesReport != policy.automaticUpdates) reportSettings(link, policy)
     }
 
-    fun syncChild(requestsOnly: Boolean = false) {
+    fun syncChild(requestsOnly: Boolean = false, received: List<String>? = null) {
         val link = local()
-        val answers = relay.get(link.channel, "answers", link.relayCredential)
+        val answers = received ?: relay.get(link.channel, "answers", link.relayCredential)
         applyAccess(link, answers)
         applyUpdates(link, answers, report = requestsOnly)
         if (!requestsOnly) {
@@ -278,10 +300,11 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
 
-    fun syncParent() {
-        for (channel in channels()) {
+    fun syncParent(only: String? = null) {
+        for (channel in only?.let { listOf(it) } ?: channels()) {
             val credential = peer(channel).relayCredential
-            val requests = relay.get(channel, "requests", credential)
+            var tag: String? = null
+            val requests = relay.get(channel, "requests", credential) { tag = it }
             for (token in requests) {
                 val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull() ?: continue
                 appRules.edit().putString("inventory:$channel", JSONObject().put("apps", org.json.JSONArray(inventory.map { JSONObject(it) })).getJSONArray("apps").toString()).apply()
@@ -313,8 +336,7 @@ internal class RemoteApprovals(private val context: Context) {
             if (settingsJson != null) {
                 val settingsVersion = appRules.getLong("profile-version:$channel", 0L)
                 val settingsId = "e${settingsVersion.toString(16).padStart(31, '0').takeLast(31)}"
-                val settingsDelivered = relay.get(channel, "answers", credential)
-                if (settingsDelivered.none { runCatching { peer(channel).readDeviceSettings(it).first == settingsVersion }.getOrDefault(false) }) {
+                if (delivered.none { runCatching { peer(channel).readDeviceSettings(it).first == settingsVersion }.getOrDefault(false) }) {
                     val json = JSONObject(settingsJson)
                     val settings = json.keys().asSequence().associateWith { key -> json.get(key) }
                     relay.put(channel, "answers", settingsId, peer(channel).deviceSettings(settings, settingsVersion), credential)
@@ -332,8 +354,7 @@ internal class RemoteApprovals(private val context: Context) {
             // A relay restart can lose a response before the child reads it.
             // Re-send the original envelope, preserving its original expiration.
             val answers = inbox().filter { it["channel"] == channel && it.containsKey("answer") }
-            if (answers.isEmpty()) continue
-            val deliveredAnswers = relay.get(channel, "answers", credential).toSet()
+            val deliveredAnswers = delivered.toSet()
             for (row in answers) {
                 val id = row["id"] as String
                 val answer = row["answer"] as String
@@ -343,8 +364,9 @@ internal class RemoteApprovals(private val context: Context) {
                 val item = JSONObject(prefs.getString(key, null)!!)
                 prefs.edit().putString(key, item.put("sent", true).toString()).apply()
             }
+            tag?.let { requestTags[channel] = it } ?: requestTags.remove(channel)
         }
-        push.sync()
+        if (only == null) push.sync()
     }
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {

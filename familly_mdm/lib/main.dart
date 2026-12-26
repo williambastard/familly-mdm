@@ -260,6 +260,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'pick' && result == 'updating') {
         notify('Mise à jour lancée. Le résultat apparaîtra dans l’historique.');
       }
+      if (method == 'requestPlay' && result == 'alreadyUpdatable') {
+        notify(
+          'Cette application est déjà installée. Google Play peut la mettre à jour pendant la charge, écran éteint.',
+        );
+        return;
+      }
       if (method == 'requestPlay' || method == 'pick' && result == true) {
         notify('Demande enregistrée sur ce téléphone.');
       }
