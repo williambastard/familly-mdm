@@ -121,6 +121,9 @@
     </application>
     <queries>
         <intent>
+            <action android:name="android.app.action.ADD_DEVICE_ADMIN"/>
+        </intent>
+        <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>

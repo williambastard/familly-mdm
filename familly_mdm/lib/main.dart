@@ -2750,6 +2750,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       Panel(
         child: FactoryResetTile(
           onTap: state?['canFactoryReset'] == true ? factoryReset : null,
+          onRequestPermission: state?['canRequestResetPermission'] == true
+              ? () => execute('requestResetPermission')
+              : null,
         ),
       ),
     option(

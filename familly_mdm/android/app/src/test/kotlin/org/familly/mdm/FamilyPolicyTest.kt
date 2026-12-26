@@ -7,6 +7,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FamilyPolicyTest {
+    @Test fun onlyAnEligibleActiveOwnerCanRequestANewPolicy() {
+        fun unavailable(owner: Boolean = true, sdk: Int = 33, systemUser: Boolean = true, active: Boolean = true) {
+            val access = factoryResetAccess(owner, sdk, systemUser, active) { error("Not a valid admin") }
+            assertEquals(FactoryResetAccess.UNAVAILABLE, access)
+        }
+        unavailable(owner = false)
+        unavailable(systemUser = false)
+        unavailable(active = false, sdk = 34)
+        for (sdk in listOf(29, 33, 34, 37)) {
+            fun access(granted: Boolean) = factoryResetAccess(
+                owner = true, sdk = sdk, systemUser = sdk < 34, activeAdmin = true,
+            ) { granted }
+            assertEquals(FactoryResetAccess.NEEDS_PERMISSION, access(false))
+            assertEquals(FactoryResetAccess.GRANTED, access(true))
+        }
+    }
+
     @Test fun downloadedPhotoAppsCannotBeSuspendedOrUninstalledRemotely() {
         val manager = "org.familly.mdm"
         assertFalse(canManageApp(manager, 0, manager))

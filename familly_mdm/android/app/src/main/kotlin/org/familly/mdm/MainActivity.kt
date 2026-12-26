@@ -291,7 +291,8 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
-                "configureDevice", "connectGoogleChild", "playClicks", "callFilter" -> openSettings(call, result)
+                "configureDevice", "connectGoogleChild", "playClicks", "callFilter",
+                "requestResetPermission" -> openSettings(call, result)
                 "emergency" -> emergency(result)
                 "refreshCatalog", "checkAppUpdate", "forceAppUpdate" -> {
                     // A slow connection must not block calls or answers after leaving settings.
@@ -476,6 +477,9 @@ class MainActivity : FlutterActivity() {
             auth.requireUnlocked()
             val settings = when (call.method) {
                 "configureDevice" -> systemSettings(Settings.ACTION_SETTINGS)
+                "requestResetPermission" -> checkNotNull(systemActivity(policy.requestResetPermission())) {
+                    "Android ne propose pas cet écran. Redémarrez le téléphone puis rouvrez Familly."
+                }
                 "connectGoogleChild" -> {
                     val step = GoogleSetupStep.parse(call.argument<String>("step"))
                     ScreenTimeService.openConfiguration(this, googleSetup = true) {
@@ -606,6 +610,7 @@ class MainActivity : FlutterActivity() {
 
     private fun snapshot(): Map<String, Any> {
         val admin = auth.unlocked
+        val resetAccess = if (admin && !parent) policy.resetAccess else FactoryResetAccess.UNAVAILABLE
         val managedPlay = !parent && ManagedPlay.enabled(this)
         if (managedPlay && auth.configured) ManagedPlay.reconcile(this, queue)
         val updates = admin && ManagedUpdate.available(policy)
@@ -617,7 +622,8 @@ class MainActivity : FlutterActivity() {
             "familySupported" to true,
             "familySetupPending" to (auth.configured && config.getBoolean(FAMILY_SETUP_PENDING, false)),
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
-            "canFactoryReset" to (admin && !parent && policy.canFactoryReset),
+            "canFactoryReset" to (resetAccess == FactoryResetAccess.GRANTED),
+            "canRequestResetPermission" to (resetAccess == FactoryResetAccess.NEEDS_PERMISSION),
             "deviceWarning" to if (admin && policy.owner) policy.deviceWarning() else "",
             "autoUpdates" to policy.automaticUpdates.allowed,
             "managedUpdates" to updates,

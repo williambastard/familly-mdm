@@ -28,6 +28,11 @@ private fun Context.applyInitialPolicy(): Boolean {
 }
 
 class FamilyAdminReceiver : DeviceAdminReceiver() {
+    override fun onEnabled(context: Context, intent: Intent) {
+        // Android can replace the active admin record when a parent accepts additional policies.
+        if (AdminAuth(context).configured) context.applyInitialPolicy()
+    }
+
     override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
         context.applyInitialPolicy()
     }

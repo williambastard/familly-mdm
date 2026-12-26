@@ -1,24 +1,42 @@
 import 'package:material_ui/material_ui.dart';
 
 class FactoryResetTile extends StatelessWidget {
-  const FactoryResetTile({super.key, required this.onTap});
+  const FactoryResetTile({
+    super.key,
+    required this.onTap,
+    this.onRequestPermission,
+  });
 
   final VoidCallback? onTap;
+  final VoidCallback? onRequestPermission;
 
   @override
-  Widget build(BuildContext context) => ListTile(
-    enabled: onTap != null,
-    leading: const Icon(Icons.phonelink_erase_rounded),
-    iconColor: Theme.of(context).colorScheme.error,
-    textColor: Theme.of(context).colorScheme.error,
-    title: const Text('Réinitialiser le téléphone'),
-    subtitle: Text(
-      onTap == null
-          ? 'Android n’a pas accordé à Familly le droit de réinitialiser cet appareil.'
-          : 'Effacer les données et rétablir les paramètres d’usine.',
-    ),
-    onTap: onTap,
-  );
+  Widget build(BuildContext context) {
+    if (onTap == null && onRequestPermission != null) {
+      return ListTile(
+        leading: const Icon(Icons.admin_panel_settings_outlined),
+        title: const Text('Autoriser la réinitialisation'),
+        subtitle: const Text(
+          'Ouvrez la demande Android. Accepter n’efface aucune donnée. '
+          'Si la demande ne s’affiche pas, redémarrez le téléphone.',
+        ),
+        onTap: onRequestPermission,
+      );
+    }
+    return ListTile(
+      enabled: onTap != null,
+      leading: const Icon(Icons.phonelink_erase_rounded),
+      iconColor: Theme.of(context).colorScheme.error,
+      textColor: Theme.of(context).colorScheme.error,
+      title: const Text('Réinitialiser le téléphone'),
+      subtitle: Text(
+        onTap == null
+            ? 'Réinitialisation indisponible pour ce profil Android.'
+            : 'Effacer les données et rétablir les paramètres d’usine.',
+      ),
+      onTap: onTap,
+    );
+  }
 }
 
 class FactoryResetDialog extends StatefulWidget {

@@ -19,6 +19,8 @@ void main() {
     bool admin = true,
     bool owner = true,
     bool allowed = true,
+    bool canRequestPermission = false,
+    bool grantPermission = false,
     bool relay = true,
   }) async {
     calls = [];
@@ -34,6 +36,7 @@ void main() {
           'parent': parent,
           'owner': !parent && owner,
           'canFactoryReset': allowed,
+          'canRequestResetPermission': canRequestPermission,
           'relay': relay,
           'server': 'https://relay.example',
           'ios': ios,
@@ -54,6 +57,10 @@ void main() {
         return null;
       }
       calls.add(call);
+      if (call.method == 'requestResetPermission') {
+        allowed = grantPermission;
+        canRequestPermission = !allowed;
+      }
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
@@ -161,12 +168,60 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  testWidgets('Sans la règle Android, aucune confirmation locale', (
+  for (final granted in [false, true]) {
+    testWidgets('Demande Android sans effacement, accord = $granted', (
+      tester,
+    ) async {
+      await start(
+        tester,
+        allowed: false,
+        canRequestPermission: true,
+        grantPermission: granted,
+      );
+      await open(tester);
+      expect(find.byType(FactoryResetDialog), findsNothing);
+      expect(calls.single.method, 'requestResetPermission');
+      expect(calls.single.arguments, isNull);
+      expect(
+        find.text(
+          granted
+              ? 'Réinitialiser le téléphone'
+              : 'Autoriser la réinitialisation',
+        ),
+        findsOneWidget,
+      );
+      if (granted) {
+        await open(tester);
+        expect(find.byType(FactoryResetDialog), findsOneWidget);
+        expect(calls, hasLength(1));
+      }
+    });
+  }
+
+  testWidgets('Profil non compatible, aucune demande ni confirmation locale', (
     tester,
   ) async {
     await start(tester, allowed: false);
     await open(tester);
     expect(confirm, findsNothing);
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('Le parent distant ne peut pas accorder le droit Android', (
+    tester,
+  ) async {
+    await start(
+      tester,
+      parent: true,
+      allowed: false,
+      canRequestPermission: true,
+    );
+    await tester.scrollUntilVisible(
+      find.text('Basile'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tile, findsNothing);
     expect(calls, isEmpty);
   });
 
