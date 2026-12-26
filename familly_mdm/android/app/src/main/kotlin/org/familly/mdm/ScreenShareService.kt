@@ -192,15 +192,22 @@ class ScreenShareService : Service() {
     private fun resizeToScreen() {
         val screen = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
             ?: return end(CAPTURE_ERROR)
-        if (Build.VERSION.SDK_INT >= 30) {
-            val visual = createDisplayContext(screen).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
-            val bounds = visual.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-            resize(bounds.width(), bounds.height())
-        } else {
-            val size = Point()
-            screen.getRealSize(size)
-            resize(size.x, size.y)
-        }
+        // Android 11 rejects a service's TYPE_APPLICATION window token (MANAGE_APP_TOKENS).
+        val dimensions = ScreenFrame.displaySize(
+            maximum = {
+                if (Build.VERSION.SDK_INT < 31) null else {
+                    val visual = createWindowContext(screen, WindowManager.LayoutParams.TYPE_APPLICATION, null)
+                    val bounds = visual.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+                    bounds.width() to bounds.height()
+                }
+            },
+            real = {
+                val size = Point()
+                screen.getRealSize(size)
+                size.x to size.y
+            }
+        ) ?: return end(CAPTURE_ERROR)
+        resize(dimensions.first, dimensions.second)
     }
 
     private fun resize(width: Int, height: Int) {
@@ -367,6 +374,17 @@ class ScreenShareService : Service() {
 }
 
 internal object ScreenFrame {
+    // Only fall back while measuring. Never retry a projection grant or create a second display.
+    fun displaySize(maximum: () -> Pair<Int, Int>?, real: () -> Pair<Int, Int>): Pair<Int, Int>? {
+        fun valid(size: Pair<Int, Int>) = size.first > 0 && size.second > 0
+        val bounds = try {
+            maximum()
+        } catch (_: RuntimeException) {
+            null
+        }
+        return bounds?.takeIf(::valid) ?: real().takeIf(::valid)
+    }
+
     fun size(width: Int, height: Int): Pair<Int, Int> {
         val scale = minOf(1.0, 960.0 / maxOf(width, height))
         return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)

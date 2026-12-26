@@ -1008,7 +1008,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ],
               )
             : null,
-        action: grouped && !eligible
+        action: grouped && others.isEmpty
             ? "${approve ? 'Autoriser' : 'Refuser'} sur ${targets.length} appareils"
             : approve
             ? 'Autoriser'

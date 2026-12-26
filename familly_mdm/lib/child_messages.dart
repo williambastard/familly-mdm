@@ -14,6 +14,29 @@ const _title = TextStyle(
   letterSpacing: -.55,
 );
 
+// AlertDialog already avoids the keyboard. Use the remaining height only
+// to size the contents, keeping the actions outside the scrolling region.
+class _MessageLayout {
+  _MessageLayout(BuildContext context)
+    : compact =
+          MediaQuery.sizeOf(context).height -
+              MediaQuery.viewInsetsOf(context).bottom <
+          520,
+      edge = MediaQuery.sizeOf(context).width < 360 ? 16 : 22;
+
+  static const width = 420.0;
+  final bool compact;
+  final double edge;
+
+  EdgeInsets get inset =>
+      EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 8 : 20);
+  EdgeInsets get title => EdgeInsets.fromLTRB(edge, compact ? 14 : 24, edge, 0);
+  EdgeInsets get content =>
+      EdgeInsets.fromLTRB(edge, compact ? 12 : 20, edge, compact ? 4 : 10);
+  EdgeInsets get actions =>
+      EdgeInsets.fromLTRB(edge, compact ? 8 : 12, edge, compact ? 12 : 20);
+}
+
 class MessageComposer extends StatefulWidget {
   const MessageComposer({
     super.key,
@@ -74,6 +97,7 @@ class _MessageComposerState extends State<MessageComposer> {
 
   @override
   Widget build(BuildContext context) {
+    final layout = _MessageLayout(context);
     final selected = widget.devices
         .where((item) => item['channel'] == recipient)
         .firstOrNull;
@@ -83,10 +107,11 @@ class _MessageComposerState extends State<MessageComposer> {
       child: AlertDialog(
         backgroundColor: Colors.white,
         scrollable: true,
-        insetPadding: const EdgeInsets.all(16),
-        titlePadding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
-        contentPadding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        insetPadding: layout.inset,
+        titlePadding: layout.title,
+        contentPadding: layout.content,
+        actionsPadding: layout.actions,
+        actionsOverflowButtonSpacing: 6,
         title: const Row(
           children: [
             CircleAvatar(
@@ -99,7 +124,7 @@ class _MessageComposerState extends State<MessageComposer> {
           ],
         ),
         content: SizedBox(
-          width: 400,
+          width: _MessageLayout.width,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -128,6 +153,7 @@ class _MessageComposerState extends State<MessageComposer> {
                 DropdownButtonFormField<String>(
                   initialValue: recipient,
                   isExpanded: true,
+                  itemHeight: null,
                   decoration: const InputDecoration(
                     labelText: 'Destinataire',
                     prefixIcon: Icon(Icons.smartphone_rounded, size: 20),
@@ -146,16 +172,27 @@ class _MessageComposerState extends State<MessageComposer> {
                       ? null
                       : (value) => setState(() => recipient = value),
                 ),
-              space,
+              SizedBox(height: layout.compact ? 14 : 20),
               TextField(
                 controller: input,
                 enabled: !sending,
-                minLines: 3,
-                maxLines: 5,
+                minLines: layout.compact ? 2 : 3,
+                maxLines: layout.compact ? 4 : 5,
+                style: const TextStyle(
+                  color: ink,
+                  fontSize: 16,
+                  height: 1.4,
+                  fontWeight: FontWeight.w600,
+                ),
+                scrollPadding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
                 textCapitalization: TextCapitalization.sentences,
                 onChanged: (_) => setState(() => error = null),
                 decoration: InputDecoration(
                   fillColor: const Color(0xfff8f9ff),
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: layout.compact ? 12 : 16,
+                  ),
                   labelText: 'Votre message',
                   alignLabelWithHint: true,
                   hintText: 'Je viens te chercher à 17 h.',
@@ -164,6 +201,7 @@ class _MessageComposerState extends State<MessageComposer> {
                 ),
               ),
               if (input.text.isEmpty) ...[
+                SizedBox(height: layout.compact ? 10 : 16),
                 const Text(
                   'Messages rapides',
                   style: TextStyle(
@@ -172,8 +210,10 @@ class _MessageComposerState extends State<MessageComposer> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                const SizedBox(height: 4),
                 Wrap(
-                  spacing: 6,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
                     for (final text in [
                       'À table !',
@@ -205,6 +245,8 @@ class _MessageComposerState extends State<MessageComposer> {
                   ],
                 ),
               ],
+              if (error != null || selected != null)
+                SizedBox(height: layout.compact ? 8 : 14),
               if (error != null)
                 Semantics(
                   liveRegion: true,
@@ -212,21 +254,20 @@ class _MessageComposerState extends State<MessageComposer> {
                     error!,
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.error,
+                      fontWeight: FontWeight.w700,
+                      height: 1.4,
                     ),
                   ),
                 )
               else if (selected != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    selected['platform'] == 'ios'
-                        ? 'Le message apparaîtra dans Familly à la prochaine synchronisation de l’iPhone. Les bannières dépendent des réglages iOS.'
-                        : 'Sur Android géré, le message s’affiche par-dessus les applications, même en plein jeu. En mode limité, autorisez cet affichage sur le téléphone de l’enfant.',
-                    style: const TextStyle(
-                      color: _slate,
-                      fontSize: 13,
-                      height: 1.4,
-                    ),
+                Text(
+                  selected['platform'] == 'ios'
+                      ? 'Le message apparaîtra dans Familly à la prochaine synchronisation de l’iPhone. Les bannières dépendent des réglages iOS.'
+                      : 'Sur Android géré, le message s’affiche par-dessus les applications, même en plein jeu. En mode limité, autorisez cet affichage sur le téléphone de l’enfant.',
+                  style: const TextStyle(
+                    color: _slate,
+                    fontSize: 13,
+                    height: 1.45,
                   ),
                 ),
             ],
@@ -283,21 +324,22 @@ class ChildNoticeDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final layout = _MessageLayout(context);
     final single = !history && items.length == 1;
     final first = _noticeStyle(items.first);
     return AlertDialog(
       backgroundColor: kidPaper,
       surfaceTintColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(18),
+      insetPadding: layout.inset,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32)),
       scrollable: true,
-      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-      contentPadding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-      actionsPadding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+      titlePadding: layout.title,
+      contentPadding: layout.content,
+      actionsPadding: layout.actions,
       title: Column(
         children: [
           if (single && items.single['kind'] == 'message')
-            const FoxMascot(size: 96)
+            FoxMascot(size: layout.compact ? 68 : 96)
           else if (single)
             CircleAvatar(
               radius: 32,
@@ -307,7 +349,7 @@ class ChildNoticeDialog extends StatelessWidget {
             )
           else
             const Icon(Icons.notifications_rounded, color: indigo, size: 34),
-          const SizedBox(height: 8),
+          SizedBox(height: layout.compact ? 6 : 12),
           Text(
             history
                 ? 'Mes notifications'
@@ -318,18 +360,18 @@ class ChildNoticeDialog extends StatelessWidget {
             style: _title,
           ),
           if (single) ...[
-            const SizedBox(height: 5),
+            const SizedBox(height: 6),
             Text(_date(items.first['issued'] as int), style: _dateStyle),
           ],
         ],
       ),
       content: SizedBox(
-        width: 390,
+        width: _MessageLayout.width,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final item in items) ...[
-              if (item != items.first) const SizedBox(height: 10),
+              if (item != items.first) const SizedBox(height: 14),
               _notice(item, single: single),
             ],
           ],
@@ -337,7 +379,7 @@ class ChildNoticeDialog extends StatelessWidget {
       ),
       actions: [
         SizedBox(
-          width: 390,
+          width: _MessageLayout.width,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: indigo,
@@ -365,8 +407,10 @@ class ChildNoticeDialog extends StatelessWidget {
 
   Widget _notice(RowData item, {required bool single}) {
     final style = _noticeStyle(item);
+    final text = item['text'] as String;
+    final short = single && text.runes.length < 90 && !text.contains('\n');
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.symmetric(horizontal: 16, vertical: single ? 20 : 16),
       decoration: BoxDecoration(
         color: Colors.white,
         border: Border.all(color: const Color(0xffeee6da)),
@@ -383,7 +427,7 @@ class ChildNoticeDialog extends StatelessWidget {
                   foregroundColor: style.ink,
                   child: Icon(style.icon),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -395,21 +439,22 @@ class ChildNoticeDialog extends StatelessWidget {
                           fontWeight: FontWeight.w800,
                         ),
                       ),
+                      const SizedBox(height: 3),
                       Text(_date(item['issued'] as int), style: _dateStyle),
                     ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
           ],
           Text(
-            item['text'] as String,
-            textAlign: single ? TextAlign.center : TextAlign.start,
+            text,
+            textAlign: short ? TextAlign.center : TextAlign.start,
             style: TextStyle(
               color: ink,
               fontSize: single ? 20 : 17,
-              height: 1.35,
+              height: 1.45,
               fontWeight: single ? FontWeight.w700 : FontWeight.w500,
             ),
           ),

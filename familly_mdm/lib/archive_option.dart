@@ -35,11 +35,12 @@ class _ArchiveOptionState extends State<ArchiveOption> {
           widget.onChanged(enabled);
         },
       ),
-      Text("Appareils concernés • ${widget.devices.join(' · ')}"),
-      if (enabled)
+      if (enabled) ...[
+        Text("Appareils concernés • ${widget.devices.join(' · ')}"),
         const Text(
           'Familly enverra les APK chiffrés au relais, sans les données de l’application. Les autres Android gérés compatibles les installeront automatiquement.',
         ),
+      ],
     ],
   );
 }
