@@ -231,6 +231,37 @@ final class ParentRelayTests: XCTestCase {
   }
 
   @MainActor
+  func testFirstConfirmedDecisionWinsDuringSyncAndDuringARespondRace() async throws {
+    let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
+    for race in [false, true] {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      let store = ParentStore(directory: directory)
+      let control = ParentController(store: store, push: TestPushDevice(), network: session)
+      var data = ParentData()
+      data.relay = try relay(relayBase + "/race")
+      try data.inbox.addChild(name: "École", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+      let password = "mot de passe de test"
+      try store.save(await store.newSession(password: password, data: data))
+      _ = try await control.handle("unlock", ["password": password])
+      if race {
+        _ = try await control.handle("import", ["token": androidRequestFixture])
+        do {
+          _ = try await control.handle("respond", ["channel": pairedChannel, "id": id, "approve": true])
+          XCTFail("Un autre parent a déjà refusé")
+        } catch let error as ParentError {
+          XCTAssertTrue(error.localizedDescription.contains("autre parent"))
+        }
+      }
+      _ = try await control.handle("sync", ["channel": pairedChannel])
+      control.lock()
+      let restored = try await store.unlock(password)
+      XCTAssertEqual(restored.data.inbox.requests.first?["status"] as? String, "denied")
+      XCTAssertTrue(restored.data.inbox.answers(channel: pairedChannel).isEmpty)
+    }
+  }
+
+  @MainActor
   func testRespondSavesAndSendsWithoutSync() async throws {
     let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
     let payload = try JSONSerialization.data(withJSONObject: [
@@ -453,6 +484,19 @@ private final class StubRelay: URLProtocol {
       headers["Content-Type"] = "application/octet-stream"
     }
     switch url.path {
+    case "/family/race/v1/\(pairedChannel)/requests":
+      body = "[\"\(androidRequestFixture)\"]"
+    case "/family/race/v1/\(pairedChannel)/answers/00f3c78fb10b40738dbd90b3423f7f2c":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      status = 409
+    case "/family/race/v1/\(pairedChannel)/answers":
+      let key = Data(0...15)
+      let decision = try! ParentInbox.seal(["id": "00f3c78f-b10b-4073-8dbd-90b3423f7f2c",
+        "sha256": String(repeating: "abcd", count: 16), "approve": false,
+        "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: pairedChannel, key: key, purpose: "answer")
+      let policy = try! ParentInbox.seal(["version": 1, "packages": [String: Bool]()],
+        channel: pairedChannel, key: key, purpose: "app-policy")
+      binary = try! JSONEncoder().encode([decision, policy])
     case "/family/manual/v1/\(pairedChannel)/requests":
       headers["ETag"] = Self.requestRepublished ? "\"" + String(repeating: "a", count: 64) + "\"" : versionTag
       body = Self.requestRepublished ? "[\"\(androidRequestFixture)\"]" : "[]"

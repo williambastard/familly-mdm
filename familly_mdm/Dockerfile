@@ -27,6 +27,7 @@ COPY android/app/build.gradle.kts android/app/
 COPY android/app/src/ android/app/src/
 COPY lib/ lib/
 COPY test/ test/
+COPY relay/server.py relay/push.py relay/families.py relay/
 COPY deploy/apk/build.sh deploy/apk/
 RUN --mount=type=secret,id=SOURCE_COMMIT \
     --mount=type=cache,target=/root/.gradle,sharing=locked \

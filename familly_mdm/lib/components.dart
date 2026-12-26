@@ -152,12 +152,14 @@ class EntryForm extends StatefulWidget {
     required this.create,
     required this.owner,
     required this.parentChoice,
+    this.familySetup = false,
     required this.onRoleChanged,
     required this.onSubmit,
   });
   final bool create;
   final bool owner;
   final bool? parentChoice;
+  final bool familySetup;
   final ValueChanged<bool> onRoleChanged;
   final void Function(String password, bool parent, bool cleanup) onSubmit;
   @override
@@ -253,6 +255,14 @@ class _EntryFormState extends State<EntryForm> {
             style: TextStyle(color: parent ? forest : amber, height: 1.4),
           ),
       ],
+      if (widget.familySetup && !needsRole) ...[
+        space,
+        Text(
+          widget.parentChoice == true
+              ? 'À l’étape suivante, saisissez le code Famille ou créez la famille sur le premier téléphone parent.'
+              : 'Un parent doit choisir le mot de passe de cet appareil, puis saisir le code Famille du téléphone parental.',
+        ),
+      ],
       if (widget.create && widget.owner) ...[
         space,
         Panel(
@@ -318,7 +328,13 @@ class _EntryFormState extends State<EntryForm> {
         space,
         FilledButton(
           onPressed: submit,
-          child: Text(widget.create ? 'Créer le compte' : 'Déverrouiller'),
+          child: Text(
+            widget.familySetup
+                ? 'Continuer vers le code Famille'
+                : widget.create
+                ? 'Créer le compte'
+                : 'Déverrouiller',
+          ),
         ),
       ],
     ],

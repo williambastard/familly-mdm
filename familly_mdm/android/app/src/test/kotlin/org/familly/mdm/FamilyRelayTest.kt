@@ -39,6 +39,40 @@ class FamilyRelayTest {
         assertFalse(config.exists())
     }
 
+    @Test fun familyJoinEnablesDefaultAndPreservesAnAlreadyConfiguredRelay() {
+        val relay = relay()
+        assertFalse(relay.configured)
+        assertTrue(relay.configureFamily(null))
+        assertTrue(relay.configured)
+        assertEquals(FamilyRelay.DEFAULT_ORIGIN, config.readText())
+        relay.configure(base, token)
+        assertFalse(relay.configureFamily("$base/") { error("same server") })
+        assertEquals("$base\n$token", config.readText())
+        for (invalid in listOf("", "http://example.test", "$base#private")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                relay.configureFamily(invalid) { error("invalid server") }
+            }
+        }
+        var switched = false
+        assertTrue(relay.configureFamily("$base/other") { switched = true })
+        assertTrue(switched)
+        assertEquals("$base/other", config.readText())
+        relay.put(id, "requests", id, "envelope", "b".repeat(64))
+        assertEquals("Familly " + "b".repeat(64), connection.getRequestProperty("Authorization"))
+    }
+
+    @Test fun decisionConflictIsReportedToInboxAndNeverMistakenForSuccess() {
+        status = 409
+        assertThrows(FamilyRelay.DecisionConflict::class.java) {
+            relay().put(id, "answers", "1234567812344234a234123456789012", "other-envelope")
+        }
+        assertTrue(connection.closed)
+        val error = assertThrows(FamilyRelay.RelayError::class.java) {
+            relay().put(id, "requests", id, "request")
+        }
+        assertFalse(error is FamilyRelay.DecisionConflict)
+    }
+
     @Test fun disallowInsecureUrlsAndInvalidAuthorizationHeaders() {
         for (url in listOf("http://relay.example", "https://user:pass@relay.example", "$base?", "$base#f")) {
             assertThrows(IllegalArgumentException::class.java) { relay().configure(url, token) }

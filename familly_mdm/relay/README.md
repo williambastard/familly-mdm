@@ -18,13 +18,15 @@ python3 -B server.py
 
 Le serveur écoute sur `127.0.0.1:8080`. Sans `FAMILLY_RELAY_TOKEN`, il accepte l’authentification par canal fournie automatiquement par les applications associées. Un jeton global reste disponible pour la compatibilité avec les anciens clients et doit contenir au moins 32 caractères ASCII visibles sans espace.
 
-Sans `FAMILLY_RELAY_DB`, les messages, les inscriptions et la file de notifications restent en mémoire. Un redémarrage les efface. Les deux téléphones doivent alors se synchroniser de nouveau, en commençant par le parent. Pour conserver les données, indiquez le chemin d’un fichier SQLite dans un répertoire privé accessible en écriture. Utilisez une seule instance du relais.
+Sans `FAMILLY_RELAY_DB`, les familles, les demandes d’association, les messages, les inscriptions et la file de notifications restent en mémoire. Un redémarrage les efface. Avant de créer une famille durable, indiquez le chemin d’un fichier SQLite dans un répertoire privé accessible en écriture et sauvegardez ce volume. Utilisez une seule instance du relais.
 
 ## Synchronisation Pub/Sub
 
 Chaque écriture dans `requests` ou `answers` publie un signal `changed` sur le canal Redis `familly:sync:{channel}/{direction}`, y compris quand un identifiant existant est remplacé. Seul le relais communique avec Redis. Le signal ne contient aucune donnée du message. Les rapports d’inventaire, les réglages et les confirmations de blocage réveillent les abonnés sans déclencher d’alerte d’installation.
 
-Le parent écoute `requests` pour chaque enfant et l’enfant écoute `answers`. Après avoir lu une boîte, le téléphone présente son `ETag` à `/v1/{channel}/pub/sub/{direction}`. Le relais vérifie le contenu de SQLite à l’ouverture de l’abonnement, à chaque signal et à l’expiration du délai. En cas de changement, le téléphone relit uniquement la boîte concernée puis traite les messages chiffrés. Une reconnexion avec une ancienne version détecte donc aussi les changements manqués. Sans Redis, le relais unique utilise les notifications locales du processus.
+Le parent écoute `requests` pour chaque enfant et l’enfant écoute `answers`. Après avoir lu une boîte, le téléphone présente son `ETag` à `/v1/{channel}/pub/sub/{direction}`. Le relais vérifie le contenu de SQLite à l’ouverture de l’abonnement, à chaque signal et à l’expiration du délai. Une reconnexion avec une ancienne version détecte donc aussi les changements manqués. Sans Redis, le relais unique utilise les notifications locales du processus.
+
+Quand un parent répond à une demande d’installation, les autres parents reçoivent aussi un signal sur `requests`. L’`ETag` de cette boîte tient compte des demandes UUIDv4 pour lesquelles une réponse est présente sur le même canal. Les enveloppes initiales restent disponibles. Les parents relisent les demandes et les réponses pour vérifier la décision avant de mettre à jour leur liste.
 
 Les téléphones renouvellent l’écoute après 5 secondes par défaut. Le réglage **Vérification du relais** permet de choisir 2, 5, 10, 20 ou 30 secondes. Autorisez au moins 30 secondes d’attente sur le proxy et transmettez les en-têtes `Prefer`, `If-None-Match` et `ETag`. Le proxy fourni achemine déjà ces routes. Les anciens clients restent compatibles. Si le serveur renvoie 404 ou 429 à un abonnement, les applications passent à des lectures périodiques.
 
@@ -63,17 +65,38 @@ docker run --rm --name familly-relay --read-only --cap-drop=ALL \
 Cette commande attend un service Redis accessible par le nom d’hôte de `FAMILLY_RELAY_REDIS_URL`. Pour la variante avec push Apple, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
 
 - Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
-- Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets et accepte jusqu’à 262 144 octets uniquement pour `PUT /v1/{channel}/screen`.
+- Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets et accepte jusqu’à 262 144 octets pour les envois d’images et les écritures du registre familial.
 - Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server), réservé ici à un usage familial privé derrière le proxy. Le proxy fourni désactive ses journaux afin de ne pas conserver les identifiants de canal présents dans les chemins.
 - Protégez les volumes et leurs sauvegardes. Chaque canal est initialisé avec une preuve HMAC dérivée de la clé QR/code d’association; le relais ne stocke que son empreinte. Les anciennes installations peuvent encore s’authentifier avec un jeton global. L’application authentifie chaque décision et la rattache à la demande.
 
 ## Contrat HTTP
 
+### Registre familial
+
+Chaque famille a une adresse `/v1/families/{id}`. Les identifiants de famille et de demande d’association contiennent 32 chiffres hexadécimaux minuscules. Les requêtes utilisent HTTPS et un seul en-tête `Authorization`. `FamillyParent <jeton>` donne accès à la gestion de la famille et `FamillyJoin <jeton>` sert à rejoindre la famille. Les deux jetons distincts contiennent chacun 64 chiffres hexadécimaux minuscules. SQLite ne conserve que leurs empreintes. Le jeton global `Bearer` et les preuves de canal ne donnent aucun accès au registre.
+
+Les écritures exigent un objet JSON UTF-8, le type `application/json` et un `Content-Length` de 262 144 octets au maximum. Le registre chiffré `roster` accepte de 1 à 65 536 caractères. Une enveloppe `payload` ou `reply` accepte de 1 à 8 192 caractères. Ces champs utilisent l’alphabet base64url sans remplissage. La clé publique `publicKey` utilise 43 caractères de cet alphabet et son étiquette d’authentification `publicKeyTag` contient 64 chiffres hexadécimaux minuscules. L’application vérifie cette étiquette avant d’envoyer sa demande.
+
+| Méthode et chemin relatif à la famille | Accès | Comportement |
+| --- | --- | --- |
+| `PUT` à l’adresse de la famille | Parent | Crée la famille avec `joinToken`, `publicKey`, `publicKeyTag` et `roster`. Renvoie 201 ou 409 si la famille existe. |
+| `GET` à l’adresse de la famille | Association | Renvoie uniquement `publicKey` et `publicKeyTag`. |
+| `GET` à l’adresse de la famille | Parent | Renvoie aussi `roster`, `version` (1 à la création) et `pending`, une liste d’objets avec `id` et `payload`. |
+| `PUT /joins/{id}` | Association | Dépose `payload`. Une nouvelle écriture identique renvoie 204, une modification renvoie 409. |
+| `GET /joins/{id}` | Association | Renvoie `reply` avec la valeur `null` pendant l’attente, puis une enveloppe chiffrée ou `denied`. Une demande absente ou expirée renvoie 404. |
+| `PUT /roster` | Parent | Fournit la dernière `version` lue, le nouveau `roster` et `decisions`, une liste éventuellement vide d’objets avec `id` et `reply`. Le relais applique l’ensemble, incrémente la version et renvoie 204. |
+
+Si un autre parent a modifié la liste ou si une décision ne correspond plus à une demande en attente, le relais refuse toute la mise à jour avec le statut 409. Le parent relit la famille avant de réessayer. Les nouvelles demandes d’association ne changent pas la version du registre.
+
+Une demande en attente expire après sept jours. Sa réponse reste disponible sept jours à partir de la décision. Le relais conserve chaque famille pendant 365 jours à compter du dernier accès parental réussi. Il accepte 1 024 familles et 4 096 demandes au total, avec 64 demandes conservées par famille dont 16 en attente. Un dépassement de capacité renvoie 429.
+
+### Canaux des appareils
+
 Chaque appel comporte `Authorization: Familly <preuve-du-canal>`; les anciens clients peuvent employer `Authorization: Bearer <jeton>`. Les paramètres `channel`, `id` et `device` comportent chacun exactement 32 chiffres hexadécimaux minuscules. Le segment `direction` vaut `requests` ou `answers`. Tous les envois exigent un `Content-Length` explicite. Les messages et les inscriptions utilisent un corps `text/plain` de 1 à 8 192 octets ASCII.
 
 | Méthode et chemin | Résultat |
 | --- | --- |
-| `PUT /v1/{channel}/{direction}/{id}` | Écrit ou remplace un message et renvoie le statut 204. |
+| `PUT /v1/{channel}/{direction}/{id}` | Écrit un message et renvoie 204. Une décision d’installation différente de celle déjà enregistrée renvoie 409. |
 | `GET /v1/{channel}/{direction}` | Renvoie le statut 200, un `ETag` et un tableau JSON de chaînes, de la dernière écriture à la plus ancienne. Une file vide renvoie `[]`. La lecture conserve les messages. |
 | `GET /v1/{channel}/pub/sub/{direction}` | Avec `If-None-Match`, attend un changement pendant `Prefer: wait=N` secondes (1 à 30, 5 par défaut). Renvoie 204 et l’`ETag` courant en cas de changement ou sans version initiale, 304 si le contenu reste identique. Aucun corps. Limite de 32 attentes simultanées partagée avec les anciens clients, puis 429. |
 | `GET /v1/{channel}/answers` avec `Prefer: wait=20` | Renvoie un tableau et son `ETag`. Avec `If-None-Match` et le même contenu, attend jusqu’à 20 secondes une modification sur ce canal. Le statut 304 indique que le contenu reste identique. Le relais accepte 32 lectures de ce type simultanées et renvoie 429 au-delà. |
@@ -89,7 +112,7 @@ Le relais accepte jusqu’à 32 canaux de partage simultanés (8 Mio d’images 
 
 L’identifiant `device` est aléatoire et stable sur le téléphone du parent. Aucune route ne permet de lire les inscriptions. Elles expirent après 90 jours sans renouvellement. Le relais accepte huit appareils par canal et 1 024 inscriptions au total.
 
-La réécriture du même identifiant de message dans le même canal et le même sens remplace le contenu et relance son délai de sept jours. La file conserve les 32 dernières écritures distinctes par canal et par sens, avec une limite de 2 048 messages sur l’ensemble du serveur. Quand une limite est atteinte, le message le plus ancien est évincé.
+Dans `answers`, la première décision reçue pour un UUIDv4 sans tirets fait foi tant qu’elle reste dans la file. Un nouvel envoi strictement identique renvoie 204 sans prolonger la conservation. Une autre enveloppe renvoie 409 et le parent doit relire la décision enregistrée. Pour les autres messages, la réécriture du même identifiant dans le même canal et le même sens remplace le contenu et relance son délai de sept jours. La file conserve les 32 dernières écritures distinctes par canal et par sens, avec une limite de 2 048 messages sur l’ensemble du serveur. Quand une limite est atteinte, le message le plus ancien est évincé.
 
 Une nouvelle demande dépose un signal dans la file Redis de chaque appareil inscrit avec `redis:poll`. Pour les appareils inscrits avec APNs, elle déclenche un envoi APNs en arrière-plan. Les synchronisations répétées de la même demande n’ajoutent aucune alerte tant que la demande est conservée. Une réponse annule les envois encore en attente. En cas d’erreur temporaire, le relais réessaie à intervalles croissants, jusqu’à six tentatives dans l’heure. Les jetons déclarés invalides sont supprimés. Les fournisseurs peuvent regrouper ou perdre une alerte. Un arrêt après l’envoi et avant l’enregistrement du succès peut entraîner un doublon.
 

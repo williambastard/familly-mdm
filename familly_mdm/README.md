@@ -18,6 +18,19 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 
 Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
 
+## Code Famille et groupes enfants
+
+Mettez à jour le relais et tous les téléphones. Utilisez la même adresse HTTPS partout. Le mot de passe administrateur de chaque appareil reste local et doit être choisi par un parent.
+
+1. Sur le premier téléphone **Parent**, choisissez **Continuer vers le code Famille**, puis **Créer une famille**. Sur un téléphone déjà configuré, ouvrez **Téléphones → Créer ou rejoindre une famille**. Donnez un nom au téléphone. Les appareils enfants déjà associés sont alors partagés avec les parents qui seront validés.
+2. Sur les autres téléphones, choisissez **Parent** ou **Enfant**, indiquez un nom distinct et entrez le même code de 20 caractères. Vous pouvez retrouver ce code sur un parent validé dans **Téléphones → Code Famille**. Pour un appareil déjà configuré, utilisez **Réglages → Ma famille**.
+3. Depuis un parent déjà associé, ouvrez **Téléphones**. Comparez le numéro de vérification avec celui du nouvel appareil. Un nouveau parent a accès à tous les appareils de la famille et peut approuver d’autres parents. Acceptez uniquement une personne de confiance. Pour un appareil enfant, choisissez le groupe existant ou créez-le avec son prénom. Laissez les deux espaces parent ouverts pour la synchronisation. Les demandes d’association et les réponses expirent après sept jours.
+4. Dans **Téléphones → Groupes enfants**, touchez un prénom pour modifier les appareils du groupe. Chaque appareil appartient au plus à un groupe. Supprimer un groupe conserve les associations. La famille accepte jusqu’à dix appareils enfants. Les appareils encore locaux d’un second parent peuvent être ajoutés avec **Partager les appareils locaux avec la famille**.
+
+Dans **Demandes**, une même application apparaît une seule fois pour les appareils compatibles du groupe qui la demandent. Lisez la liste des appareils avant de confirmer **Autoriser** ou **Refuser**. L’application envoie une réponse distincte à chacun. Elle sépare Google Play et l’App Store et compare les identifiants des fiches. Pour un APK, le paquet, la version, la taille et les empreintes du fichier et du certificat doivent aussi correspondre. Chaque nouvelle demande nécessite un nouvel accord. Si deux parents répondent en même temps, la première réponse reçue par le relais pour chaque demande est conservée. Vérifiez l’historique si un appareil signale un conflit.
+
+L’association utilise un registre chiffré. Le code Famille permet de présenter une demande. Seule la validation d’un parent existant transmet les clés parentales à un autre parent. Révoquer le code d’association depuis les réglages de l’appareil enfant invalide son ancienne clé. Retirez aussi l’appareil dans **Téléphones** pour mettre à jour le groupe sur tous les parents.
+
 ### Le téléphone du parent affiche « Demander une application »
 
 La même application propose les deux rôles sur Android et iPhone. Une mise à jour conserve le rôle déjà enregistré. Si l’écran indique **Mode limité** sur votre propre téléphone, ouvrez **Espace parent**, saisissez le mot de passe local, puis choisissez **Réglages → Passer en mode Parent → Confirmer**. Vous conservez le mot de passe et voyez **Associer un téléphone**. Les anciennes demandes locales restent sur l’appareil et ne sont plus affichées.
@@ -34,7 +47,7 @@ Sur un Mac, ouvrez la [rubrique iPhone](https://mdm.corevault.fr/#iphone). Deux 
 - **Projet ZIP** — Décompressez l’archive et ouvrez un terminal dans `familly-mdm-main/familly_mdm`. Sur un Mac avec Flutter et Xcode, lancez `flutter pub get` puis `open ios/Runner.xcworkspace`. Dans **Runner → Signing & Capabilities**, sélectionnez votre équipe Apple et un identifiant d’application disponible pour votre équipe. Sélectionnez l’iPhone jumelé puis lancez `flutter run --release -d <identifiant>` avec son identifiant fourni par `flutter devices`. Suivez [le guide Flutter pour iOS](https://docs.flutter.dev/platform-integration/ios/setup) si l’iPhone demande une autorisation.
 
 1. Ouvrez **Familly MDM**. Pour une version de développement, iOS peut demander d’activer le [mode développeur](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
-2. Choisissez **Parent** et créez le mot de passe de l’iPhone. Sur le téléphone de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur l’iPhone, touchez **Associer un téléphone**, donnez-lui un nom et choisissez **Scanner le QR code** ou saisissez le code. Touchez l’œil pour le vérifier, puis **Associer**.
+2. Choisissez **Parent** et créez le mot de passe de l’iPhone. Créez ou rejoignez la famille en suivant les [étapes d’association](#code-famille-et-groupes-enfants).
 3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly MDM. L’application se verrouille en arrière-plan et après deux minutes.
 4. Pour recevoir les alertes locales, activez **Réglages → Notifications des demandes** puis touchez **Autoriser** dans la fenêtre iOS. Si vous avez déjà refusé, ouvrez **Réglages iOS → Notifications → Familly MDM**.
 
@@ -43,7 +56,7 @@ Les demandes, les associations, les réglages reçus et la configuration du rela
 ### Utiliser l’iPhone en mode Enfant
 
 1. Au premier lancement de **Familly MDM**, choisissez **Enfant** et définissez le mot de passe administrateur. Les comptes des versions précédentes restent en mode Parent. Sur un téléphone sans enfant associé, **Réglages → Passer en mode Enfant** conserve le compte et son mot de passe.
-2. Ouvrez **Réglages → Code d’association**. Sur le téléphone du parent, choisissez **Associer un téléphone** pour scanner le QR ou saisir le code. Mettez à jour les deux applications. Vérifiez que le même relais est actif sur les deux appareils.
+2. Saisissez le **Code Famille** et validez l’iPhone dans le groupe de l’enfant depuis un parent déjà associé.
 3. Verrouillez l’espace parent sur l’iPhone enfant. Copiez le lien de la fiche dans l’App Store et collez-le dans **Demander une application**. Gardez Familly MDM ouverte pour synchroniser la réponse. Le parent peut aussi transmettre la réponse chiffrée par messagerie.
 4. Le parent vérifie la fiche dans **Demandes**, puis autorise ou refuse. Après accord, l’enfant peut ouvrir l’App Store depuis l’historique. Le téléchargement reste manuel et les règles d’Apple continuent de s’appliquer.
 
@@ -152,17 +165,19 @@ La commande de compilation produit `build/app/outputs/flutter-apk/app-debug.apk`
 
 ## Donner son accord à distance
 
-Sur le téléphone de l’enfant, ouvrez **Espace parent → Réglages → Code d’association**. Sur le téléphone du parent, iPhone ou Android, choisissez **Téléphones → Associer un téléphone** et attribuez un nom à l’appareil.
+Avec un [groupe enfant](#code-famille-et-groupes-enfants), l’association et le relais sont déjà configurés. Consultez directement **Demandes** sur le téléphone parent.
+
+Pour conserver une association individuelle sur des téléphones déjà configurés hors famille, ouvrez **Espace parent → Réglages → Code d’association** sur l’appareil enfant. Sur le téléphone parent, choisissez **Téléphones → Associer un téléphone** et attribuez un nom à l’appareil.
 
 - **Avec la caméra**, touchez **Scanner le QR code**, autorisez la caméra et cadrez le QR affiché sur le téléphone de l’enfant. Utilisez le QR de l’espace parent. Le QR d’inscription disponible sur le site sert uniquement à configurer Android.
 - **Sans caméra**, saisissez le code affiché sous le QR, avec ou sans tirets. Cette méthode fonctionne aussi avec les anciennes versions qui affichent uniquement le code.
 
-Touchez l’œil pour afficher ou masquer le code saisi ou scanné, puis **Associer** pour confirmer. Le QR et le code contiennent la même clé secrète. Toute personne qui la connaît peut valider des applications. Gardez-la hors de portée de l’enfant. Pour la révoquer, ouvrez les réglages du téléphone de l’enfant. Supprimer un téléphone dans l’application du parent efface seulement sa copie locale.
+Touchez l’œil pour afficher ou masquer le code saisi ou scanné, puis **Associer** pour confirmer. Le QR et le code contiennent la même clé secrète. Toute personne qui la connaît peut valider des applications. Gardez-la hors de portée de l’enfant. Pour la révoquer, ouvrez les réglages du téléphone de l’enfant. Hors famille, la suppression d’une association sur le téléphone parent efface seulement sa copie locale.
 
 Deux moyens permettent ensuite de transférer les messages.
 
 - **Sans serveur**, l’enfant utilise **Transmettre la demande** et envoie le texte copié via sa messagerie. Le parent utilise **Recevoir une demande**, colle le texte, prend sa décision et renvoie le message chiffré. L’enfant le colle dans **Recevoir une réponse**. Une réponse peut être copiée à nouveau depuis l’historique du parent.
-- **Avec le relais familial**, enregistrez l’adresse HTTPS dans **Réglages → Relais familial** sur chaque Android. L’association autorise le canal sans saisie de jeton. Après confirmation, le parent envoie la décision immédiatement. Si l’envoi échoue, l’historique conserve la réponse pour la prochaine synchronisation. L’Android entièrement géré écoute les commandes en arrière-plan. Pour autoriser une installation, gardez **Contrôler les installations** actif. Le délai dépend du réseau et de la mise en veille par Android. Une tâche système reprend les échanges interrompus. L’espace parent doit être déverrouillé pour consulter les demandes. Pour être alerté en arrière-plan, activez les alertes sur le téléphone du parent.
+- **Avec le relais familial**, vérifiez l’adresse HTTPS dans **Réglages → Relais familial** sur chaque appareil. L’association autorise le canal sans saisie de jeton. Après confirmation, le parent envoie la décision immédiatement. Si l’envoi échoue, l’historique conserve la réponse pour la prochaine synchronisation. L’Android entièrement géré écoute les commandes en arrière-plan. Pour autoriser une installation, gardez **Contrôler les installations** actif. Le délai dépend du réseau et de la mise en veille par Android. Une tâche système reprend les échanges interrompus. L’espace parent doit être déverrouillé pour consulter les demandes. Pour être alerté en arrière-plan, activez les alertes sur le téléphone du parent.
 
 Le [Dockerfile principal sur Coolify](docs/coolify.md#relais-et-notifications) lance le site et le relais dans le même conteneur et utilise votre Redis existant pour Pub/Sub et les alertes Android. Pour lancer les trois services dans des conteneurs distincts, utilisez `docker compose up -d --build` depuis le dossier `familly_mdm`. Fournissez `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD` dans l’environnement de construction. Le déploiement doit faire pointer le domaine HTTPS vers le service `familly-mdm`. Les alertes locales sur iPhone utilisent aussi Redis. Pour la variante avec push Apple, consultez [la configuration du relais](relay/README.md).
 

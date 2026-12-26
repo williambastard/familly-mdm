@@ -28,6 +28,10 @@ internal fun applyDecisions(
 
 internal class ParentDecision(val id: String, val approve: Boolean, val answer: String)
 
+internal fun <T> latestPolicy(answers: List<String>, read: (String) -> Pair<Long, T>): Pair<Long, T>? =
+    answers.mapNotNull { runCatching { read(it) }.getOrNull() }
+        .filter { it.first > 0 }.maxByOrNull { it.first }
+
 /** Reconcile only an open request or an unconfirmed local draft, once per request. */
 internal fun parentDecisions(
     link: FamilyLink,
@@ -398,15 +402,35 @@ internal class RemoteApprovals(private val context: Context) {
 
     fun syncParent(only: String? = null) {
         for (channel in only?.let { listOf(it) } ?: channels()) {
-            val credential = peer(channel).relayCredential
+            val link = peer(channel)
+            val credential = link.relayCredential
             var tag: String? = null
             val requests = relay.get(channel, "requests", credential) { tag = it }
+            val requested = mutableSetOf<String>()
             for (token in requests) {
-                val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull() ?: continue
+                if (!token.startsWith("F1.$channel.")) continue
+                try { requested.add(receiveRequest(token)) } catch (_: IllegalArgumentException) { continue }
+            }
+            val delivered = relay.get(channel, "answers", credential)
+            mergeDecisions(link, delivered)
+            // A relay restart can lose a response before the child reads it.
+            // Re-send the original envelope, preserving its original expiration.
+            for (row in inbox().filter { it["channel"] == channel && it.containsKey("answer") }) {
+                val id = row["id"] as String
+                val answer = row["answer"] as String
+                if (row["sent"] == true && (id !in requested || answer in delivered)) continue
+                try {
+                    publishDecision(link, id, answer)
+                } catch (_: FamilyRelay.DecisionConflict) {
+                    // The winner is reconciled in publishDecision. Continue with unrelated requests.
+                }
+            }
+            for (token in requests) {
+                val inventory = runCatching { link.readAppInventory(token) }.getOrNull() ?: continue
                 appRules.edit().putString("inventory:$channel", JSONObject().put("apps", org.json.JSONArray(inventory.map { JSONObject(it) })).getJSONArray("apps").toString()).apply()
             }
             for (token in requests) {
-                val report = runCatching { peer(channel).readDeviceState(token) }.getOrNull() ?: continue
+                val report = runCatching { link.readDeviceState(token) }.getOrNull() ?: continue
                 if (report["platform"] == "ios") {
                     prefs.edit().putBoolean("ios:$channel", true).apply()
                     continue
@@ -416,57 +440,44 @@ internal class RemoteApprovals(private val context: Context) {
                 if (updates.version >= childUpdates(channel).version) saveUpdates(channel, updates, pending = false)
                 appRules.edit().putString("device-state:$channel", JSONObject(report).toString()).apply()
             }
-            val stored = JSONObject(appRules.getString("rules:$channel", "{}")!!)
-            val allRules = stored.keys().asSequence().associateWith { stored.getBoolean(it) }
-            val version = appRules.getLong("version:$channel", 0L).coerceAtLeast(1L)
-            val policyId = "${version.toString(16).padStart(32, '0').takeLast(32)}"
-            val delivered = relay.get(channel, "answers", credential)
-            val sent = peer(channel).latestUpdates(delivered)
+            val sent = link.latestUpdates(delivered)
             val updates = childUpdates(channel)
             if (sent != null && sent.version > updates.version) {
                 saveUpdates(channel, sent, pending = true)
             } else if (prefs.getBoolean("updatesPending:$channel", false) && sent != updates) {
-                sendUpdates(peer(channel), updates)
+                sendUpdates(link, updates)
             }
-            syncAccess(peer(channel), requests, delivered)
-            if (delivered.none { runCatching { peer(channel).readAppPolicy(it).first == version }.getOrDefault(false) }) {
-                relay.put(channel, "answers", policyId, peer(channel).appPolicy(allRules, version), credential)
-            }
-            val settingsJson = appRules.getString("profile:$channel", null)
-            if (settingsJson != null) {
-                val settingsVersion = appRules.getLong("profile-version:$channel", 0L)
-                val settingsId = "e${settingsVersion.toString(16).padStart(31, '0').takeLast(31)}"
-                if (delivered.none { runCatching { peer(channel).readDeviceSettings(it).first == settingsVersion }.getOrDefault(false) }) {
-                    val json = JSONObject(settingsJson)
-                    val settings = json.keys().asSequence().associateWith { key -> json.get(key) }
-                    relay.put(channel, "answers", settingsId, peer(channel).deviceSettings(settings, settingsVersion), credential)
-                }
-            }
-            val requested = mutableSetOf<String>()
-            for (token in requests) {
-                if (!token.startsWith("F1.$channel.")) continue
-                val inventory = runCatching { peer(channel).readAppInventory(token) }.getOrNull()
-                if (inventory != null) {
-                    continue
-                }
-                try { requested.add(receiveRequest(token)) } catch (_: IllegalArgumentException) { continue }
-            }
-            // A relay restart can lose a response before the child reads it.
-            // Re-send the original envelope, preserving its original expiration.
-            val answers = inbox().filter { it["channel"] == channel && it.containsKey("answer") }
-            val deliveredAnswers = delivered.toSet()
-            for (row in answers) {
-                val id = row["id"] as String
-                val answer = row["answer"] as String
-                if (row["sent"] == true && (id !in requested || answer in deliveredAnswers)) continue
-                relay.put(channel, "answers", id.replace("-", ""), answer, credential)
-                val key = "item:$channel:$id"
-                val item = JSONObject(prefs.getString(key, null)!!)
-                prefs.edit().putString(key, item.put("sent", true).toString()).apply()
-            }
+            syncAccess(link, requests, delivered)
+            syncPolicies(link, delivered)
             tag?.let { requestTags[channel] = it } ?: requestTags.remove(channel)
         }
         push.sync(only)
+    }
+
+    /** A freshly paired parent has no policy to publish. Import newer rules before future edits. */
+    private fun syncPolicies(link: FamilyLink, delivered: List<String>) {
+        val channel = link.channel
+        val apps = latestPolicy(delivered, link::readAppPolicy)
+        val version = appRules.getLong("version:$channel", 0L)
+        if (apps != null && apps.first > version) {
+            check(appRules.edit().putLong("version:$channel", apps.first)
+                .putString("rules:$channel", JSONObject(apps.second).toString()).commit())
+        } else if (version > (apps?.first ?: 0L)) {
+            val stored = JSONObject(appRules.getString("rules:$channel", null)!!)
+            val rules = stored.keys().asSequence().associateWith { stored.getBoolean(it) }
+            relay.put(channel, "answers", version.toString(16).padStart(32, '0'),
+                link.appPolicy(rules, version), link.relayCredential)
+        }
+        val profile = latestPolicy(delivered, link::readDeviceSettings)
+        val settingsVersion = appRules.getLong("profile-version:$channel", 0L)
+        if (profile != null && profile.first > settingsVersion) {
+            check(appRules.edit().putLong("profile-version:$channel", profile.first)
+                .putString("profile:$channel", JSONObject(profile.second).toString()).commit())
+        } else if (settingsVersion > (profile?.first ?: 0L)) {
+            val settings = JSONObject(appRules.getString("profile:$channel", null)!!).toMap()
+            relay.put(channel, "answers", "e${settingsVersion.toString(16).padStart(31, '0')}",
+                link.deviceSettings(settings, settingsVersion), link.relayCredential)
+        }
     }
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {

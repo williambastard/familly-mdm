@@ -8,6 +8,8 @@ Familly MDM a besoin du rôle Android *Device Owner* pour administrer tout le t�
 
 **Attention à la création du compte.** Le nettoyage initial est activé par défaut sur un appareil entièrement géré. Il désinstalle les applications utilisateur non indispensables avec leurs données et masque certaines applications système. Le Play Store, les galeries et les appareils photo reconnus restent installés. Décochez **Nettoyer ce téléphone** avant de créer le compte pour conserver les applications. Consultez les [réglages du téléphone de l’enfant](../README.md#préparer-le-téléphone-de-lenfant).
 
+Avant de configurer l’enfant, créez la famille sur le premier téléphone parent et préparez le [code Famille](../README.md#code-famille-et-groupes-enfants). Le QR d’inscription Android installe le gestionnaire. Le code Famille sert ensuite à associer l’appareil au groupe de l’enfant.
+
 ## Utiliser un QR au premier démarrage
 
 Si la [publication Coolify](coolify.md) est active, ouvrez la page de téléchargement et affichez le QR de la version courante sur un autre écran. Passez directement à l’étape 4. Les étapes 1 à 3 servent à préparer manuellement un QR.
@@ -25,7 +27,7 @@ Si la [publication Coolify](coolify.md) est active, ouvrez la page de téléchar
    Le JSON contient le composant Android, l’URL et [l’empreinte SHA-256 de l’APK en base64 URL](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#EXTRA_PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM). Le script ne télécharge rien et ne vérifie ni la signature ni le contenu de l’URL. Régénérez le QR à chaque modification du fichier. Gardez tout secret hors de l’URL et du QR.
 
 4. Affichez le QR sur un autre écran. Sur un téléphone neuf ou déjà réinitialisé dont l’assistant prend en charge [l’inscription par QR](https://developers.google.com/android/management/provision-device#qr_code_method), touchez six fois le même endroit de l’écran d’accueil initial. Suivez les indications pour la connexion Wi-Fi et scannez le QR.
-5. Vérifiez le nom du gestionnaire avant d’accepter la gestion complète. Créez vous-même le mot de passe administrateur quand Familly MDM s’ouvre. Si le fabricant termine l’assistant sans cette étape, ouvrez immédiatement Familly MDM. Vérifiez le statut de gestion et réalisez les essais ci-dessous avant de confier l’appareil à l’enfant.
+5. Vérifiez le nom du gestionnaire avant d’accepter la gestion complète. Créez vous-même le mot de passe administrateur quand Familly MDM s’ouvre. Nommez le téléphone et saisissez le code Famille. Dans **Téléphones** sur le téléphone parent, comparez le numéro de vérification et choisissez le groupe de l’enfant. Si le fabricant termine l’assistant sans cette étape, ouvrez immédiatement Familly MDM. Vérifiez le statut de gestion et réalisez les essais ci-dessous avant de confier l’appareil à l’enfant.
 
 Android appelle [les activités de sélection du mode et de conformité](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_GET_PROVISIONING_MODE). Familly MDM refuse un mode limité au profil professionnel. L’activité de conformité vérifie le rôle de propriétaire, la présence du compte et l’application des restrictions avant de confirmer l’inscription à Android.
 
@@ -43,7 +45,7 @@ adb -s "$SERIAL" shell dpm set-device-owner org.familly.mdm/.FamilyAdminReceiver
 adb -s "$SERIAL" shell am start -n org.familly.mdm/.MainActivity
 ```
 
-Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge. L’inscription ADB ne teste ni le téléchargement par QR ni les écrans de l’assistant Android. Choisissez le rôle enfant si l’application vous le demande, puis créez le mot de passe parent. Cette version de développement conserve l’accès ADB.
+Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge. L’inscription ADB ne teste ni le téléchargement par QR ni les écrans de l’assistant Android. Choisissez le rôle enfant si l’application vous le demande, puis créez le mot de passe parent et rejoignez la famille avec son code. Cette version de développement conserve l’accès ADB.
 
 ## Vérifier la protection
 

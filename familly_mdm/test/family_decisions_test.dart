@@ -1,0 +1,197 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:familly_mdm/family.dart';
+import 'package:familly_mdm/main.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _channel = MethodChannel('org.familly.mdm/control');
+const _phones = [
+  {
+    'name': 'Téléphone',
+    'channel': 'be45cb2605bf36bebde684841a28f0fd',
+    'code': '0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45',
+    'platform': 'android',
+  },
+  {
+    'name': 'Tablette',
+    'channel': 'fc2e2c73072bfa2bda03ff9307472deb',
+    'code': '1011-1213-1415-1617-1819-1a1b-1c1d-1e1f-fc2e',
+    'platform': 'android',
+  },
+];
+
+void main() {
+  late List<MethodCall> responses;
+  late FamilyJson remote;
+  late FamilyAccount local;
+  late FamilyApi api;
+  Future<FamilyJson> transport(Uri uri, String auth, FamilyJson? body) async {
+    if (body != null) {
+      remote = {
+        'version': (body['version'] as int? ?? 0) + 1,
+        'roster': body['roster'],
+        'pending': [],
+      };
+      return {};
+    }
+    return remote;
+  }
+
+  Future<void> start(WidgetTester tester, {bool conflict = false}) async {
+    responses = [];
+    api = FamilyApi(
+      defaultFamilyServer,
+      FamilyApi.generateCode(),
+      transport: transport,
+    );
+    local = (await tester.runAsync(() async {
+      final account = await api.create('Parent', _phones);
+      return api.edit(
+        account,
+        (r) => r.editGroup(null, 'Noé', r.devices.keys.toSet()),
+      );
+    }))!;
+    final requests = [
+      for (final (index, phone) in _phones.indexed)
+        <String, Object?>{
+          'channel': phone['channel'],
+          'child': phone['name'],
+          'id': '12345678-1000-4321-8000-01234567890$index',
+          'label': 'Agenda',
+          'source': 'play',
+          'packageName': 'org.example.agenda',
+          'sha256': sha256
+              .convert(utf8.encode('play:org.example.agenda'))
+              .toString(),
+          'size': 0,
+          'signerSha256': '',
+          'version': '',
+          'status': 'pending',
+          'createdAt': 42,
+        },
+    ];
+    bool unlocked = true;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      switch (call.method) {
+        case 'state':
+          return {
+            'configured': true,
+            'parent': true,
+            'ios': true,
+            'admin': unlocked,
+            'relay': true,
+            'familySupported': true,
+            'children': unlocked ? _phones : [],
+            'requests': unlocked ? requests : [],
+          };
+        case 'familyRead':
+          expect(unlocked, isTrue);
+          return local.save();
+        case 'familyApply':
+        case 'familyWrite':
+          return null;
+        case 'lock':
+          unlocked = false;
+          return null;
+        case 'respond':
+          responses.add(call);
+          final row = requests.singleWhere(
+            (r) => r['channel'] == call.arguments['channel'],
+          );
+          expect(row['id'], call.arguments['id']);
+          if (conflict && responses.length == 1) {
+            throw PlatformException(code: 'conflict');
+          }
+          row['status'] = call.arguments['approve'] == true
+              ? 'approved'
+              : 'denied';
+          return null;
+        default:
+          fail('Appel inattendu ${call.method}');
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
+    await tester.pumpWidget(
+      MaterialApp(home: FamilyHome(familyTransport: transport)),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, String text) async {
+    final target = find.text(text).last;
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  for (final approve in [true, false]) {
+    final action = approve ? 'Autoriser' : 'Refuser';
+    testWidgets('$action sur deux appareils avec une seule confirmation', (
+      tester,
+    ) async {
+      await start(tester);
+      expect(
+        find.text('Noé · 2 appareils · Téléphone · Tablette'),
+        findsOneWidget,
+      );
+      await tap(tester, action);
+      expect(responses, isEmpty);
+      await tap(tester, '$action sur 2 appareils');
+      expect(
+        responses.map((c) => c.arguments['channel']),
+        _phones.map((p) => p['channel']),
+      );
+      expect(responses.every((c) => c.arguments['approve'] == approve), isTrue);
+      expect(find.text('En attente · 0'), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+    'Un conflit sur le premier téléphone laisse le second recevoir sa réponse',
+    (tester) async {
+      await start(tester, conflict: true);
+      await tap(tester, 'Autoriser');
+      await tap(tester, 'Autoriser sur 2 appareils');
+      expect(responses, hasLength(2));
+      expect(find.text('Décision à vérifier pour Téléphone.'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Annule une décision après la réaffectation d’un appareil', (
+    tester,
+  ) async {
+    await start(tester);
+    await tap(tester, 'Autoriser');
+    await tester.runAsync(
+      () => api.edit(
+        local,
+        (r) => r.editGroup(null, 'Lina', {_phones.last['channel']!}),
+      ),
+    );
+    await tap(tester, 'Autoriser sur 2 appareils');
+    expect(responses, isEmpty);
+    expect(find.textContaining('Vérifiez la composition'), findsOneWidget);
+  });
+
+  testWidgets('Le verrouillage referme le code et masque les membres', (
+    tester,
+  ) async {
+    await start(tester);
+    await tap(tester, 'Téléphones');
+    await tap(tester, 'Code Famille');
+    expect(find.text(local.displayCode), findsOneWidget);
+    await _channel.invokeMethod<void>('lock');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(local.displayCode), findsNothing);
+    expect(find.textContaining('Noé'), findsNothing);
+  });
+}

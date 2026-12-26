@@ -1,0 +1,605 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart' as hash;
+import 'package:cryptography/cryptography.dart';
+
+typedef FamilyJson = Map<String, dynamic>;
+typedef FamilyTransport = Future<Map<String, dynamic>> Function(
+  Uri uri,
+  String authorization,
+  Map<String, dynamic>? body,
+);
+
+class FamilyError implements Exception {
+  const FamilyError(this.message, [this.status]);
+  final String message;
+  final int? status;
+}
+
+Future<FamilyJson> familyHttp(
+  Uri uri,
+  String authorization,
+  FamilyJson? body,
+) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+  Future<FamilyJson> request() async {
+    final req = await client.openUrl(body == null ? 'GET' : 'PUT', uri);
+    req.followRedirects = false;
+    req.headers.set(HttpHeaders.authorizationHeader, authorization);
+    if (body != null) {
+      req.headers.contentType = ContentType.json;
+      final payload = utf8.encode(jsonEncode(body));
+      req.contentLength = payload.length;
+      req.add(payload);
+    }
+    final response = await req.close();
+    final bytes = <int>[];
+    await for (final part in response) {
+      if (bytes.length + part.length > 262144) {
+        throw const FamilyError('Réponse trop volumineuse.');
+      }
+      bytes.addAll(part);
+    }
+    final status = response.statusCode;
+    if (status == 200 && body == null) {
+      return jsonDecode(utf8.decode(bytes)) as FamilyJson;
+    }
+    if ((status == 204 || status == 201) && body != null) return {};
+    throw FamilyError(switch (status) {
+      401 || 403 => 'Accès à la famille refusé. Vérifiez le code.',
+      404 ||
+      405 => 'Famille introuvable. Vérifiez le code et la version du relais.',
+      409 => 'Un autre parent a modifié la famille. Actualisez puis réessayez.',
+      429 => 'Trop de demandes en attente. Réessayez plus tard.',
+      _ => 'Connexion au relais familial impossible (HTTP $status).',
+    }, status);
+  }
+
+  try {
+    return await request().timeout(const Duration(seconds: 12));
+  } finally {
+    client.close(force: true);
+  }
+}
+
+final _random = Random.secure();
+List<int> _bytes(int n) => List.generate(n, (_) => _random.nextInt(256));
+String _encoded(List<int> data) => base64Url.encode(data).replaceAll('=', '');
+List<int> _decode(String data) => base64Url.decode(base64Url.normalize(data));
+String _digest(List<int> value) => hash.sha256.convert(value).toString();
+String _id() => _digest(_bytes(32)).substring(0, 32);
+final _idPattern = RegExp(r'^[0-9a-f]{32}$');
+const _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const defaultFamilyServer = 'https://mdm.corevault.fr';
+
+String familyName(Object? input) {
+  if (input is! String ||
+      input.trim().isEmpty ||
+      input.length > 40 ||
+      input.contains(RegExp(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]'))) {
+    throw const FamilyError(
+      'Vérifiez le nom. Utilisez entre 1 et 40 caractères.',
+    );
+  }
+  return input.trim();
+}
+
+// Validate the native pairing key *before* accepting it into a shared roster.
+Map<String, String> familyDevice(Map data) {
+  final code = (data['code'] as String).toLowerCase().replaceAll('-', '');
+  if (!RegExp(r'^[0-9a-f]{36}$').hasMatch(code)) throw const FormatException();
+  final key = [
+    for (var i = 0; i < 32; i += 2)
+      int.parse(code.substring(i, i + 2), radix: 16),
+  ];
+  final channel = _digest(key).substring(0, 32);
+  if (data['channel'] != channel ||
+      !code.endsWith(channel.substring(0, 4)) ||
+      !{'android', 'ios'}.contains(data['platform'])) {
+    throw const FormatException();
+  }
+  return {
+    'channel': channel,
+    'name': familyName(data['name']),
+    'platform': data['platform'],
+    'code': [for (var i = 0; i < 36; i += 4) code.substring(i, i + 4)]
+        .join('-'),
+  };
+}
+
+class FamilyRoster {
+  FamilyRoster._(
+    this.version,
+    this.parents,
+    this.groups,
+    this.devices,
+    this.assignments,
+  );
+
+  final int version;
+  final Map<String, String> parents;
+  final Map<String, String> groups;
+  final Map<String, Map<String, String>> devices;
+  final Map<String, String> assignments;
+
+  factory FamilyRoster.read(int version, FamilyJson json) {
+    Map<String, String> labels(String key) => {
+      for (final entry in (json[key] as FamilyJson).entries)
+        entry.key: familyName(entry.value),
+    };
+    final roster = FamilyRoster._(
+      version,
+      labels('parents'),
+      labels('groups'),
+      {},
+      Map<String, String>.from(json['assignments']),
+    );
+    for (final item in json['devices'] as List) {
+      roster.addDevice(item);
+    }
+    if (version < 1 ||
+        roster.parents.isEmpty ||
+        [
+          ...roster.groups.keys,
+          ...roster.parents.keys,
+        ].any((id) => !_idPattern.hasMatch(id)) ||
+        roster.assignments.entries.any(
+          (e) =>
+              !roster.devices.containsKey(e.key) ||
+              !roster.groups.containsKey(e.value),
+        )) {
+      throw const FormatException();
+    }
+    return roster;
+  }
+
+  FamilyJson toJson() => {
+    'parents': parents,
+    'groups': groups,
+    'devices': devices.values.toList(),
+    'assignments': assignments,
+  };
+  FamilyRoster edited() => FamilyRoster._(
+    version + 1,
+    {...parents},
+    {...groups},
+    {...devices},
+    {...assignments},
+  );
+
+  void addDevice(Map item) {
+    final device = familyDevice(item);
+    final channel = device['channel']!;
+    if (devices.length >= 10 && !devices.containsKey(channel)) {
+      throw const FamilyError('La famille compte déjà dix appareils enfants.');
+    }
+    devices[channel] = device;
+  }
+
+  void removeDevice(String channel) {
+    devices.remove(channel);
+    assignments.remove(channel);
+  }
+
+  String editGroup(String? id, String label, Set<String> channels) {
+    final name = familyName(label);
+    if (groups.entries.any(
+      (e) => e.key != id && e.value.toLowerCase() == name.toLowerCase(),
+    )) {
+      throw const FamilyError('Ce prénom est déjà utilisé.');
+    }
+    if (id != null && !groups.containsKey(id) ||
+        !devices.keys.toSet().containsAll(channels)) {
+      throw const FamilyError('Le groupe a changé. Actualisez la famille.');
+    }
+    final key = id ?? _id();
+    groups[key] = name;
+    assignments.removeWhere((_, group) => group == key);
+    for (final channel in channels) {
+      assignments[channel] = key;
+    }
+    return key;
+  }
+
+  void removeGroup(String id) {
+    groups.remove(id);
+    assignments.removeWhere((_, group) => group == id);
+  }
+
+  Map<String, String> get names =>
+      devices.map((k, v) => MapEntry(k, v['name']!));
+  Map<String, String> get platforms =>
+      devices.map((k, v) => MapEntry(k, v['platform']!));
+  String? childOf(String channel) => groups[assignments[channel]];
+}
+
+// Persist only through the unlocked, encrypted native store. The shared code
+// grants enrollment access only. The master key is exclusive to approved parents.
+class FamilyAccount {
+  FamilyAccount._(this._data, this.roster, [this.pending = const []]);
+  factory FamilyAccount.read(String json) {
+    final data = jsonDecode(json) as FamilyJson;
+    final roster = data.remove('roster');
+    final version = data.remove('version');
+    return FamilyAccount._(
+      data,
+      roster == null ? null : FamilyRoster.read(version, roster),
+    );
+  }
+
+  final FamilyJson _data;
+  final FamilyRoster? roster;
+  final List<FamilyJoin> pending;
+  String get server => _data['server'];
+  String get name => _data['name'];
+  String get code => _data['code'];
+  String get displayCode =>
+      [for (var i = 0; i < 20; i += 4) code.substring(i, i + 4)].join('-');
+  bool get parent => _data['parent'];
+  String get id => _data['id'];
+  bool get waiting => _data.containsKey('seed');
+  bool get submitted => !_data.containsKey('payload');
+  bool get denied => _data['denied'] == true;
+  bool get approved => !waiting && !denied;
+  String get verifier => id.substring(0, 8).toUpperCase();
+  String get _master => _data['master'];
+  String save() => jsonEncode({
+    ..._data,
+    if (roster != null) ...{
+      'roster': roster!.toJson(),
+      'version': roster!.version,
+    },
+  });
+}
+
+class FamilyJoin {
+  FamilyJoin._(this.id, this.name, this._key, this.device);
+  final String id;
+  final String name;
+  final SecretKey? _key;
+  final Map<String, String>? device;
+  bool get valid => _key != null;
+  bool get parent => valid && device == null;
+  String get verifier => id.substring(0, 8).toUpperCase();
+}
+
+final _cipher = AesGcm.with256bits();
+final _agreement = X25519();
+Future<List<int>> _seal(SecretKey key, String context, FamilyJson data) async {
+  final box = await _cipher.encrypt(
+    utf8.encode(jsonEncode(data)),
+    secretKey: key,
+    aad: utf8.encode(context),
+  );
+  return box.concatenation();
+}
+
+Future<FamilyJson> _open(SecretKey key, String context, List<int> data) async {
+  final box = SecretBox.fromConcatenation(data, nonceLength: 12, macLength: 16);
+  final raw = await _cipher.decrypt(
+    box,
+    secretKey: key,
+    aad: utf8.encode(context),
+  );
+  return jsonDecode(utf8.decode(raw)) as FamilyJson;
+}
+
+class FamilyApi {
+  FamilyApi(String url, String input, {this.transport = familyHttp})
+    : server = checkedServer(url),
+      code = checkedCode(input);
+
+  static String checkedServer(String url) {
+    final server = url.trim().replaceFirst(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(server);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        server.contains(RegExp(r'[\s\\]')) ||
+        uri.authority.contains('@') ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment ||
+        uri.hasQuery ||
+        uri.pathSegments.any((v) => v == '.' || v == '..')) {
+      throw const FamilyError('Vérifiez l’adresse HTTPS du relais.');
+    }
+    return server;
+  }
+
+  static String checkedCode(String input) {
+    final code = input.toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
+    if (code.length != 20 || !code.split('').every(_alphabet.contains)) {
+      throw const FamilyError('Le code Famille doit contenir 20 caractères.');
+    }
+    return code;
+  }
+
+  static String generateCode() =>
+      List.generate(20, (_) => _alphabet[_random.nextInt(32)]).join();
+  final String server;
+  final String code;
+  final FamilyTransport transport;
+  late final String _family = _digest(utf8.encode('familly/v1/family/$code'))
+      .substring(0, 32);
+  late final String _joinToken = _digest(utf8.encode('familly/v1/join/$code'));
+  String _context(String purpose) => 'familly/registry/v1/$_family/$purpose';
+  String _tag(String pub) => hash.Hmac(
+    hash.sha256,
+    utf8.encode(code),
+  ).convert(utf8.encode(_context('public/$pub'))).toString();
+
+  Future<SecretKey> _derive(SecretKey key, String use) =>
+      Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
+        secretKey: key,
+        nonce: utf8.encode(_family),
+        info: utf8.encode(_context(use)),
+      );
+  Future<SecretKey> _parentKey(String master, String use) =>
+      _derive(SecretKey(_decode(master)), use);
+  Future<SimpleKeyPair> _keys(String master) async =>
+      _agreement.newKeyPairFromSeed(
+        await (await _parentKey(master, 'enrollment')).extractBytes(),
+      );
+
+  Future<SecretKey> _shared(
+    SimpleKeyPair pair,
+    List<int> other,
+    String id,
+  ) async {
+    if (other.length != 32) throw const FormatException();
+    final shared = await _agreement.sharedSecretKey(
+      keyPair: pair,
+      remotePublicKey: SimplePublicKey(other, type: KeyPairType.x25519),
+    );
+    if ((await shared.extractBytes()).every((b) => b == 0)) {
+      throw const FormatException();
+    }
+    return _derive(shared, 'applicant/$id');
+  }
+
+  Future<FamilyJson> _call({
+    String? master,
+    String path = '',
+    FamilyJson? body,
+  }) async {
+    final auth = master == null
+        ? 'FamillyJoin $_joinToken'
+        : 'FamillyParent ${_digest(await (await _parentKey(master, 'admin')).extractBytes())}';
+    return transport(
+      Uri.parse('$server/v1/families/$_family$path'),
+      auth,
+      body,
+    );
+  }
+
+  Future<String> _encryptRoster(String master, FamilyRoster roster) async {
+    final sealed = await _seal(
+      await _parentKey(master, 'roster'),
+      _context('roster/${roster.version}'),
+      roster.toJson(),
+    );
+    return _encoded(sealed);
+  }
+
+  Future<FamilyAccount> create(String name, List<Map> devices) async {
+    final master = _encoded(_bytes(32));
+    final id = _id();
+    final roster = FamilyRoster._(1, {id: familyName(name)}, {}, {}, {});
+    for (final d in devices) {
+      roster.addDevice(d);
+    }
+    final pub = _encoded(
+      (await (await _keys(master)).extractPublicKey()).bytes,
+    );
+    await _call(
+      master: master,
+      body: {
+        'joinToken': _joinToken,
+        'publicKey': pub,
+        'publicKeyTag': _tag(pub),
+        'roster': await _encryptRoster(master, roster),
+      },
+    );
+    return FamilyAccount._({
+      'server': server,
+      'code': code,
+      'master': master,
+      'id': id,
+      'parent': true,
+      'name': name,
+    }, roster);
+  }
+
+  // Check the invitation and relay before configuring the local phone.
+  Future<String> verifyInvitation() async {
+    final result = await _call();
+    final pub = result['publicKey'] as String;
+    if (_decode(pub).length != 32 || result['publicKeyTag'] != _tag(pub)) {
+      throw const FamilyError('Le code ne correspond pas à cette famille.');
+    }
+    return pub;
+  }
+
+  Future<FamilyAccount> prepare(
+    String publicKey,
+    String name, {
+    Map? child,
+  }) async {
+    if (familyName(name) != name) throw const FormatException();
+    final seed = _bytes(32);
+    final keys = await _agreement.newKeyPairFromSeed(seed);
+    final pub = (await keys.extractPublicKey()).bytes;
+    final id = _digest(pub).substring(0, 32);
+    final key = await _shared(keys, _decode(publicKey), id);
+    final envelope = await _seal(key, _context('join/$id'), {
+      'name': name,
+      'parent': child == null,
+      if (child != null) 'device': familyDevice({...child, 'name': name}),
+    });
+    return FamilyAccount._({
+      'server': server,
+      'code': code,
+      'name': name,
+      'parent': child == null,
+      'id': id,
+      'seed': _encoded(seed),
+      'publicKey': publicKey,
+      'payload': _encoded([...pub, ...envelope]),
+    }, null);
+  }
+
+  Future<FamilyJoin> _parseJoin(SimpleKeyPair keys, FamilyJson item) async {
+    final id = item['id'] as String;
+    try {
+      final bytes = _decode(item['payload']);
+      final pub = bytes.sublist(0, 32);
+      if (id != _digest(pub).substring(0, 32)) throw const FormatException();
+      final key = await _shared(keys, pub, id);
+      final data = await _open(key, _context('join/$id'), bytes.sublist(32));
+      final name = familyName(data['name']);
+      final parent = data['parent'] as bool;
+      final device = parent ? null : familyDevice(data['device']);
+      if (device != null && device['name'] != name) {
+        throw const FormatException();
+      }
+      return FamilyJoin._(id, name, key, device);
+    } catch (_) {
+      // A damaged proposal can be rejected without blocking other approvals.
+      return FamilyJoin._(id, 'Demande illisible', null, null);
+    }
+  }
+
+  Future<FamilyAccount> refresh(FamilyAccount current) async {
+    if (current.waiting) {
+      final data = current._data;
+      final path = '/joins/${current.id}';
+      if (data.containsKey('payload')) {
+        await _call(path: path, body: {'payload': data['payload']});
+        return FamilyAccount._({...data}..remove('payload'), null);
+      }
+      dynamic reply;
+      try {
+        reply = (await _call(path: path))['reply'];
+      } on FamilyError catch (e) {
+        if (e.status != 404) rethrow;
+        reply = 'denied';
+      }
+      if (reply == null) return current;
+      final result = {...data}
+        ..remove('seed')
+        ..remove('publicKey');
+      if (reply == 'denied') {
+        return FamilyAccount._({...result, 'denied': true}, null);
+      }
+      final keys = await _agreement.newKeyPairFromSeed(_decode(data['seed']));
+      final key = await _shared(keys, _decode(data['publicKey']), current.id);
+      final answer = await _open(
+        await _derive(key, 'reply'),
+        _context('reply/${current.id}'),
+        _decode(reply),
+      );
+      if (answer['approved'] != true || answer['parent'] != current.parent) {
+        throw const FormatException();
+      }
+      if (current.parent) {
+        final master = answer['master'] as String;
+        final publicKey = _encoded(
+          (await (await _keys(master)).extractPublicKey()).bytes,
+        );
+        if (publicKey != data['publicKey']) throw const FormatException();
+        result['master'] = master;
+      }
+      return FamilyAccount._(result, null);
+    }
+    if (!current.parent || !current.approved) return current;
+    final result = await _call(master: current._master);
+    final version = result['version'] as int;
+    if (version < (current.roster?.version ?? 0)) throw const FormatException();
+    final roster = version == current.roster?.version
+        ? current.roster!
+        : FamilyRoster.read(
+            version,
+            await _open(
+              await _parentKey(current._master, 'roster'),
+              _context('roster/$version'),
+              _decode(result['roster']),
+            ),
+          );
+    if (!roster.parents.containsKey(current.id)) throw const FormatException();
+    final pending = <FamilyJoin>[];
+    final proposals = result['pending'] as List;
+    if (proposals.isNotEmpty) {
+      final keys = await _keys(current._master);
+      for (final item in proposals) {
+        pending.add(await _parseJoin(keys, item));
+      }
+    }
+    return FamilyAccount._(current._data, roster, pending);
+  }
+
+  Future<FamilyAccount> edit(
+    FamilyAccount current,
+    void Function(FamilyRoster) change, {
+    FamilyJoin? join,
+    bool approve = false,
+    String? group,
+    String? newGroup,
+  }) async {
+    final roster = current.roster!.edited();
+    change(roster);
+    final decisions = <Map<String, String>>[];
+    if (join != null) {
+      if (!current.pending.contains(join)) {
+        throw const FamilyError('Demande déjà traitée.');
+      }
+      var reply = 'denied';
+      if (approve) {
+        if (!join.valid) throw const FormatException();
+        if (join.parent) {
+          roster.parents[join.id] = join.name;
+        } else {
+          final device = join.device!;
+          final channel = device['channel']!;
+          roster.addDevice(device);
+          final child = newGroup != null
+              ? roster.editGroup(null, newGroup, {channel})
+              : group;
+          if (child == null || !roster.groups.containsKey(child)) {
+            throw const FamilyError('Choisissez un enfant.');
+          }
+          roster.assignments[channel] = child;
+        }
+        reply = _encoded(
+          await _seal(
+            await _derive(join._key!, 'reply'),
+            _context('reply/${join.id}'),
+            {
+              'approved': true,
+              'parent': join.parent,
+              if (join.parent) 'master': current._master,
+            },
+          ),
+        );
+      }
+      decisions.add({'id': join.id, 'reply': reply});
+    }
+    await _call(
+      master: current._master,
+      path: '/roster',
+      body: {
+        'version': current.roster!.version,
+        'roster': await _encryptRoster(current._master, roster),
+        'decisions': decisions,
+      },
+    );
+    return FamilyAccount._(current._data, roster, [
+      for (final p in current.pending)
+        if (p != join) p,
+    ]);
+  }
+}

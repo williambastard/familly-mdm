@@ -82,6 +82,47 @@ class RelayTest(unittest.TestCase):
     def wait_answers(self, tag=None):
         return self.read_tag(ANSWERS, tag, 20)
 
+    def test_first_installation_decision_wins_and_notifies_other_parents(self):
+        identifier = "/1763ca80d9e342b6a321fd482b73ce01"
+        self.assertEqual(self.call("PUT", REQUESTS + identifier, b"request")[0], 204)
+        _, _, before = self.read_tag(REQUESTS)
+        barrier = threading.Barrier(2)
+
+        def answer(body):
+            barrier.wait(timeout=2)
+            return self.call("PUT", ANSWERS + identifier, body)[0], body
+
+        with ThreadPoolExecutor(2) as executor:
+            results = dict(executor.map(answer, [b"yes", b"no"]))
+        self.assertEqual(set(results), {204, 409})
+        self.assertEqual(self.get(ANSWERS), [results[204].decode()])
+        status, body, after = self.read_tag(PUBSUB + "requests", before)
+        self.assertEqual((status, body), (204, b""))
+        self.assertNotEqual(before, after)
+        self.assertEqual(self.get(REQUESTS), ["request"])
+        self.assertEqual(self.call("PUT", ANSWERS + identifier, results[204]), (204, b""))
+        self.assertEqual(self.read_tag(REQUESTS)[2], after)
+        self.assertEqual(self.call("PUT", ANSWERS + identifier, results[409]), (409, b""))
+        self.assertEqual(self.get(ANSWERS), [results[204].decode()])
+
+    def test_only_v4_decisions_affect_request_subscriptions(self):
+        notifier = MagicMock()
+        self.server.boxes.notifier = notifier
+        for key in ["ac000000000000000000000000000001", "1763ca80d9e332b6a321fd482b73ce01",
+                    "1763ca80d9e342b6c321fd482b73ce01"]:
+            self.call("PUT", REQUESTS + "/" + key, b"request")
+            tag = self.read_tag(REQUESTS)[2]
+            for value in (b"old", b"new"):
+                self.assertEqual(self.call("PUT", ANSWERS + "/" + key, value)[0], 204)
+            self.assertEqual(self.get(ANSWERS)[0], "new")
+            self.assertEqual(self.read_tag(REQUESTS)[2], tag)
+        key = "/1763ca80d9e342b68321fd482b73ce01"
+        self.call("PUT", REQUESTS + key, b"request")
+        notifier.publish.reset_mock()
+        self.assertEqual(self.call("PUT", ANSWERS + key, b"yes")[0], 204)
+        for box in ["requests", "answers"]:
+            notifier.publish.assert_any_call("familly:sync:" + "a" * 32 + "/" + box, "changed")
+
     def read_tag(self, path, tag=None, seconds=2):
         headers = {**AUTH, "Prefer": f"wait={seconds}"}
         if tag is not None:

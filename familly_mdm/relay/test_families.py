@@ -1,0 +1,193 @@
+import io
+import json
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
+
+import families
+from server import Relay
+
+
+FAMILY = "/v1/families/" + "a" * 32
+ROSTER = FAMILY + "/roster"
+FIRST = "a1" * 16
+SECOND = "a2" * 16
+JOIN = FAMILY + "/joins/" + FIRST
+PARENT_TOKEN = "01" * 32
+JOIN_TOKEN = "02" * 32
+PARENT = "FamillyParent " + PARENT_TOKEN
+APPLICANT = "FamillyJoin " + JOIN_TOKEN
+GLOBAL = "03" * 32
+KEY = {"publicKey": "A" * 43, "publicKeyTag": "04" * 32}
+CREATE = {**KEY, "joinToken": JOIN_TOKEN, "roster": "initial_-vo"}
+UPDATE = {"version": 1, "roster": "changed", "decisions": []}
+SUBMIT = {"payload": "ciphertext"}
+ACCEPT = {"id": FIRST, "reply": "accepted_ciphertext"}
+
+
+class FamilyTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "relay.db"
+        self.start()
+        self.addCleanup(self.stop)
+
+    def start(self):
+        self.server = Relay(("127.0.0.1", 0), GLOBAL, database=self.database)
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.02,))
+        self.worker.start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.worker.join()
+        self.server.server_close()
+
+    def request(self, method="GET", path=FAMILY, auth=PARENT, data=None, headers=None):
+        headers = {"Content-Type": "application/json; charset=utf-8", **(headers or {})}
+        if auth:
+            headers["Authorization"] = auth
+        if data is not None and not isinstance(data, bytes):
+            data = json.dumps(data).encode("utf-8")
+        connection = HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            connection.request(method, path, data, headers)
+            response = connection.getresponse()
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            body = response.read()
+            self.assertEqual(bool(body), response.status == 200)
+            return response.status, json.loads(body) if body else None
+        finally:
+            connection.close()
+
+    def create(self):
+        self.assertEqual(self.request("PUT", data=CREATE), (201, None))
+
+    def test_authentication_scope_and_no_plaintext_credentials_or_logging(self):
+        logs = io.StringIO()
+        with redirect_stderr(logs):
+            self.assertEqual(self.request(auth=APPLICANT)[0], 404)
+            self.create()
+            self.assertEqual(self.request("PUT", data=CREATE)[0], 409)
+            self.assertEqual(self.request(auth=APPLICANT), (200, KEY))
+            self.assertEqual(self.request(), (200, {
+                **KEY, "version": 1, "roster": CREATE["roster"], "pending": [],
+            }))
+            for invalid in [None, "Bearer " + GLOBAL, "Familly " + PARENT_TOKEN,
+                            "FamillyParent " + JOIN_TOKEN, "FamillyJoin " + PARENT_TOKEN,
+                            "FamillyParent " + "A" * 64, PARENT[:-1], PARENT + "x"]:
+                self.assertEqual(self.request(auth=invalid), (401, None))
+            self.assertEqual(self.request("PUT", FAMILY, APPLICANT, CREATE)[0], 403)
+            self.assertEqual(self.request("PUT", ROSTER, APPLICANT, UPDATE)[0], 403)
+            self.assertEqual(self.request("PUT", JOIN, PARENT, SUBMIT)[0], 403)
+            self.assertEqual(self.request(path=JOIN, auth=APPLICANT)[0], 404)
+        self.assertEqual(logs.getvalue(), "")
+        contents = self.database.read_bytes()
+        for token in [PARENT_TOKEN, JOIN_TOKEN, GLOBAL]:
+            self.assertNotIn(token.encode(), contents)
+
+    def test_enrollment_retries_decisions_and_restart(self):
+        self.create()
+        other = FAMILY + "/joins/" + SECOND
+        for path in [JOIN, other, JOIN]:
+            self.assertEqual(self.request("PUT", path, APPLICANT, SUBMIT)[0], 204)
+        self.assertEqual(self.request("PUT", JOIN, APPLICANT, {"payload": "edited"})[0], 409)
+        self.assertEqual(self.request(path=JOIN, auth=APPLICANT), (200, {"reply": None}))
+        self.assertEqual(self.request()[1]["pending"], [
+            {"id": FIRST, **SUBMIT}, {"id": SECOND, **SUBMIT}
+        ])
+        batch = {**UPDATE, "decisions": [ACCEPT, {"id": SECOND, "reply": "denied"}]}
+        self.assertEqual(self.request("PUT", ROSTER, data=batch)[0], 204)
+        self.stop()
+        self.start()
+        self.assertEqual(self.request("PUT", JOIN, APPLICANT, SUBMIT)[0], 204)
+        self.assertEqual(self.request(path=JOIN, auth=APPLICANT), (200, {"reply": ACCEPT["reply"]}))
+        self.assertEqual(self.request(path=other, auth=APPLICANT), (200, {"reply": "denied"}))
+        self.assertEqual(self.request(), (200, {
+            **KEY, "version": 2, "roster": UPDATE["roster"], "pending": [],
+        }))
+        self.assertEqual(self.request(auth=APPLICANT), (200, KEY))
+        self.assertEqual(self.request("PUT", ROSTER, data={**batch, "version": 2})[0], 409)
+
+    def test_enrollment_is_scoped_to_its_family(self):
+        self.create()
+        other = "/v1/families/" + "b" * 32
+        self.assertEqual(self.request("PUT", other, data=CREATE)[0], 201)
+        self.assertEqual(self.request("PUT", JOIN, APPLICANT, SUBMIT)[0], 204)
+        self.assertEqual(self.request(path=other)[1]["pending"], [])
+        self.assertEqual(self.request(path=other + "/joins/" + FIRST, auth=APPLICANT)[0], 404)
+        self.assertEqual(self.request("PUT", other + "/roster", data={
+            **UPDATE, "decisions": [ACCEPT]
+        })[0], 409)
+        self.assertEqual(self.request(path=JOIN, auth=APPLICANT), (200, {"reply": None}))
+
+    def test_invalid_batch_rolls_back_and_concurrent_parents_use_compare_and_swap(self):
+        self.create()
+        self.assertEqual(self.request("PUT", JOIN, APPLICANT, SUBMIT)[0], 204)
+        for item, status in [(ACCEPT, 409), (dict(ACCEPT, id=SECOND), 409),
+                             (dict(ACCEPT, reply="X" * 8193), 400), (None, 400)]:
+            data = {**UPDATE, "decisions": [ACCEPT, item]}
+            self.assertEqual(self.request("PUT", ROSTER, data=data)[0], status)
+            self.assertEqual(self.request()[1]["version"], 1)
+            self.assertEqual(self.request(path=JOIN, auth=APPLICANT), (200, {"reply": None}))
+        barrier = threading.Barrier(2)
+
+        def compete(value):
+            batch = {**UPDATE, "roster": value, "decisions": [{"id": FIRST, "reply": value}]}
+            barrier.wait(timeout=2)
+            return self.request("PUT", ROSTER, data=batch)[0], value
+
+        with ThreadPoolExecutor(2) as executor:
+            outcomes = dict(executor.map(compete, ["denied", ACCEPT["reply"]]))
+        self.assertEqual(set(outcomes), {204, 409})
+        self.assertEqual(self.request(path=JOIN, auth=APPLICANT), (200, {"reply": outcomes[204]}))
+        self.assertEqual(self.request()[1]["roster"], outcomes[204])
+        self.assertEqual(self.request("PUT", ROSTER, data=UPDATE)[0], 409)
+        self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "version": 2})[0], 204)
+        self.assertEqual(self.request()[1]["version"], 3)
+
+    def test_malformed_input_and_limits(self):
+        for body in [b"{}", b"null", b"[1]", b"\xff", b'{"a":1,"a":2}',
+                     dict(CREATE, joinToken=PARENT_TOKEN), dict(CREATE, publicKey="a" * 42),
+                     dict(CREATE, publicKeyTag="g" * 64), dict(CREATE, roster="x" * 65537),
+                     dict(CREATE, roster="x="), dict(CREATE, extra=5), dict(CREATE, roster="")]:
+            self.assertEqual(self.request("PUT", data=body)[0], 400)
+        self.assertEqual(self.request("PUT", data=b"x" * (families.MAX_JSON + 1))[0], 413)
+        self.assertEqual(self.request("PUT", data=CREATE, headers={"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.request("GET", data=CREATE)[0], 400)
+        self.assertEqual(self.request("POST")[0], 405)
+        self.assertEqual(self.request("DELETE")[0], 405)
+        self.assertEqual(self.request(path=ROSTER)[0], 405)
+        for path in [FAMILY[:-1], FAMILY + "?token=x", JOIN + "a", FAMILY[:-1] + "A"]:
+            self.assertEqual(self.request(path=path)[0], 404)
+        self.assertEqual(self.request("PUT", data=dict(CREATE, roster="x" * 65536))[0], 201)
+        for data in [dict(UPDATE, version=True), dict(UPDATE, version=1.0), dict(UPDATE, decisions={}),
+                     dict(UPDATE, decisions=[ACCEPT] * 17), dict(UPDATE, roster=[])]:
+            self.assertEqual(self.request("PUT", ROSTER, data=data)[0], 400)
+        for payload in [None, "", "a=", "!", [], "x" * 8193]:
+            self.assertEqual(self.request("PUT", JOIN, APPLICANT, {"payload": payload})[0], 400)
+        self.assertEqual(self.request("PUT", JOIN, APPLICANT, {"payload": "x" * 8192})[0], 204)
+
+    def test_capacity_and_expiry(self):
+        clock = self.server.boxes.families.clock
+        now = clock()
+        with patch.object(self.server.boxes.families, "clock", return_value=now) as fake_time:
+            self.create()
+            with patch.object(families, "MAX_FAMILIES", 1):
+                self.assertEqual(self.request("PUT", FAMILY[:-1] + "b", data=CREATE)[0], 429)
+            self.assertEqual(self.request("PUT", JOIN, APPLICANT, SUBMIT)[0], 204)
+            second = FAMILY + "/joins/" + SECOND
+            for bound in ["MAX_PENDING", "MAX_FAMILY_JOINS", "MAX_JOINS"]:
+                with patch.object(families, bound, 1):
+                    self.assertEqual(self.request("PUT", second, APPLICANT, SUBMIT)[0], 429)
+                    self.assertEqual(self.request("PUT", JOIN, APPLICANT, SUBMIT)[0], 204)
+            fake_time.return_value = now + families.JOIN_TTL
+            self.assertEqual(self.request(path=JOIN, auth=APPLICANT)[0], 404)
+            self.assertEqual(self.request("PUT", second, APPLICANT, SUBMIT)[0], 204)
+            fake_time.return_value = now + families.FAMILY_TTL
+            self.assertEqual(self.request()[0], 404)

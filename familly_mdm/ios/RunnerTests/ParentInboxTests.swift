@@ -18,6 +18,92 @@ final class ParentInboxTests: XCTestCase {
   private let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
   private let token = androidRequestFixture
 
+  func testFamilyImportIsAtomicAndPreservesHistoryUntilExplicitRemoval() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code.uppercased())
+    try inbox.receive(token)
+    let other = "374708fff7719dd5979ec875d56cd228"
+    let tablet = ["name": "Tablette", "channel": other, "platform": "ios",
+                  "code": String(repeating: "0", count: 32) + "3747"]
+    let phone = ["name": "Téléphone", "channel": channel, "code": code]
+    XCTAssertTrue(try inbox.applyFamily(devices: [tablet, phone], removing: []))
+    XCTAssertEqual(inbox.requests.first?["child"] as? String, "Téléphone")
+    XCTAssertEqual(inbox.familyDevices.last?["code"], code)
+    XCTAssertEqual(inbox.familyDevices.first?["platform"], "ios")
+    XCTAssertNil(inbox.children.first?["code"])
+    XCTAssertFalse(try inbox.applyFamily(devices: [phone], removing: []))
+    XCTAssertEqual(inbox.channels, [other, channel])
+    var invalid = tablet
+    invalid["code"] = code
+    XCTAssertThrowsError(try inbox.applyFamily(devices: [invalid], removing: [channel]))
+    XCTAssertThrowsError(try inbox.applyFamily(devices: [phone, phone], removing: []))
+    XCTAssertEqual(inbox.requests.count, 1)
+    XCTAssertTrue(try inbox.applyFamily(devices: [], removing: [channel]))
+    XCTAssertEqual(inbox.channels, [other])
+    XCTAssertTrue(inbox.requests.isEmpty)
+    XCTAssertFalse(try inbox.applyFamily(devices: [], removing: [channel]))
+  }
+
+  func testOnlyValidFamilyDecisionsReplacePendingRequestsAndDrafts() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    try inbox.receive(token)
+    let now: Int64 = 1_800_000_000_000
+    let decision: [String: Any] = ["id": id, "sha256": String(repeating: "abcd", count: 16),
+                                   "approve": false, "issued": now]
+    func seal(_ changes: [String: Any]) throws -> String {
+      try ParentInbox.seal(decision.merging(changes) { _, value in value },
+        channel: channel, key: Data(0...15), purpose: "answer")
+    }
+    let invalid = try [seal(["approve": 1]), seal(["approve": "true"]), seal(["issued": now - 604_800_001]),
+                       seal(["issued": now + 300_001]), seal(["id": UUID().uuidString.lowercased()]),
+                       seal(["sha256": String(repeating: "0", count: 64)])]
+    XCTAssertFalse(inbox.syncAnswers(channel: channel, messages: invalid, now: now))
+    XCTAssertEqual(inbox.requests.first?["status"] as? String, "pending")
+    let denied = try seal([:])
+    var pending = inbox
+    XCTAssertTrue(pending.syncAnswers(channel: channel, messages: [denied], now: now))
+    XCTAssertTrue(pending.answers(channel: channel).isEmpty)
+    let draft = try inbox.respond(channel: channel, id: id, approve: true)
+    var confirmed = inbox
+    confirmed.markSent(channel: channel, id: id)
+    XCTAssertFalse(confirmed.syncAnswers(channel: channel, messages: [denied], now: now))
+    XCTAssertEqual(confirmed.answers(channel: channel).first?.message, draft)
+    XCTAssertTrue(inbox.syncAnswers(channel: channel, messages: [denied], now: now))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    try inbox.receive(token)
+    XCTAssertFalse(inbox.syncAnswers(channel: channel, messages: [draft]))
+    XCTAssertEqual(inbox.requests.first?["status"] as? String, "denied")
+    XCTAssertEqual(inbox.requests.first?["sent"] as? Bool, true)
+    XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true))
+    XCTAssertTrue(inbox.answers(channel: channel).isEmpty)
+  }
+
+  func testAnotherParentsNewerPoliciesBecomeTheBaseForFutureEdits() throws {
+    let key = Data(0...15)
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    let policy = try ParentInbox.seal(["version": 9, "packages": ["org.example.game": true]],
+      channel: channel, key: key, purpose: "app-policy")
+    let stale = try ParentInbox.seal(["version": 8, "packages": ["org.example.game": false]],
+      channel: channel, key: key, purpose: "app-policy")
+    let settings = try ParentInbox.seal(["version": 11, "settings": [
+      "minutes": 60, "numbers": [], "level": 1, "bonus": 10, "repeat": false, "protected": true,
+    ] as [String: Any]], channel: channel, key: key, purpose: "device-settings")
+    let result = try inbox.syncPolicies(channel: channel, answers: [policy, stale, settings])
+    XCTAssertTrue(result.changed)
+    XCTAssertFalse(result.retryPolicy)
+    XCTAssertFalse(result.retrySettings)
+    XCTAssertEqual(try inbox.deviceSettingsCommand(channel: channel)?.version, 11)
+    let apps = [["packageName": "org.example.maps", "label": "Cartes", "blocked": true] as [String: Any]]
+    try inbox.receiveInventory(ParentInbox.seal(["apps": apps], channel: channel, key: key, purpose: "app-inventory"))
+    try inbox.setAppBlocked(channel: channel, packageName: "org.example.maps", blocked: false)
+    let updated = try inbox.appPolicy(channel: channel)
+    let body = try ParentInbox.open(updated.message, channel: channel, key: key, purpose: "app-policy")
+    XCTAssertEqual(body["packages"] as? [String: Bool], ["org.example.game": true, "org.example.maps": false])
+    XCTAssertTrue(try inbox.syncPolicies(channel: channel, answers: [policy]).retryPolicy)
+  }
+
   func testDeviceAccessValidatesAllTargetsAndConfirmsOnlyTheLatestCommand() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "Alice", code: code)

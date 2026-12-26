@@ -13,6 +13,91 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testFamilyEnrollmentRequiresAnUnlockedAdministratorAndDoesNotExposeCredentials() async throws {
+    let store = ParentStore(directory: directory)
+    let push = TestPushDevice()
+    push.denied = true
+    let control = ParentController(store: store, push: push)
+    let json = #"{"enrollment":"valeur confidentielle"}"#
+    let server = "https://family.example"
+    _ = try await control.handle("create", ["password": password])
+    XCTAssertEqual(control.state()["familySupported"] as? Bool, true)
+    let initial = try await control.handle("familyRead", [:])
+    XCTAssertNil(initial)
+    _ = try await control.handle("relay", ["server": server, "token": String(repeating: "a", count: 32)])
+    _ = try await control.handle("familyWrite", ["json": json, "server": server + "/"])
+    let account = try await store.unlock(password)
+    XCTAssertEqual(account.data.relay?.usesChannelAuth, false)
+    for (method, arguments) in [
+      ("switchToChild", [:]),
+      ("familyWrite", ["json": String(repeating: "é", count: 60_001)]),
+      ("familyWrite", ["json": "{}", "server": "http://family.example"]),
+    ] {
+      do {
+        _ = try await control.handle(method, arguments)
+        XCTFail("Unexpected access to \(method)")
+      } catch is ParentError {}
+    }
+
+    var phone = child
+    phone["channel"] = "be45cb2605bf36bebde684841a28f0fd"
+    let tablet = ["name": "Tablette", "code": String(repeating: "0", count: 32) + "3747",
+                  "channel": "374708fff7719dd5979ec875d56cd228", "platform": "ios"]
+    _ = try await control.handle("familyApply", ["devices": [phone]])
+    _ = try await control.handle("familyApply", ["devices": [phone, tablet]])
+    _ = try await control.handle("familyApply", ["devices": [phone, tablet]])
+    XCTAssertEqual(push.registrations, [true, false])
+    let devices = try await control.handle("familyDevices", [:]) as? [[String: String]]
+    XCTAssertEqual(devices?.count, 2)
+    XCTAssertEqual(devices?.last?["code"], child["code"])
+    let stored = try Data(contentsOf: directory.appendingPathComponent("account"))
+    let state = try JSONSerialization.data(withJSONObject: control.state())
+    for secret in ["valeur confidentielle", child["code"]!] {
+      XCTAssertNil(stored.range(of: Data(secret.utf8)))
+      XCTAssertNil(state.range(of: Data(secret.utf8)))
+    }
+    control.lock()
+    for method in ["familyRead", "familyWrite", "familyDevices", "familyApply"] {
+      do {
+        _ = try await control.handle(method, ["json": "", "devices": [phone]])
+        XCTFail("Unexpected access to \(method)")
+      } catch is ParentError {}
+    }
+    _ = try await control.handle("unlock", ["password": password])
+    let restored = try await control.handle("familyRead", [:])
+    XCTAssertEqual(restored as? String, json)
+    _ = try await control.handle("familyWrite", ["json": ""])
+    let cleared = try await control.handle("familyRead", [:])
+    XCTAssertNil(cleared)
+  }
+
+  @MainActor
+  func testChildFamilyEnrollmentReusesPairingAndRejectsParentImports() async throws {
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice())
+    _ = try await control.handle("create", ["password": password, "parent": false])
+    _ = try await control.handle("familyWrite", ["json": "{}", "server": "https://family.example"])
+    XCTAssertEqual(try store.loadChild()?.relay.server, "https://family.example")
+    for method in ["switchToParent", "familyApply"] {
+      do {
+        _ = try await control.handle(method, ["devices": []])
+        XCTFail("Unexpected access to \(method)")
+      } catch is ParentError {}
+    }
+    let first = try await control.handle("familyDevices", [:]) as? [[String: String]]
+    XCTAssertEqual(first?.first?["platform"], "ios")
+    XCTAssertEqual(first?.first?["channel"], try store.loadChild()?.pairing().channel)
+    control.lock()
+    do {
+      _ = try await control.handle("familyDevices", [:])
+      XCTFail("Credentials returned while locked")
+    } catch is ParentError {}
+    _ = try await control.handle("unlock", ["password": password])
+    let second = try await control.handle("familyDevices", [:]) as? [[String: String]]
+    XCTAssertEqual(first, second)
+  }
+
+  @MainActor
   func testParentRoleAndAutomaticLock() async throws {
     var now: TimeInterval = 10
     let device = TestPushDevice()

@@ -221,12 +221,8 @@ final class ParentController {
       // Save the original envelope before sending. A later sync can retry it unchanged.
       try save(next)
       if let relay = next.data.relay {
-        let auth = try next.data.inbox.relayCredential(channel: channel)
-        try await relay.put(channel: channel, id: id.replacingOccurrences(of: "-", with: ""),
-          message: answer, auth: auth, session: network)
-        _ = try requireSession(started)
-        next.data.inbox.markSent(channel: channel, id: id)
-        try save(next)
+        guard try await sendAnswer((id, answer, false), channel: channel, relay: relay, started: started)
+        else { throw ParentError("Un autre parent a déjà répondu à cette demande.") }
       }
       return answer
     case "uninstallChildApp":
@@ -523,6 +519,33 @@ final class ParentController {
     try await relay.put(channel: channel, id: command.id, message: command.message, auth: auth, session: network)
   }
 
+  private func sendAnswer(_ answer: (id: String, message: String, sent: Bool), channel: String,
+                          relay: ParentRelay, started: Int) async throws -> Bool {
+    let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
+    do {
+      try await relay.put(channel: channel, id: answer.id.replacingOccurrences(of: "-", with: ""),
+        message: answer.message, auth: auth, session: network)
+    } catch let error as ParentError where error.httpStatus == 409 {
+      // Another parent won the race. Only replace an unconfirmed local draft
+      // after authenticating the winner for this particular request.
+      _ = try requireSession(started)
+      guard !answer.sent else { return false }
+      let messages = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
+      var next = try requireSession(started)
+      guard next.data.inbox.syncAnswers(channel: channel, messages: messages, only: answer.id)
+      else { throw error }
+      try save(next)
+      onRequestsChanged?()
+      return false
+    }
+    var next = try requireSession(started)
+    if !answer.sent {
+      next.data.inbox.markSent(channel: channel, id: answer.id)
+      try save(next)
+    }
+    return true
+  }
+
   private func requestChildSync(channel: String, relay: ParentRelay, started: Int) async throws {
     let inbox = try requireSession(started).data.inbox
     let request = try inbox.deviceStateRequest(channel: channel)
@@ -596,12 +619,14 @@ final class ParentController {
       _ = try requireSession(started)
     }
 
-    let policy = try next.data.inbox.appPolicy(channel: channel)
     let deliveredPolicies = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)
     _ = try requireSession(started)
+    let decisions = next.data.inbox.syncAnswers(channel: channel, messages: deliveredPolicies)
+    let policies = try next.data.inbox.syncPolicies(channel: channel, answers: deliveredPolicies)
     let access = try next.data.inbox.syncAccess(channel: channel, requests: messages, answers: deliveredPolicies)
     let updates = try next.data.inbox.syncUpdates(channel: channel, answers: deliveredPolicies)
-    if access.changed || updates.changed { try save(next) }
+    if decisions || policies.changed || access.changed || updates.changed { try save(next) }
+    if decisions { onRequestsChanged?() }
     if updates.retry {
       try await sendUpdates(channel: channel, inbox: next.data.inbox, relay: relay)
       _ = try requireSession(started)
@@ -610,17 +635,16 @@ final class ParentController {
       try await sendAccess(channel: channel, inbox: next.data.inbox, relay: relay)
       _ = try requireSession(started)
     }
-    if !deliveredPolicies.contains(where: { next.data.inbox.appPolicyVersion($0, channel: channel) == policy.version }) {
+    if policies.retryPolicy {
       _ = try requireSession(started)
+      let policy = try next.data.inbox.appPolicy(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
     }
 
-    if let settings = try next.data.inbox.deviceSettingsCommand(channel: channel) {
-      if !deliveredPolicies.contains(where: { next.data.inbox.deviceSettingsVersion($0, channel: channel) == settings.version }) {
-        try await relay.put(channel: channel, id: settings.id, message: settings.message, auth: auth, session: network)
-        _ = try requireSession(started)
-      }
+    if policies.retrySettings, let settings = try next.data.inbox.deviceSettingsCommand(channel: channel) {
+      try await relay.put(channel: channel, id: settings.id, message: settings.message, auth: auth, session: network)
+      _ = try requireSession(started)
     }
 
     let answers = next.data.inbox.answers(channel: channel)
@@ -628,14 +652,7 @@ final class ParentController {
     for answer in answers.reversed() {
       // Reuse the original answer after a relay restart to preserve the expiry date.
       if answer.sent && (!requested.contains(answer.id) || delivered.contains(answer.message)) { continue }
-      _ = try requireSession(started)
-      let id = answer.id.replacingOccurrences(of: "-", with: "")
-      try await relay.put(channel: channel, id: id, message: answer.message, auth: auth, session: network)
-      _ = try requireSession(started)
-      if !answer.sent {
-        next.data.inbox.markSent(channel: channel, id: answer.id)
-        try save(next)
-      }
+      _ = try await sendAnswer(answer, channel: channel, relay: relay, started: started)
     }
     _ = try requireSession(started)
     requestTags[channel] = tag

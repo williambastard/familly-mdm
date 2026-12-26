@@ -2,6 +2,7 @@ package org.familly.mdm
 
 import android.Manifest
 import android.accounts.AccountManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -52,6 +53,8 @@ class MainActivity : FlutterActivity() {
     private val installer by lazy { ApprovedInstaller(applicationContext) }
     private val config by lazy { getSharedPreferences("device", MODE_PRIVATE) }
     private val parent get() = !policy.owner && auth.configured && config.getBoolean("parent", false)
+    private val provisioning get() = callingActivity == ComponentName(this, PolicyComplianceActivity::class.java)
+    private object FinishProvisioning
 
     private var picker: MethodChannel.Result? = null
     private var expectedPackage: String? = null
@@ -377,7 +380,11 @@ class MainActivity : FlutterActivity() {
         executor.execute {
             try {
                 val value = block()
-                runOnUiThread { result.success(if (value is Unit) null else value) }
+                runOnUiThread {
+                    // Acknowledge the final Flutter call before destroying its engine.
+                    result.success(if (value is Unit || value === FinishProvisioning) null else value)
+                    if (value === FinishProvisioning) finish()
+                }
             } catch (e: Exception) {
                 val message = when (e) {
                     is IllegalStateException, is IllegalArgumentException -> e.message
@@ -451,6 +458,7 @@ class MainActivity : FlutterActivity() {
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
             "familySupported" to true,
+            "familySetupPending" to (auth.configured && config.getBoolean(FAMILY_SETUP_PENDING, false)),
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
             "deviceWarning" to if (admin && policy.owner) policy.deviceWarning() else "",
             "autoUpdates" to policy.automaticUpdates.allowed,
@@ -481,10 +489,12 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    private fun saveRole(asParent: Boolean) {
+    private fun saveRole(asParent: Boolean, deferFinish: Boolean = false) {
         check(!family.enrolled) { "Quittez la famille avant de changer de mode." }
         if (asParent) checkParentMode(policy.owner, remote.linked, queue.list())
-        check(config.edit().putBoolean("parent", asParent).commit()) {
+        // Persist the setup stage alongside the role, before the account becomes usable.
+        check(config.edit().putBoolean("parent", asParent)
+            .putBoolean(FAMILY_SETUP_PENDING, deferFinish).commit()) {
             "Impossible d’enregistrer le rôle de ce téléphone."
         }
     }
@@ -496,16 +506,14 @@ class MainActivity : FlutterActivity() {
             "state" -> return snapshot()
             "create" -> {
                 val asParent = bool("parent")
-                auth.create(string("password")) { saveRole(asParent) }
+                val deferred = provisioning && call.argument<Boolean>("deferFinish") == true
+                auth.create(string("password")) { saveRole(asParent, deferred) }
                 ScreenTimeService.refresh(this)
                 ExerciseUpdates.refreshIfDue(this)
                 if (policy.owner && call.argument<Boolean>("cleanup") != false) {
                     InitialCleanup(applicationContext).run()
                 }
-                if (callingActivity?.className == PolicyComplianceActivity::class.java.name) {
-                    runOnUiThread { finish() }
-                }
-                return Unit
+                return if (provisioning && !deferred) FinishProvisioning else Unit
             }
             "unlock" -> {
                 if (ScreenShareService.active) ScreenShareService.stop(this)
@@ -564,11 +572,23 @@ class MainActivity : FlutterActivity() {
         auth.requireUnlocked()
         when (call.method) {
             "familyRead" -> return family.read()
+            "familySetupComplete" -> {
+                if (!config.getBoolean(FAMILY_SETUP_PENDING, false)) return Unit
+                check(!parent && family.enrolled && remote.linked && remote.relay.configured) {
+                    "Terminez l’association à la famille avant de continuer."
+                }
+                check(config.edit().remove(FAMILY_SETUP_PENDING).commit()) {
+                    "Impossible de terminer la configuration de la famille."
+                }
+                return if (provisioning) FinishProvisioning else Unit
+            }
             "familyDevices" -> return remote.familyDevices(parent)
             "familyWrite" -> {
                 val json = string("json")
-                if (json.isNotEmpty()) remote.familyRelay(call.argument<String>("server"), parent)
-                family.write(json)
+                val server = call.argument<String>("server")
+                family.write(json) {
+                    if (json.isNotEmpty() || server != null) remote.familyRelay(server, parent)
+                }
                 if (!parent) PlaySyncJob.refresh(applicationContext)
                 return Unit
             }

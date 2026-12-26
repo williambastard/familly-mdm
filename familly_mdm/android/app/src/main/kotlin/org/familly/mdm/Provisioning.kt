@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 
+internal const val FAMILY_SETUP_PENDING = "familySetupPending"
+
 private fun Context.isFamilyDeviceOwner(): Boolean =
     getSystemService(DevicePolicyManager::class.java)?.isDeviceOwnerApp(packageName) == true
 
@@ -48,13 +50,16 @@ class GetProvisioningModeActivity : Activity() {
 }
 
 class PolicyComplianceActivity : Activity() {
+    private val pending get() =
+        getSharedPreferences("device", MODE_PRIVATE).getBoolean(FAMILY_SETUP_PENDING, false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.action != DevicePolicyManager.ACTION_ADMIN_POLICY_COMPLIANCE ||
             !isFamilyDeviceOwner()
         ) {
             finish()
-        } else if (AdminAuth(this).configured) {
+        } else if (AdminAuth(this).configured && !pending) {
             complete()
         } else if (savedInstanceState == null) {
             startActivityForResult(Intent(this, MainActivity::class.java), CREATE_ADMIN)
@@ -68,7 +73,14 @@ class PolicyComplianceActivity : Activity() {
     }
 
     private fun complete() {
-        if (AdminAuth(this).configured && applyInitialPolicy()) setResult(RESULT_OK)
+        if (AdminAuth(this).configured && isFamilyDeviceOwner()) {
+            // Back or a process restart must not turn a failed submission into a completed setup.
+            if (pending) {
+                startActivityForResult(Intent(this, MainActivity::class.java), CREATE_ADMIN)
+                return
+            }
+            if (applyInitialPolicy()) setResult(RESULT_OK)
+        }
         finish()
     }
 

@@ -58,9 +58,10 @@ internal class FamilyStorage(
         }
     }
 
-    fun write(json: String) {
+    fun write(json: String, beforeSave: () -> Unit = {}) {
         val data = json.toByteArray(Charsets.UTF_8)
         require(data.size <= LIMIT) { "Les données de la famille sont trop volumineuses." }
+        beforeSave()
         try {
             if (data.isEmpty()) {
                 Files.deleteIfExists(file.toPath())
