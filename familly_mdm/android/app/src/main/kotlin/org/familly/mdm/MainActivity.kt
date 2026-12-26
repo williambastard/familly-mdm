@@ -125,6 +125,8 @@ class MainActivity : FlutterActivity() {
         foreground = this
         devicePrompt?.takeIf { it.verified }?.let { completeDevicePrompt(it, true) }
         ScreenTimeService.endConfiguration()
+        // Returning from Play ends the global permission, even if the child cancelled.
+        runCatching { policy.closeApprovedPlay() }
         permissionRequest?.granted?.let { finishPermission(it) }
         if (awaitingConsent) askScreenConsent()
         ScreenTimeService.refresh(this)
@@ -282,12 +284,6 @@ class MainActivity : FlutterActivity() {
                             val playAvailable = view.setPackage(PlayStore.STORE)
                                 .resolveActivity(packageManager) != null
                             if (!playAvailable) view.setPackage(null)
-                            if (playAvailable && !parent && policy.owner && policy.guarded && queue.list().any {
-                                    it["source"] == "play" && it["packageName"] == name &&
-                                        it["status"] == "approved"
-                                }) {
-                                policy.allowApprovedPlayInstall(name)
-                            }
                             startActivity(view)
                             result.success(null)
                         } catch (_: RuntimeException) {
@@ -653,6 +649,7 @@ class MainActivity : FlutterActivity() {
             "children" to if (admin && parent) remote.children() else emptyList<Any>(),
             "requests" to when {
                 !auth.configured -> emptyList()
+                policy.enabled -> ApprovedPlay.history(this, queue.list(), admin)
                 !parent -> queue.list()
                 admin -> remote.inbox()
                 else -> emptyList()
@@ -721,6 +718,11 @@ class MainActivity : FlutterActivity() {
                 error("Le temps d’écran est épuisé.")
             }
             when (call.method) {
+                "openApprovedPlay" -> {
+                    check(foreground === this && policy.owner && policy.enabled) { "Fiche indisponible." }
+                    ApprovedPlay.open(applicationContext, string("id"), admin = auth.unlocked)
+                    return Unit
+                }
                 "dismissPlay" -> {
                     call.argument<String>("packageName")?.let { FdroidRequests.dismiss(it) }
                     sharedPackage = ""

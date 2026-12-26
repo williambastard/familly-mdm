@@ -14,7 +14,7 @@ internal object FdroidRequests {
     private val network = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val repository = UpdateServer("https://f-droid.org")
-    private class Work(val name: String, val fromClick: Boolean) {
+    private class Work(val name: String) {
         var task: Future<*>? = null
     }
     @Volatile private var active: Work? = null
@@ -39,10 +39,10 @@ internal object FdroidRequests {
         false
     }
 
-    fun start(context: Context, name: String, fromClick: Boolean = false): Boolean {
+    fun start(context: Context, name: String): Boolean {
         if (!FamilyLink.validManagedPackage(name) || name in GoogleSupervision.packages ||
             alreadyPresent(context, name)) return false
-        val work = Work(name, fromClick)
+        val work = Work(name)
         check(active == null) { "Une application est déjà en préparation." }
         val pending = ApkQueue(context).list().filter { it["status"] in setOf("pending", "installing") }
         require(pending.none { it["packageName"] == name }) { "Une demande est déjà en cours pour cette application." }
@@ -64,7 +64,6 @@ internal object FdroidRequests {
 
     private fun allowed(context: Context, work: Work) =
         active === work && FamilyPolicy(context).guarded &&
-            (!work.fromClick || PlayAttemptService.catalogConsent(context)) &&
             ScreenTime.allowedDuringTimeout(context) == null && !alreadyPresent(context, work.name)
 
     private fun prepare(context: Context, work: Work) {
@@ -106,11 +105,7 @@ internal object FdroidRequests {
             if (active === work) {
                 active = null
                 state = if (submitted) emptyMap() else mapOf("name" to name, "phase" to "error", "error" to error)
-                notifyChange(context, when {
-                    submitted -> "Application prête. En attente de l’accord du parent."
-                    work.fromClick -> "Installation automatique indisponible. Ouvre Familly pour voir les options."
-                    else -> null
-                })
+                notifyChange(context, if (submitted) "Application prête. En attente de l’accord du parent." else null)
             }
             if (submitted) PlaySyncJob.refresh(context, immediate = true)
         }

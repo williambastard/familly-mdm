@@ -176,7 +176,7 @@ void main() {
     expect(find.text(_package), findsOneWidget);
     await _tap(tester, 'Demander cette application');
     expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-    expect(calls.first.arguments, {'link': _link});
+    expect(calls.first.arguments, {'link': _link, 'prepareApk': true});
     expect(find.text('Autoriser'), findsNothing);
     expect(find.text('Demander cette application'), findsNothing);
   });
@@ -209,7 +209,38 @@ void main() {
     await tester.enterText(find.byType(TextField), _link);
     await _tap(tester, 'Demander');
     expect(calls.single.method, 'requestPlay');
-    expect(calls.single.arguments, {'link': _link});
+    expect(calls.single.arguments, {'link': _link, 'prepareApk': true});
+  });
+
+  testWidgets('Après un échec F-Droid, l’accord Play seul évite un nouvel essai', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'fdroid': {
+        'name': _package,
+        'phase': 'error',
+        'error': 'Aucune version compatible.',
+      },
+    });
+    await _tap(tester, 'Demander seulement l’accord Google Play');
+    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+    expect(calls.first.arguments, {'link': _link});
+  });
+
+  testWidgets('Managed Google Play attend le consentement sans préparer d’APK', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'playShare': _package,
+      'managedPlay': true,
+      'owner': false,
+      'guarded': false,
+    });
+    await _tap(tester, 'Demander cette application');
+    expect(calls, isEmpty);
+    await _tap(tester, 'Demander');
+    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+    expect(calls.first.arguments, {'link': _link, 'managedConsent': true});
   });
 
   testWidgets('Une fiche peut servir à sélectionner un APK précis avant accord', (

@@ -39,6 +39,7 @@ class ScreenTimeService : Service() {
         private const val CHANNEL = "screen_time"
         private const val TAG = "FamillyTime"
         @Volatile private var running: ScreenTimeService? = null
+        internal val monitoring get() = running != null
         internal val configuring get() = running?.configuration != null
         internal val googleDeadline get() = running?.configuration?.googleDeadline
         internal val googleSetup get() = googleDeadline != null
@@ -143,7 +144,10 @@ class ScreenTimeService : Service() {
             runCatching {
                 if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) installations.packageAdded(name)
                 else if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
-            }.onFailure { updateStores(close = true) }
+            }.onFailure {
+                runCatching { installations.closeApprovedPlay() }
+                updateStores(close = true)
+            }
         }
     }
 
@@ -186,6 +190,8 @@ class ScreenTimeService : Service() {
         val added = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(packages, added, RECEIVER_NOT_EXPORTED)
         else registerReceiver(packages, added)
+        // Never inherit a global installation permission from a previous process.
+        runCatching { installations.closeApprovedPlay() }
         running = this
         if (ScreenTime.managed(this)) {
             accounts = runCatching {
@@ -231,6 +237,7 @@ class ScreenTimeService : Service() {
     override fun onDestroy() {
         endConfiguration()
         running = null
+        runCatching { installations.closeApprovedPlay() }
         updateStores(close = true)
         handler.removeCallbacks(wake)
         accounts?.removeOnAccountsUpdatedListener(accountChanges)
@@ -256,6 +263,7 @@ class ScreenTimeService : Service() {
             val kiosk = b.locked && !configuring
             // Includes service restarts and devices which unlock without USER_PRESENT.
             val ready = interactive && !configuring && !kiosk
+            if (ready) ApprovedPlay.resume(applicationContext) else installations.closeApprovedPlay()
             if (ready && !canShowMessages) ChildAlerts.resumePending(applicationContext)
             canShowMessages = ready
             val filter = b.locked && TimeoutCalls.hasFilter(this)

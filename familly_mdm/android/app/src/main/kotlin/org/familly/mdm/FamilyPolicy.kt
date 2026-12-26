@@ -14,6 +14,8 @@ import android.content.pm.PackageManager
 import android.content.pm.VersionedPackage
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.UserManager
 import android.telephony.SubscriptionManager
@@ -42,7 +44,8 @@ internal fun managedRestrictions(installationsBlocked: Boolean, debug: Boolean, 
 /** This policy never targets the user's personal profile from a work profile. */
 class FamilyPolicy(private val context: Context) {
     companion object {
-        private const val PLAY_INSTALL_WINDOW_MS = 5 * 60_000L
+        private val main by lazy { Handler(Looper.getMainLooper()) }
+        private val playTimeout = Any()
         private const val EXPIRE_PLAY_INSTALL = "org.familly.mdm.EXPIRE_PLAY_INSTALL"
         private val installers = InstallationGate { ScreenTimeService.googleSetup }
 
@@ -70,7 +73,7 @@ class FamilyPolicy(private val context: Context) {
     }
 
     internal fun refreshStoreUpdates() = synchronized(FamilyPolicy::class.java) {
-        if (!owner || ScreenTimeService.googleSetup) return@synchronized
+        if (!owner || ScreenTimeService.googleSetup || playInstall.contains("packageName")) return@synchronized
         // A persisted Google inventory without a live session is a recovery
         // obligation, never permission to convert it into an idle update window.
         if (storeUpdates.wasGoogleSetup || !storeUpdates.eligible(automaticUpdates, enabled)) {
@@ -80,17 +83,28 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
-    internal fun tryInstall(action: () -> Unit) = installers.tryInstall {
-        closeStoreUpdates()
-        action()
+    internal fun tryInstall(action: () -> Unit): Boolean {
+        var ran = false
+        return installers.tryInstall {
+            val available = synchronized(FamilyPolicy::class.java) {
+                if (playInstall.contains("packageName")) false
+                else {
+                    closeStoreUpdates()
+                    true
+                }
+            }
+            if (available) {
+                action()
+                ran = true
+            }
+        } && ran
     }
 
     internal fun closeStoreUpdates() = synchronized(FamilyPolicy::class.java) {
-        if (owner && storeUpdates.active) storeUpdates.close(enabled)
+        if (owner && storeUpdates.active && storeUpdates.approvedPlay == null) storeUpdates.close(enabled)
     }
 
-    // Only the authenticated, time-limited account setup can start Play downloads.
-    // A package broadcast, shared URL or account change must never open the store.
+    // A package broadcast, shared URL or account change cannot start a setup session.
     internal fun beginGoogleSetup() = synchronized(FamilyPolicy::class.java) {
         requireOwner()
         check(!installers.busy) { "Terminez l’installation en cours avant de connecter le compte Google." }
@@ -105,10 +119,14 @@ class FamilyPolicy(private val context: Context) {
         if (name in photoPackages) restoreEssentialApp(name)
         if (name in GoogleSupervision.packages) restoreGoogleSupervision(name)
         if (!enabled) return@synchronized
-        if (playInstall.getString("packageName", null) == name) {
-            completeApprovedPlayInstall(name)
-        } else {
+        val target = storeUpdates.approvedPlay
+        val pending = storeUpdates.pendingPlay(name)
+        try {
             storeUpdates.packageAdded(name)
+            if (pending != null && storeUpdates.installedFromPlay(name)) markPlayInstalled(pending, name)
+        } finally {
+            // A new package ends the interactive window, even if another store installed it.
+            if (target != null) closeApprovedPlay()
         }
     }
 
@@ -157,8 +175,8 @@ class FamilyPolicy(private val context: Context) {
             try {
                 applyRestrictions()
             } finally {
+                closeApprovedPlay()
                 closeStoreUpdates()
-                clearPlayInstallWindow()
                 restoreGoogleSupervision()
                 for (name in photoPackages + systemPhotoPackages(pm)) restoreEssentialApp(name)
             }
@@ -248,11 +266,11 @@ class FamilyPolicy(private val context: Context) {
     fun setProtection(active: Boolean) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
         // A quota update includes the entire profile even when protection has not changed.
-        if (ScreenTimeService.googleSetup && active == enabled) return@synchronized
+        if ((ScreenTimeService.googleSetup || storeUpdates.approvedPlay != null) && active == enabled) return@synchronized
+        closeApprovedPlay()
         closeStoreUpdates()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
-        clearPlayInstallWindow()
     }
 
     @Suppress("DEPRECATION")
@@ -297,59 +315,59 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
-    /** A local click on the exact Play listing approved by a parent grants a short install window. */
-    fun allowApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
-        requireOwner()
-        check(!ScreenTimeService.googleSetup) { "Terminez la connexion Google avant cette installation." }
-        closeStoreUpdates()
-        check(PlayStore.validPackage(packageName)) { "Fiche Google Play invalide." }
-        check(ApkQueue(context).list().any {
-            it["source"] == "play" && it["packageName"] == packageName && it["status"] == "approved"
-        }) { "Cette application n’a pas été autorisée par un parent." }
-        check(guarded) { "La protection des installations n’est pas active." }
-
-        val expiresAt = SystemClock.elapsedRealtime() + PLAY_INSTALL_WINDOW_MS
-        check(playInstall.edit().putString("packageName", packageName)
-            .putLong("expiresAt", expiresAt).commit())
-        try {
-            schedulePlayInstallExpiry(expiresAt)
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
-            check(!users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
-                users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)) {
-                "Android n’a pas ouvert l’installation Google Play."
+    // Called with the ID and package of the same freshly revalidated approval.
+    internal fun openApprovedPlay(id: String, name: String, expiresAt: Long, launch: () -> Unit) =
+        synchronized(FamilyPolicy::class.java) {
+            requireOwner()
+            check(!ScreenTimeService.configuring && !installers.busy && !playInstall.contains("packageName")) {
+                "Une autre installation ou configuration est en cours."
             }
-        } catch (e: Exception) {
-            clearPlayInstallWindow()
-            applyRestrictions()
-            throw e
+            closeStoreUpdates()
+            check(guarded && expiresAt > SystemClock.elapsedRealtime()) {
+                "Vérifie le contrôle des installations et le délai de l’accord."
+            }
+            check(playInstall.edit().putString("packageName", name).putString("requestId", id)
+                .putLong("expiresAt", expiresAt).commit())
+            try {
+                schedulePlayInstallExpiry(expiresAt)
+                storeUpdates.openPlay(name, expiresAt, id)
+                launch()
+            } catch (e: Exception) {
+                closeApprovedPlay()
+                throw e
+            }
         }
+
+    private fun markPlayInstalled(id: String, name: String) {
+        if (name in GoogleSupervision.packages) restoreGoogleSupervision(name)
+        else ApkQueue(context).transition(id, "approved", "installed", "Installée depuis Google Play.")
     }
 
-    fun completeApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
-        if (playInstall.getString("packageName", null) != packageName) return@synchronized
-        try {
-            if (packageName in GoogleSupervision.packages) {
-                if (owner) restoreGoogleSupervision(packageName)
-            } else ApkQueue(context).markPlayInstalled(packageName)
-        } finally {
-            if (owner) applyRestrictions()
-            clearPlayInstallWindow()
+    internal fun closeApprovedPlay() = synchronized(FamilyPolicy::class.java) {
+        val name = playInstall.getString("packageName", null) ?: return@synchronized
+        val id = playInstall.getString("requestId", null)
+        if (owner) {
+            if (storeUpdates.approvedPlay != null) storeUpdates.close(enabled)
+            else if (enabled && !guarded) applyRestrictions()
         }
+        clearPlayInstallWindow()
+        if (id != null && owner && storeUpdates.installedFromPlay(name)) markPlayInstalled(id, name)
+        main.post { MainActivity.foreground?.requestsChanged() }
     }
 
     fun expirePlayInstallWindow() = synchronized(FamilyPolicy::class.java) {
-        if (playInstall.getString("packageName", null) == null) return@synchronized
+        if (!playInstall.contains("packageName")) return@synchronized
         val expiresAt = playInstall.getLong("expiresAt", 0L)
         if (expiresAt > SystemClock.elapsedRealtime()) {
             schedulePlayInstallExpiry(expiresAt)
             return@synchronized
         }
-        if (owner) applyRestrictions()
-        clearPlayInstallWindow()
+        closeApprovedPlay()
     }
 
     private fun clearPlayInstallWindow() {
-        playInstall.edit().clear().commit()
+        main.removeCallbacksAndMessages(playTimeout)
+        check(playInstall.edit().clear().commit())
         val intent = Intent(context, PlayInstallGateReceiver::class.java).setAction(EXPIRE_PLAY_INSTALL)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
@@ -364,7 +382,14 @@ class FamilyPolicy(private val context: Context) {
             (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
         context.getSystemService(AlarmManager::class.java)
-            .set(AlarmManager.ELAPSED_REALTIME_WAKEUP, expiresAt, pending)
+            .setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, expiresAt, pending)
+        // The alarm is a process-death fallback. Android may batch it.
+        val app = context.applicationContext
+        main.removeCallbacksAndMessages(playTimeout)
+        main.postDelayed({
+            runCatching { FamilyPolicy(app).expirePlayInstallWindow() }
+                .onFailure { Log.e("FamillyMDM", "Fermeture de Google Play impossible.", it) }
+        }, playTimeout, (expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
     }
 
     // Both createSession and installExistingPackage reject DISALLOW_INSTALL_APPS.
@@ -467,8 +492,9 @@ class PlayInstallGateReceiver : BroadcastReceiver() {
                 ScreenTimeService.refresh(context)
             }
             "org.familly.mdm.EXPIRE_PLAY_INSTALL" -> policy.expirePlayInstallWindow()
-            Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REPLACED ->
-                intent.data?.schemeSpecificPart?.let(policy::completeApprovedPlayInstall)
+            Intent.ACTION_PACKAGE_ADDED -> if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                intent.data?.schemeSpecificPart?.let(policy::packageAdded)
+            }
         }
     }
 }

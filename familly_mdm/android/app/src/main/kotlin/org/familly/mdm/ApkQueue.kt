@@ -110,6 +110,7 @@ class ApkQueue(private val context: Context) {
         value.take(80).replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), "").trim()
 
     fun list(): List<Map<String, Any>> = store.list()
+    internal fun startPlayWindow(id: String, deadline: String) = store.startPlayWindow(id, deadline)
     fun submitPlay(name: String, target: String? = null) = store.submitPlay(name, target)
     internal fun acceptGroup(listing: GroupListing) = store.acceptGroup(listing)
     internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
@@ -170,7 +171,7 @@ internal class ApkStore(private val directory: File) {
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
         val message = if (listing.target != null)
             "Accord reçu. Installation automatique en attente de Google Play."
-        else "Accord reçu pour tes appareils. Un parent peut continuer dans Google Play depuis l’historique."
+        else "Accord reçu pour tes appareils. Ouvre Google Play et touche « Installer »."
         val row = listing.row() + mapOf("status" to "approved", "message" to message)
         saveHistory(listOf(row) + rows)
         true
@@ -338,6 +339,21 @@ internal class ApkStore(private val directory: File) {
             if (to in terminal) File(directory, "$id.apk").delete()
             true
         }
+
+    // Keep the first deadline on the approved row, including after leaving Play.
+    // Returning to the listing must never grant another five minutes.
+    fun startPlayWindow(id: String, deadline: String) = synchronized(indexLock) {
+        val rows = list().toMutableList()
+        val index = rows.indexOfFirst { it["id"] == id }
+        check(index >= 0)
+        val row = rows[index]
+        check(row["status"] == "approved" && row["source"] == "play" && row["delivery"] == null &&
+            rows.take(index).none { it["packageName"] == row["packageName"] })
+        if (row["playUntil"] == null) {
+            rows[index] = row + ("playUntil" to deadline)
+            save(rows)
+        } else check(row["playUntil"] == deadline)
+    }
 
     fun markPlayInstalled(packageName: String): Boolean {
         val request = list().firstOrNull {

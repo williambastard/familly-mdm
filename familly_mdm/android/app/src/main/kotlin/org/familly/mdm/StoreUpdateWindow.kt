@@ -7,8 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserManager
@@ -17,7 +21,7 @@ import android.util.Log
 /**
  * Android checks DISALLOW_INSTALL_APPS before it knows whether the store is
  * replacing a package. The foreground service monitors new packages during
- * idle updates and parent-initiated Google sign-in. Serialized by FamilyPolicy.
+ * idle updates, Google sign-in and approved Play installs. Serialized by FamilyPolicy.
  */
 @Suppress("DEPRECATION")
 internal class StoreUpdateWindow(private val context: Context) {
@@ -25,8 +29,13 @@ internal class StoreUpdateWindow(private val context: Context) {
         const val EXPIRE = "org.familly.mdm.EXPIRE_STORE_UPDATES"
         private const val BASELINE = "installed"
         private const val GOOGLE = "googleSetup"
+        private const val PLAY = "approvedPlay"
+        private const val REQUEST = "playRequest"
+        private const val EXISTING_SESSIONS = "existingSessions"
+        private const val PLAY_SESSIONS = "playSessions"
         private const val PENDING = "pending"
         private const val FAILURES = "failures"
+        private var observer: PlayObserver? = null
     }
 
     private val state = context.getSharedPreferences("store_updates", Context.MODE_PRIVATE)
@@ -38,6 +47,7 @@ internal class StoreUpdateWindow(private val context: Context) {
         PendingIntent.FLAG_IMMUTABLE)
     val active get() = state.contains(BASELINE)
     val wasGoogleSetup get() = active && state.getBoolean(GOOGLE, false)
+    val approvedPlay get() = if (active) state.getString(PLAY, null) else null
     val warning get() = if (state.getStringSet(FAILURES, null).isNullOrEmpty()) null
         else "Android a refusé la suspension d’une application. Vérifiez la liste des applications."
 
@@ -52,7 +62,10 @@ internal class StoreUpdateWindow(private val context: Context) {
     }
 
     fun open(googleSetup: Boolean = false) {
-        if (active) return
+        if (active) {
+            check(approvedPlay == null && wasGoogleSetup == googleSetup)
+            return
+        }
         val before = inventory()
         check(context.packageName in before)
         check(state.edit().putStringSet(BASELINE, before.values.toSet())
@@ -75,39 +88,141 @@ internal class StoreUpdateWindow(private val context: Context) {
                 close(true)
                 return
             }
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
-            val users = context.getSystemService(UserManager::class.java)
-            check(!users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
-                users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY))
+            allowStore()
         } catch (e: Exception) {
             close(true)
             throw e
         }
     }
 
+    // FamilyPolicy owns the deadline and alarm for an interactive Play listing.
+    fun openPlay(name: String, expiresAt: Long, requestId: String) {
+        require(PlayStore.validPackage(name) && FamilyLink.managedRequestId.matches(requestId))
+        check(!active) { "Une installation est déjà en cours." }
+        val before = inventory()
+        check(context.packageName in before)
+        val existing = pm.packageInstaller.allSessions.map { it.sessionId.toString() }.toSet()
+        check(state.edit().putStringSet(BASELINE, before.values.toSet())
+            .putString(PLAY, name).putString(REQUEST, requestId)
+            .putStringSet(EXISTING_SESSIONS, existing).remove(GOOGLE).commit())
+        try {
+            check(ScreenTime.interactive(context) && SystemClock.elapsedRealtime() < expiresAt) {
+                "Déverrouille le téléphone et ouvre à nouveau Google Play."
+            }
+            allowStore()
+        } catch (e: Exception) {
+            close(true)
+            throw e
+        }
+    }
+
+    private fun allowStore() {
+        dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
+        val users = context.getSystemService(UserManager::class.java)
+        check(!users.hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS) &&
+            users.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY))
+    }
+
+    fun installedFromPlay(name: String): Boolean = try {
+        val flags = pm.getApplicationInfo(name, 0).flags
+        val source = if (Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(name).initiatingPackageName
+            else pm.getInstallerPackageName(name)
+        flags and ApplicationInfo.FLAG_INSTALLED != 0 && source == PlayStore.STORE &&
+            pm.getApplicationInfo(PlayStore.STORE, 0).flags and
+                (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
     fun close(protected: Boolean) {
         val before = state.getStringSet(BASELINE, null) ?: return
+        val target = approvedPlay
+        val edit = state.edit()
         if (protected) {
             dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
             check(context.getSystemService(UserManager::class.java)
                 .hasUserRestriction(UserManager.DISALLOW_INSTALL_APPS))
             // A store may commit an already-open session after the screen wakes.
-            val sessions = pm.packageInstaller.allSessions.mapNotNull { it.appPackageName }.toSet()
+            if (target != null || playSessions.isNotEmpty()) observeSessions()
+            val sessions = pm.packageInstaller.allSessions
             val after = inventory()
             val pending = state.getStringSet(PENDING, emptySet()).orEmpty()
             for ((name, identity) in after) {
                 if (identity !in before || name in pending) checkNewPackage(name)
             }
-            check(state.edit().putStringSet(PENDING, sessions - after.keys).commit())
+            edit.putStringSet(PENDING, sessions.mapNotNull { it.appPackageName }.toSet() - after.keys)
+            if (target != null && target !in after) {
+                val existing = state.getStringSet(EXISTING_SESSIONS, null).orEmpty()
+                val requestId = checkNotNull(state.getString(REQUEST, null))
+                val started = sessions.filter { it.installerPackageName == PlayStore.STORE &&
+                    it.appPackageName == target && it.sessionId.toString() !in existing }
+                edit.putStringSet(PLAY_SESSIONS, playSessions + started.map { "${it.sessionId}:$target:$requestId" })
+            }
         }
-        check(state.edit().remove(BASELINE).remove(GOOGLE).commit())
-        context.getSystemService(AlarmManager::class.java).cancel(alarm)
+        check(edit.remove(BASELINE).remove(GOOGLE).remove(PLAY).remove(REQUEST).remove(EXISTING_SESSIONS).commit())
+        if (target == null) context.getSystemService(AlarmManager::class.java).cancel(alarm)
+        stopObservingIfIdle()
     }
 
     fun packageAdded(name: String) {
         val pending = state.getStringSet(PENDING, null).orEmpty()
-        if (active || name in pending) checkNewPackage(name)
-        if (name in pending) state.edit().putStringSet(PENDING, pending - name).apply()
+        if (active || name in pending || pendingPlay(name) != null) checkNewPackage(name)
+        val remaining = playSessions.filterNot { it.substringAfter(':').substringBefore(':') == name }.toSet()
+        if (name in pending || remaining.size != playSessions.size) {
+            check(state.edit().putStringSet(PENDING, pending - name).putStringSet(PLAY_SESSIONS, remaining).commit())
+            stopObservingIfIdle()
+        }
+    }
+
+    // Persist sessionId:packageName:requestId, never a package-wide permission.
+    private val playSessions get() = state.getStringSet(PLAY_SESSIONS, null).orEmpty()
+
+    fun pendingPlay(name: String): String? {
+        if (playSessions.isEmpty()) return null
+        observeSessions()
+        return playSessions.firstOrNull { it.substringAfter(':').substringBefore(':') == name }
+            ?.substringAfterLast(':')
+    }
+
+    private fun observeSessions() {
+        if (observer != null) return
+        val callback = PlayObserver(context.applicationContext)
+        pm.packageInstaller.registerSessionCallback(callback, Handler(Looper.getMainLooper()))
+        // After a process restart only a session still known to Android can retain its approval.
+        val live = pm.packageInstaller.allSessions.filter { it.installerPackageName == PlayStore.STORE }
+            .map { "${it.sessionId}:${it.appPackageName}" }.toSet()
+        val valid = playSessions.filter { it.substringBeforeLast(':') in live }.toSet()
+        if (valid.size != playSessions.size) check(state.edit().putStringSet(PLAY_SESSIONS, valid).commit())
+        observer = callback
+    }
+
+    private fun stopObservingIfIdle() {
+        if (playSessions.isNotEmpty()) return
+        val callback = observer ?: return
+        pm.packageInstaller.unregisterSessionCallback(callback)
+        observer = null
+    }
+
+    // Android may remove a completed session before delivering PACKAGE_ADDED.
+    private class PlayObserver(private val app: Context) : PackageInstaller.SessionCallback() {
+        override fun onCreated(sessionId: Int) = Unit
+        override fun onBadgingChanged(sessionId: Int) = Unit
+        override fun onActiveChanged(sessionId: Int, active: Boolean) = Unit
+        override fun onProgressChanged(sessionId: Int, progress: Float) = Unit
+        override fun onFinished(sessionId: Int, success: Boolean) = synchronized(FamilyPolicy::class.java) {
+            val store = StoreUpdateWindow(app)
+            val entry = store.playSessions.firstOrNull { it.startsWith("$sessionId:") } ?: return@synchronized
+            try {
+                if (success) FamilyPolicy(app).packageAdded(entry.substringAfter(':').substringBefore(':'))
+            } finally {
+                if (entry in store.playSessions) {
+                    store.state.edit().putStringSet(PLAY_SESSIONS, store.playSessions - entry).apply()
+                }
+                store.stopObservingIfIdle()
+            }
+        }
     }
 
     private fun checkNewPackage(name: String) {
@@ -120,6 +235,7 @@ internal class StoreUpdateWindow(private val context: Context) {
         if (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
             GoogleSupervision.trusted(pm, name, app.flags) ||
             pm.isPackageSuspended(name)) return
+        if ((name == approvedPlay || pendingPlay(name) != null) && installedFromPlay(name)) return
         val installer = pm.getInstallerPackageName(name)
         // A Play restoration can finish during maintenance. The parent cannot lift a
         // suspension from the inventory for a protected gallery or camera.

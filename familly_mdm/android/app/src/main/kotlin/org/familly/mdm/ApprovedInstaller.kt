@@ -53,9 +53,11 @@ class ApprovedInstaller(private val context: Context) {
         }
     }
 
-    private fun restore(id: String, name: String, policy: FamilyPolicy) {
+    private fun restore(id: String, name: String, policy: FamilyPolicy, openPlay: Boolean = false) {
         if (policy.restorePlayApp(name)) {
             queue.transition(id, "approved", "installed", "Application disponible sur ce téléphone.")
+        } else if (openPlay && name !in GoogleSupervision.packages) {
+            ApprovedPlay.afterApproval(context, id)
         }
     }
 
@@ -91,10 +93,10 @@ class ApprovedInstaller(private val context: Context) {
             // Validate and consume the exact listing before touching Android. A
             // Play approval never authorizes an arbitrary downloaded APK.
             check(queue.transition(id, "pending", "approved",
-                "Application à télécharger. Un parent peut continuer dans Google Play depuis l’historique.")) {
+                "Ouvre Google Play et touche « Installer ».")) {
                 "Partagez la fiche Google Play avant de donner votre accord."
             }
-            restore(id, request["packageName"] as String, policy)
+            restore(id, request["packageName"] as String, policy, openPlay = true)
             return
         }
         val apk = try {
