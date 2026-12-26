@@ -249,7 +249,7 @@ class MainActivity : FlutterActivity() {
                         val response = when {
                             subscribe -> remote.subscribe(channel)
                             call.method == "screenReply" -> remote.screenReply(channel, requireNotNull(call.argument<String>("id")))
-                            else -> remote.screenFrame(channel)
+                            else -> remote.screenFrame(channel, call.argument<String>("previous"))
                         }
                         verifyViewer()
                         response
@@ -620,6 +620,7 @@ class MainActivity : FlutterActivity() {
             "familySupported" to true,
             "familySetupPending" to (auth.configured && config.getBoolean(FAMILY_SETUP_PENDING, false)),
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
+            "canFactoryReset" to (admin && !parent && policy.canFactoryReset),
             "deviceWarning" to if (admin && policy.owner) policy.deviceWarning() else "",
             "autoUpdates" to policy.automaticUpdates.allowed,
             "managedUpdates" to updates,
@@ -760,6 +761,16 @@ class MainActivity : FlutterActivity() {
         // No Flutter state, caller-supplied role or Intent can grant an admin session.
         auth.requireUnlocked()
         when (call.method) {
+            "factoryReset", "factoryResetChild" -> {
+                val remoteTarget = call.method == "factoryResetChild"
+                check(if (remoteTarget) parent else !parent && policy.canFactoryReset) {
+                    "Réinitialisation indisponible sur ce téléphone."
+                }
+                auth.confirmFactoryReset(string("password"), string("confirmation"))
+                check(foreground === this) { "Session interrompue." }
+                return if (remoteTarget) remote.factoryResetChild(string("channel"), string("name"))
+                else policy.factoryReset()
+            }
             "familyRead" -> return family.read()
             "familySetupComplete" -> {
                 if (!config.getBoolean(FAMILY_SETUP_PENDING, false)) return Unit

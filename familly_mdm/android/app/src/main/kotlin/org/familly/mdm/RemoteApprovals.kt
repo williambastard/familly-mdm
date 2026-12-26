@@ -114,12 +114,14 @@ internal class RemoteApprovals(private val context: Context) {
     private fun name(channel: String) = prefs.getString("name:$channel", "").orEmpty()
     private fun channels() = prefs.all.keys.filter { it.startsWith("key:") }.map { it.removePrefix("key:") }
 
-    fun screenFrame(channel: String): Map<String, Any>? {
+    fun screenFrame(channel: String, previous: String?): Map<String, Any>? {
         val phone = peer(channel)
         require(phone.channel == channel) { "Association invalide." }
-        val frame = relay.getScreen(channel, phone.relayCredential) ?: return null
+        val update = relay.getScreen(channel, phone.relayCredential, previous) ?: return null
         check(prefs.contains("key:$channel")) { "Téléphone retiré." }
-        return phone.readScreenFrame(frame)
+        val frame = update.frame ?: return mapOf("unchanged" to true)
+        val decoded = phone.readScreenFrame(frame) ?: return null
+        return if (update.tag == null) decoded else decoded + ("tag" to update.tag)
     }
 
     fun inviteScreen(channel: String): String {

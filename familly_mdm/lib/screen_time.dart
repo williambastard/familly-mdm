@@ -422,7 +422,8 @@ class _QuizCard extends StatelessWidget {
       backgroundColor: const Color(0xfff8f7ff),
       side: const BorderSide(color: Color(0xffcac4f7), width: 1.5),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-      textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+      textStyle: Theme.of(context).textTheme.labelLarge!
+          .copyWith(fontWeight: FontWeight.w800, fontSize: 16),
     );
     return Wrap(
       spacing: 10,

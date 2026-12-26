@@ -68,6 +68,12 @@ services:
 
 5. Redémarrez le relais après modification. Sans `FAMILLY_MANAGED_PLAY_FILE`, le circuit Google reste désactivé. À chaque changement de code d’association, retirez l’ancien canal du fichier et actualisez le canal et la clé ensemble. Retirez aussi l’ancienne association avant de réaffecter un appareil.
 
+## Plusieurs appareils pour un même enfant
+
+Inscrivez chaque appareil avec sa propre règle et sa propre association sur le relais, puis affectez-les au même groupe enfant. Synchronisez chaque appareil et le parent après mise à jour. Même sans demande, la tablette transmet l’empreinte de sa règle dans son état chiffré. Vérifiez que le consentement à l’installation automatique couvre tous les appareils concernés.
+
+Lorsqu’un parent accepte une fiche Google Play pour le groupe, chaque Android inscrit reçoit une commande liée à **sa propre règle**. Pour un appareil qui n’a pas fait de demande, le parent crée un identifiant distinct et signe l’accord avec le préfixe `managed-play/group/v1`. Le relais vérifie cette preuve et refuse de l’appliquer à une demande existante. Les accords classiques conservent le préfixe `managed-play/v1` et exigent une demande sur le canal correspondant. Le relais doit être à jour pour accepter les deux formats.
+
 ## Suivi et limites
 
 - **Un appareil par règle, un seul relais rédacteur.** Le relais vérifie l’affectation souhaitée et appliquée dans toute l’entreprise, le mode entièrement géré, l’état actif et l’activation de Familly. Il refuse les règles partagées, par défaut ou de kiosque, ainsi que les applications bloquées ou désactivées. Google remplace le champ `applications` en entier lors du [PATCH](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies/patch). Évitez les écritures concurrentes et ne réutilisez jamais cette règle pour une deuxième inscription.

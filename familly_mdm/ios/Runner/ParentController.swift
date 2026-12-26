@@ -17,7 +17,7 @@ final class ParentController {
   private var generation = 0
   private var operation: String?
   private var changingAccess = false
-  private var screenRead: Task<Data?, Error>?
+  private var screenRead: Task<(Data?, String?), Error>?
   private var replyRead: Task<[String], Error>?
   private var subscriptions = [String: Task<String?, Error>]()
   private var requestTags = [String: String]()
@@ -193,7 +193,8 @@ final class ParentController {
 
     // Polls are read-only and independent of request synchronization and decisions.
     if method == "screenFrame" {
-      return try await screenFrame(channel: string("channel"), started: started)
+      return try await screenFrame(channel: string("channel"), previous: arguments["previous"] as? String,
+                                   started: started)
     }
     if method == "screenReply" {
       let channel = try string("channel")
@@ -603,7 +604,7 @@ final class ParentController {
     return signal.map { $0 != requestTags[channel] }
   }
 
-  private func screenFrame(channel: String, started: Int) async throws -> ParentInbox.ScreenFrame? {
+  private func screenFrame(channel: String, previous: String?, started: Int) async throws -> Any? {
     guard try requireSession(started).data.inbox.channels.contains(channel) else {
       throw ParentError("Téléphone non associé.")
     }
@@ -612,15 +613,23 @@ final class ParentController {
     }
     guard !changingAccess, screenRead == nil else { return nil }
     let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
-    let read = Task { [network] in try await relay.screen(channel: channel, auth: auth, session: network) }
+    let read = Task { [network] in
+      var tag: String?
+      let data = try await relay.screen(channel: channel, auth: auth, session: network,
+                                        previous: previous) { tag = $0 }
+      return (data, tag)
+    }
     screenRead = read
     defer { screenRead = nil }
-    let envelope = try await read.value
+    let (envelope, tag) = try await read.value
     try Task.checkCancellation()
     // Re-fetch the live association after suspension. A lock or removal always wins.
     let inbox = try requireSession(started).data.inbox
-    guard !read.isCancelled, let envelope else { return nil }
-    return try inbox.screenFrame(channel: channel, envelope: envelope)
+    guard !read.isCancelled, inbox.channels.contains(channel) else { return nil }
+    guard let envelope else { return tag == nil ? nil : ["unchanged": true] }
+    var frame = try inbox.screenFrame(channel: channel, envelope: envelope)
+    frame?.tag = tag
+    return frame
   }
 
   private func syncPush(started: Int, ask: Bool = false) async throws {

@@ -101,10 +101,12 @@ struct ParentRelay: Codable {
     return messages
   }
 
-  func screen(channel: String, auth: String = "", session: URLSession = ParentRelay.session) async throws -> Data? {
-    guard Self.validID(channel) else { throw ParentError("Canal de communication invalide.") }
+  func screen(channel: String, auth: String = "", session: URLSession = ParentRelay.session,
+              previous: String? = nil, onTag: (String?) -> Void = { _ in }) async throws -> Data? {
+    guard Self.validID(channel), previous.map(Self.validTag) ?? true
+    else { throw ParentError("Canal de communication invalide.") }
     return try await exchange("/v1/\(channel)/screen", channel: channel, auth: auth,
-      message: nil, session: session, screen: true)
+      message: nil, session: session, screen: true, previous: previous, onTag: onTag)
   }
 
   func put(channel: String, id: String, message: String, auth: String = "", session: URLSession = ParentRelay.session) async throws {
@@ -176,6 +178,8 @@ struct ParentRelay: Codable {
     if screen {
       request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
       request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+      request.setValue("wait=1", forHTTPHeaderField: "Prefer")
+      request.setValue(previous, forHTTPHeaderField: "If-None-Match")
     }
     if let message {
       request.httpMethod = "PUT"
@@ -213,6 +217,11 @@ struct ParentRelay: Codable {
         throw ParentError("Le relais a refusé le jeton.")
       }
       let tag = http.value(forHTTPHeaderField: "ETag").flatMap { Self.validTag($0) ? $0 : nil }
+      if screen && http.statusCode == 304 {
+        guard let previous, tag == previous else { throw invalid }
+        onTag(previous)
+        return nil
+      }
       if wait != nil {
         switch http.statusCode {
         case 304 where previous != nil: onTag(previous)

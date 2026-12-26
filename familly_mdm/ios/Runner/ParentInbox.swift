@@ -681,6 +681,7 @@ struct ParentInbox: Codable {
   struct ScreenFrame {
     let capturedAt: Int64
     let jpeg: Data
+    var tag: String?
   }
 
   func screenFrame(

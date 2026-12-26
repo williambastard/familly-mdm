@@ -1,5 +1,6 @@
 package org.familly.mdm
 
+import android.app.admin.DeviceAdminInfo
 import android.app.admin.DevicePolicyManager
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -121,6 +122,17 @@ class FamilyPolicy(private val context: Context) {
 
     private fun requireOwner() = check(owner) {
         "Android doit désigner Familly MDM comme propriétaire de l’appareil."
+    }
+
+    // Older enrollments may not have granted the new wipe-data policy.
+    internal val canFactoryReset get() = owner && (Build.VERSION.SDK_INT >= 34 || users.isSystemUser) &&
+        dpm.isAdminActive(admin) && dpm.hasGrantedPolicy(admin, DeviceAdminInfo.USES_POLICY_WIPE_DATA)
+
+    internal fun factoryReset() {
+        check(canFactoryReset) { "Android n’autorise pas Familly MDM à réinitialiser ce téléphone." }
+        // Keep the Settings restriction in force. Do not request erasure of FRP, eSIM or external storage.
+        if (Build.VERSION.SDK_INT >= 34) dpm.wipeDevice(0)
+        else dpm.wipeData(0, "Réinitialisation demandée par un parent dans Familly MDM.")
     }
 
     internal fun deviceWarning(): String {

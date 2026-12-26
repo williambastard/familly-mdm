@@ -135,7 +135,10 @@ import UserNotifications
             let value = try await parent.handle(call.method, call.arguments as? [String: Any] ?? [:])
             try Task.checkCancellation()
             if let frame = value as? ParentInbox.ScreenFrame {
-              reply(["capturedAt": frame.capturedAt, "jpeg": FlutterStandardTypedData(bytes: frame.jpeg)])
+              var payload: [String: Any] = ["capturedAt": frame.capturedAt,
+                "jpeg": FlutterStandardTypedData(bytes: frame.jpeg)]
+              payload["tag"] = frame.tag
+              reply(payload)
             } else {
               reply(value)
             }

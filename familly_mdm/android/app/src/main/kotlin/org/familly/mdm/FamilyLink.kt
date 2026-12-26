@@ -21,6 +21,9 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         private const val invalid = "Code incorrect ou téléphone non associé."
         private const val day = 86_400_000L
         private const val MAX_JPEG = 240 * 1024
+        const val RESET_SLOT = "af000000000000000000000000000001"
+        private val resetNonce = Regex("[0-9a-f]{32}")
+        fun newResetNonce() = ByteArray(16).also(random::nextBytes).hex()
         const val MANAGED_PLAY = "managed-play"
         val managedRequestId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
         private val targetDigest = Regex("[0-9a-f]{64}")
@@ -166,6 +169,29 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun deviceState(state: Map<String, Any>): String = seal("device-state", JSONObject(state))
 
+    fun factoryReset(nonce: String, now: Long = System.currentTimeMillis()): String {
+        require(resetNonce.matches(nonce))
+        return seal("factory-reset", JSONObject().put("nonce", nonce).put("issued", now))
+    }
+
+    // The mailbox retains messages. Consume the child's one-use nonce durably before
+    // calling Android, even if Android refuses or the clocks disagree.
+    fun consumeFactoryReset(
+        messages: List<String>, nonce: String?, now: Long = System.currentTimeMillis(),
+        invalidate: () -> Boolean,
+    ): Boolean {
+        if (nonce == null || !resetNonce.matches(nonce)) return false
+        for (message in messages) {
+            val body = runCatching { open("factory-reset", message) }.getOrNull() ?: continue
+            if (body.opt("nonce") != nonce) continue
+            val issued = body.opt("issued")
+            if (issued !is Long && issued !is Int) continue
+            check(invalidate()) { "Impossible d’enregistrer la demande de réinitialisation." }
+            return (issued as Number).toLong() in (now - 300_000L + 1)..(now + 10_000L)
+        }
+        return false
+    }
+
     fun readDeviceState(token: String): Map<String, Any> {
         val body = open("device-state", token)
         if (body.optString("platform") == "ios") return mapOf("platform" to "ios")
@@ -181,12 +207,13 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val updates = if (body.has("autoUpdates")) AutomaticUpdates(
             body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean,
         ) else AutomaticUpdates()
+        val nonce = (body.opt("resetNonce") as? String)?.takeIf(resetNonce::matches)
         return mapOf("protected" to body.getBoolean("protected"),
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
             "minutes" to time.getInt("minutes"), "numbers" to cleanNumbers,
             "level" to time.getInt("level"), "bonus" to time.getInt("bonus"),
             "repeat" to time.getBoolean("repeat"), "filter" to time.optBoolean("filter", false),
-        ))
+        )) + if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)
     }
 
     fun deviceSettings(settings: Map<String, Any>, version: Long): String =

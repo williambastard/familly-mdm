@@ -407,12 +407,24 @@ class KidWelcome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => KidSky(
+    footer: Row(
+      children: [
+        const Icon(Icons.info_outline_rounded, color: indigo, size: 18),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            managedPlay ? 'Managed Google Play' : 'Mode limité',
+            style: const TextStyle(color: ink, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          managedPlay ? 'Managed Google Play' : 'Mode limité',
-          style: const TextStyle(
+        const Text(
+          'Une nouvelle appli ?',
+          style: TextStyle(
             fontWeight: FontWeight.w900,
             fontSize: 21,
             height: 1.15,
@@ -426,8 +438,8 @@ class KidWelcome extends StatelessWidget {
                     ? 'Quand ton parent dit oui, Google Play installe ton appli.'
                     : 'Demande à ton parent de relier ce téléphone au relais familial.'
               : ios
-              ? 'Demande une appli et retrouve les réponses de ton parent ici.'
-              : 'Tu peux demander une appli. Les installations restent possibles sans accord.',
+              ? 'Envoie le lien à ton parent. Sa réponse arrivera ici.'
+              : 'Demande l’avis de ton parent. Ce mode ne bloque pas les installations.',
           style: const TextStyle(
             color: ink,
             height: 1.35,

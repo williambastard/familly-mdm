@@ -66,7 +66,13 @@ class ScreenFrames:
         self.viewers = {}
         self.waiting_publishers = {}
         self.waiting_readers = {}
+        self.reader_count = 0
+        self.waiters = {}
         self.transfers = threading.BoundedSemaphore(MAX_SCREEN_TRANSFERS)
+
+    @staticmethod
+    def tag(body):
+        return '"' + hashlib.sha256(body).hexdigest() + '"'
 
     def _expire(self, now):
         for channel, (deadline, _) in list(self.frames.items()):
@@ -83,14 +89,17 @@ class ScreenFrames:
     def _wait(self, pending, channel):
         # Called under the same lock as the check and notification. A DELETE
         # removes this particular wait, even if a new share starts immediately.
-        changed = threading.Condition(self.lock)
-        pending[channel] = changed
+        changed = pending.setdefault(channel, threading.Condition(self.lock))
+        self.waiters[changed] = self.waiters.get(changed, 0) + 1
         try:
             changed.wait(timeout=SCREEN_WAIT)
             return pending.get(channel) is changed
         finally:
-            if pending.get(channel) is changed:
-                del pending[channel]
+            self.waiters[changed] -= 1
+            if not self.waiters[changed]:
+                del self.waiters[changed]
+                if pending.get(channel) is changed:
+                    del pending[channel]
 
     def receive(self, channel, stream, size):
         # A DELETE or a newer upload invalidates a slow PUT without blocking other clients.
@@ -111,14 +120,14 @@ class ScreenFrames:
                 self.frames[channel] = (now + FRAME_TTL, body)
                 reader = self.waiting_readers.get(channel)
                 if reader is not None:
-                    reader.notify()
+                    reader.notify_all()
                 return 204
         finally:
             with self.lock:
                 if self.uploads.get(channel) is ticket:
                     del self.uploads[channel]
 
-    def get(self, channel):
+    def get(self, channel, previous=None, live=False):
         with self.lock:
             now = self.clock()
             self._expire(now)
@@ -129,13 +138,21 @@ class ScreenFrames:
             publisher = self.waiting_publishers.get(channel)
             if publisher is not None:
                 publisher.notify()
-                # Only wait for a first frame when a sharing phone is already
-                # listening. Keep at least half the transfer slots free for PUTs.
-                if (channel not in self.frames and channel not in self.waiting_readers and
-                        len(self.waiting_readers) < MAX_SCREEN_TRANSFERS // 2):
+            frame = self.frames.get(channel)
+            # A conditional read waits for a new frame, never for a deleted one.
+            # Legacy clients only wait if the publisher is already listening.
+            first = not frame and not previous and (live or publisher is not None)
+            same = frame and previous and self.tag(frame[1]) == previous
+            # Leave half the transfer slots for uploads, even with several viewers.
+            if ((first or same) and self.reader_count < MAX_SCREEN_TRANSFERS // 2 and
+                    len(self.waiting_readers) < MAX_SCREEN_TRANSFERS // 2):
+                self.reader_count += 1
+                try:
                     if not self._wait(self.waiting_readers, channel):
                         return b""
                     self._expire(self.clock())
+                finally:
+                    self.reader_count -= 1
             frame = self.frames.get(channel)
             return frame[1] if frame else b""
 
@@ -157,7 +174,7 @@ class ScreenFrames:
             for pending in (self.waiting_publishers, self.waiting_readers):
                 changed = pending.pop(channel, None)
                 if changed is not None:
-                    changed.notify()
+                    changed.notify_all()
 
 
 class Mailboxes:
@@ -496,6 +513,7 @@ class Mailboxes:
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 10
+    disable_nagle_algorithm = True
 
     def log_message(self, *args):
         # Default logging would include the channel and message ID.
@@ -506,10 +524,16 @@ class Handler(BaseHTTPRequestHandler):
             code = 405
         self.reply(code)
 
-    def reply(self, status, body=b"", content_type="application/json", etag=None):
-        self.close_connection = True
+    def reply(self, status, body=b"", content_type="application/json", etag=None, reusable=False):
+        # Reuse only successful, fully consumed screen requests. All other
+        # routes and malformed requests keep the original close semantics.
+        keep = (reusable and self.request_version == "HTTP/1.1" and
+                self.headers.get("Connection", "").lower() != "close")
+        self.close_connection = not keep
+        if keep:
+            self.protocol_version = "HTTP/1.1"
         self.send_response_only(status)
-        self.send_header("Connection", "close")
+        self.send_header("Connection", "keep-alive" if keep else "close")
         self.send_header("Cache-Control", "no-store")
         if etag:
             self.send_header("ETag", etag)
@@ -563,11 +587,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(429)
         try:
             if self.command == "GET":
-                body = screens.get(channel)
+                tags = self.headers.get_all("If-None-Match", [])
+                if len(tags) > 1 or tags and not ETAG.fullmatch(tags[0]):
+                    return self.reply(400)
+                previous = tags[0] if tags else None
+                body = screens.get(channel, previous, self.headers.get("Prefer") == "wait=1")
                 if body is None:
                     return self.reply(429)
-                return self.reply(200 if body else 204, body, SCREEN_TYPE)
-            return self.reply(screens.receive(channel, self.rfile, size))
+                if not body:
+                    return self.reply(204, reusable=True)
+                tag = screens.tag(body)
+                if previous == tag:
+                    return self.reply(304, etag=tag, reusable=True)
+                return self.reply(200, body, SCREEN_TYPE, tag, reusable=True)
+            status = screens.receive(channel, self.rfile, size)
+            return self.reply(status, reusable=status == 204)
         finally:
             screens.transfers.release()
 

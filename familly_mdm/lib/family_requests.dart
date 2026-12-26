@@ -126,14 +126,16 @@ List<String> additionalApprovalChannels(
   Map<String, String> groupByChannel,
   Map<String, String> platformByChannel,
 ) {
+  if (batch.isEmpty) return [];
   final channel = batch.first['channel'];
   final group = groupByChannel[channel];
   final platform = platformByChannel[channel];
   if (channel is! String ||
       !_channel.hasMatch(channel) ||
       group == null ||
-      group.trim().isEmpty)
+      group.trim().isEmpty) {
     return [];
+  }
   final app = _application(batch.first, platform);
   if (app == null || app.source == 'apk') return [];
   final requested = batch.map((row) => row['channel']).toSet();

@@ -938,13 +938,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
     final play = item['source'] == 'play';
     final appStore = item['source'] == 'appstore';
-    final managed =
-        batch.where(managedPlayRequest).length +
-        children
-            .where(
-              (d) => peers.contains(d['channel']) && d['managedPlay'] == true,
-            )
-            .length;
+    final managedPeers = {
+      for (final device in children)
+        if (peers.contains(device['channel']) && device['managedPlay'] == true)
+          device['channel'],
+    };
+    final managed = batch.where(managedPlayRequest).length + managedPeers.length;
     final choice = await prompt(
       Prompt(
         !approve
@@ -961,7 +960,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
                 : play
                 ? "${item['label']}\n${item['packageName']}\n\n"
-                      "${approve ? 'Android tentera de restaurer cette application si elle est déjà sur le téléphone. Si elle doit être téléchargée, un parent pourra poursuivre dans Google Play. Cette étape ouvre les installations pendant cinq minutes maximum.' : 'La demande sera clôturée sans installation.'}"
+                      "${approve ? 'Android tentera de restaurer l’application sur chaque appareil. Si un téléchargement est nécessaire, un parent pourra poursuivre dans Google Play sur cet appareil. Cette étape ouvre les installations pendant cinq minutes maximum.' : 'La demande sera clôturée sans installation.'}"
                 : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
                       '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}'),
         const [],
@@ -1010,9 +1009,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 'channel': peer,
                 'from': approved['channel'],
                 'id': approved['id'],
-                'managed': children.any(
-                  (d) => d['channel'] == peer && d['managedPlay'] == true,
-                ),
+                'managed': managedPeers.contains(peer),
               });
               continue;
             }
@@ -1400,7 +1397,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       final result = await prompt(
         Prompt(
           'Demander l’installation automatique ?',
-          '$link\n\nSi ton parent accepte, le relais recevra l’identifiant de l’application et Google Play l’installera automatiquement. Tu ne pourras pas la supprimer tant que ton organisation l’impose.',
+          '$link\n\nSi ton parent accepte, le relais recevra l’identifiant de l’application et Google Play l’installera automatiquement. L’accord vaut aussi pour les autres appareils compatibles de ton groupe. Tu ne pourras pas la supprimer tant que ton organisation l’impose.',
           const [],
           action: 'Demander',
         ),
@@ -1790,7 +1787,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  guarded ? 'Accord parental requis' : 'Contrôle désactivé',
+                  guarded
+                      ? 'Ton parent valide tes demandes'
+                      : 'Contrôle désactivé',
                   style: TextStyle(
                     color: guarded ? forest : amber,
                     fontSize: 13,

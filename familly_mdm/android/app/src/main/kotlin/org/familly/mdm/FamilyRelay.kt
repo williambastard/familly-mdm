@@ -204,7 +204,10 @@ class FamilyRelay internal constructor(
         screen(channel, "DELETE", null, server, auth)
     }
 
-    internal fun getScreen(channel: String, auth: String = channel) = screen(channel, "GET", null, null, auth)
+    internal data class ScreenRead(val frame: ByteArray?, val tag: String?)
+
+    internal fun getScreen(channel: String, auth: String = channel, previous: String? = null) =
+        screen(channel, "GET", null, null, auth, previous)
 
     internal fun hasScreenViewer(channel: String, server: String, auth: String): Boolean {
         require(ID.matches(channel)) { "Téléphone inconnu." }
@@ -222,16 +225,26 @@ class FamilyRelay internal constructor(
         }
     }
 
-    private fun screen(channel: String, method: String, frame: ByteArray?, server: String?, auth: String): ByteArray? {
+    private fun screen(channel: String, method: String, frame: ByteArray?, server: String?, auth: String,
+                       previous: String? = null): ScreenRead? {
         require(ID.matches(channel)) { "Téléphone inconnu." }
-        return exchange("/v1/$channel/screen", method, frame, "application/octet-stream", 3000, server, auth) { connection, status ->
+        require(previous == null || TAG.matches(previous))
+        return exchange("/v1/$channel/screen", method, frame, "application/octet-stream", 3000, server, auth,
+            prepare = { connection ->
+                if (method == "GET") {
+                    connection.setRequestProperty("Prefer", "wait=1")
+                    if (previous != null) connection.setRequestProperty("If-None-Match", previous)
+                }
+            }) { connection, status ->
+            val tag = connection.getHeaderField("ETag")?.takeIf(TAG::matches)
             when {
                 status == 204 -> null
+                status == 304 && previous != null && previous == tag -> ScreenRead(null, tag)
                 status == 404 || status == 413 -> throw RelayError("Mettez à jour le relais pour le partage d’écran.")
                 method == "GET" && status == 200 && connection.contentType?.substringBefore(';') == "application/octet-stream" ->
-                    readBody(connection, MAX_SCREEN, 5_000_000_000L).also {
+                    ScreenRead(readBody(connection, MAX_SCREEN, 5_000_000_000L).also {
                         if (it.size < 37) throw RelayError()
-                    }
+                    }, tag)
                 else -> throw RelayError("Partage indisponible sur ce relais (HTTP $status).")
             }
         }

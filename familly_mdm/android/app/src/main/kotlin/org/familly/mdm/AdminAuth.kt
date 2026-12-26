@@ -95,6 +95,16 @@ class AdminAuth internal constructor(
         open(start)
     }
 
+    fun confirmFactoryReset(password: String, confirmation: String) {
+        val start = generation
+        requireUnlocked()
+        require(confirmation == "EFFACER") { "Saisissez EFFACER pour confirmer." }
+        verify(password)
+        // Never reopen or extend a session that expired during password verification.
+        checkGeneration(start)
+        requireUnlocked()
+    }
+
     fun changePassword(current: String, replacement: String) {
         val start = generation
         requireUnlocked()
