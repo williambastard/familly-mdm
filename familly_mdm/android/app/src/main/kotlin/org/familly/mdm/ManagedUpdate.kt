@@ -68,6 +68,7 @@ internal class ManagedUpdate(private val context: Context) {
 
     @Suppress("DEPRECATION")
     fun run(manual: Boolean = false) {
+        if (!manual && ScreenTimeService.googleSetup) return
         if (!available(policy) || !running.compareAndSet(false, true)) return
         try {
             val current = installed()
@@ -90,9 +91,11 @@ internal class ManagedUpdate(private val context: Context) {
                 release.verifyArchive(archive.identity())
                 if (Thread.currentThread().isInterrupted || installed() != current ||
                     (!manual && !policy.automaticUpdates.allowed)) return
-                policy.closeStoreUpdates()
-                if (!policy.guarded) return
-                install(release, apk, manual)
+                // Google sign-in may have started while the APK was downloading.
+                val attempted = policy.tryInstall {
+                    if (policy.guarded) install(release, apk, manual)
+                }
+                check(attempted || !manual) { "Mise à jour différée pendant la connexion Google." }
             } finally {
                 apk.delete()
             }

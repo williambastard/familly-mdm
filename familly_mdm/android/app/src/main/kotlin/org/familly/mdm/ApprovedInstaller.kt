@@ -23,7 +23,14 @@ class ApprovedInstaller(private val context: Context) {
             return
         }
         val policy = FamilyPolicy(context)
-        policy.closeStoreUpdates()
+        // Fail before consuming the pending row. The subscription will retry
+        // the same authenticated answer without advancing its mailbox tag.
+        check(policy.tryInstall { applyApproval(id, policy) }) {
+            "Installation différée pendant la connexion Google."
+        }
+    }
+
+    private fun applyApproval(id: String, policy: FamilyPolicy) {
         check(policy.guarded) { "Le blocage des installations doit être actif sur ce téléphone." }
         val request = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
             ?: error("Demande déjà traitée.")
@@ -77,8 +84,7 @@ class ApprovedInstaller(private val context: Context) {
         val candidate = context.packageManager.getPackageArchiveInfo(
             apk.path, PackageManager.GET_SIGNING_CERTIFICATES)?.identity() ?: return false
         if (!policy.automaticUpdates.permitsApk(installed, candidate)) return false
-        install(id, name, apk, policy, candidate)
-        return true
+        return policy.tryInstall { install(id, name, apk, policy, candidate) }
     }
 
     private fun install(id: String, name: String, apk: File, policy: FamilyPolicy,

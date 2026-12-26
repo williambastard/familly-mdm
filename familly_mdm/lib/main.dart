@@ -518,20 +518,98 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   Future<void> connectGoogleChild() async {
+    if (!admin || !owner || busy) return;
+    final started = epoch;
+    final step = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Compte Google enfant'),
+        scrollable: true,
+        insetPadding: const EdgeInsets.all(16),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Pendant 5 minutes maximum, les boutiques pourront installer des applications. '
+              'Gardez le téléphone en main. Revenez dans Familly ou éteignez l’écran pour terminer.',
+            ),
+            space,
+            const Text(
+              'Compte déjà saisi',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const Text(
+              'Si « Suivant » reste bloqué, vérifiez les services Google Play, puis reprenez la supervision. '
+              'Si les paramètres s’ouvrent, choisissez Google → Tous les services → Contrôle parental.',
+            ),
+            space,
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, 'resume'),
+              child: const Text(
+                'Reprendre la supervision',
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(dialog, 'updateServices'),
+              child: const Text(
+                'Vérifier les services Google Play',
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const Divider(height: 32),
+            const Text(
+              'Ajouter un compte',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(dialog, 'add'),
+              child: const Text(
+                'Continuer avec Google',
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    );
+    if (step != null && mounted && admin && owner && started == epoch) {
+      await execute(
+        'connectGoogleChild',
+        step == 'add' ? null : {'step': step},
+      );
+    }
+  }
+
+  Future<void> openAndroidSettings() async {
     final started = epoch;
     final choice = await prompt(
       const Prompt(
-        'Connecter le compte Google enfant ?',
-        'Google vous guidera pour la connexion et les accords Family Link. '
-            'Familly autorise déjà les composants de supervision.\n\n'
-            'Pendant 5 minutes maximum, les boutiques pourront installer des applications. '
-            'Gardez le téléphone en main. Revenez dans Familly ou éteignez l’écran pour terminer.',
+        'Ouvrir les paramètres Android ?',
+        'Vous n’avez rien à confirmer dans Android. Recherchez le réglage à modifier, '
+            'par exemple « Wi-Fi » pour choisir un réseau.\n\n'
+            'Gardez le téléphone en main. Le compteur de l’enfant reste en pause '
+            'pendant 5 min maximum. Revenez dans Familly ou éteignez l’écran pour terminer.',
         [],
-        action: 'Continuer avec Google',
+        action: 'Ouvrir les paramètres',
       ),
     );
-    if (choice != null && mounted && admin && owner && started == epoch) {
-      await execute('connectGoogleChild');
+    if (choice != null &&
+        mounted &&
+        started == epoch &&
+        admin &&
+        !parent &&
+        time != null) {
+      await execute('configureDevice');
     }
   }
 
@@ -1178,6 +1256,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   );
 
   List<Widget> get dashboard {
+    final locked = admin && !parent && time?['locked'] == true;
     final waiting = requests.where((r) => r['status'] == 'pending').toList();
     final batches = groupRequests(
       waiting,
@@ -1200,19 +1279,37 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               : 'Importez une demande reçue par message pour y répondre.',
           icon: Icons.family_restroom_rounded,
         )
-      else
+      else if (!locked)
         status,
-      space,
+      if (!locked) space,
       if (time?['warning'] case final String warning when warning.isNotEmpty)
         BannerPanel('Protection incomplète', warning, warning: true),
       if (time != null) RemainingTime(time!, paused: admin),
-      if (admin && !parent && time?['locked'] == true) configureDevice,
-      if (admin && !parent && time?['accessBlocked'] == true) ...[
-        FilledButton.icon(
-          onPressed: () => execute('restoreAccess'),
-          icon: const Icon(Icons.lock_open_rounded),
-          label: const Text('Rétablir l’accès à ce téléphone'),
-        ),
+      if (locked) ...[
+        if (time!['accessBlocked'] == true) ...[
+          FilledButton.icon(
+            onPressed: () => execute('restoreAccess'),
+            icon: const Icon(Icons.lock_open_rounded),
+            label: const Text('Rétablir l’accès à ce téléphone'),
+          ),
+          if (time!['remaining'] == 0) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Le temps est aussi écoulé. Pour en ajouter, '
+              'touchez ensuite « Modifier le temps d’écran ».',
+            ),
+          ],
+          space,
+        ] else
+          option(
+            'Modifier le temps d’écran',
+            Icons.more_time_rounded,
+            configureTime,
+            'Augmentez « Durée par jour » puis touchez « Enregistrer ». '
+                'La nouvelle limite s’applique chaque jour.',
+          ),
+        androidSettings,
+        status,
         space,
       ],
       if (parent && admin && managedChildren.isNotEmpty)
@@ -1606,14 +1703,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     ),
   );
 
-  Widget get configureDevice => option(
-    time?['locked'] == true
-        ? 'Débloquer pour configurer'
-        : 'Configurer le téléphone',
+  Widget get androidSettings => option(
+    'Paramètres Android',
     Icons.settings_outlined,
-    () => execute('configureDevice'),
-    'Paramètres Android · 5 min maximum sans utiliser le temps de l’enfant. '
-    'Revenez dans Familly ou éteignez l’écran pour terminer.',
+    openAndroidSettings,
+    '5 min maximum pour régler le Wi-Fi ou le Bluetooth. '
+        'L’accès de l’enfant reste inchangé.',
   );
 
   List<Widget> get settings => [
@@ -1644,7 +1739,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           'Ce téléphone est actuellement en mode Enfant.',
         ),
       if (time != null) ...[
-        configureDevice,
+        androidSettings,
         option(
           'Temps d’écran',
           Icons.timer_outlined,
@@ -1663,7 +1758,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           'Compte Google enfant',
           Icons.supervisor_account_outlined,
           connectGoogleChild,
-          'Connecter un compte avec Family Link. Familly autorise automatiquement la supervision Google.',
+          'Ajouter un compte, reprendre la supervision Family Link ou vérifier les services Google Play.',
         ),
         if (time!['filter'] != true)
           option(

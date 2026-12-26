@@ -43,6 +43,7 @@ class FamilyPolicy(private val context: Context) {
     companion object {
         private const val PLAY_INSTALL_WINDOW_MS = 5 * 60_000L
         private const val EXPIRE_PLAY_INSTALL = "org.familly.mdm.EXPIRE_PLAY_INSTALL"
+        private val installers = InstallationGate { ScreenTimeService.googleSetup }
 
         fun onProvisioned(context: Context) = FamilyPolicy(context).restore()
     }
@@ -62,18 +63,25 @@ class FamilyPolicy(private val context: Context) {
     internal fun setAutomaticUpdates(rule: AutomaticUpdates) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
         if (rule.version <= automaticUpdates.version) return@synchronized
-        if (!rule.allowed) closeStoreUpdates()
+        if (!rule.allowed && !ScreenTimeService.googleSetup) closeStoreUpdates()
         check(settings.edit().putLong("autoUpdatesVersion", rule.version)
             .putBoolean("autoUpdates", rule.allowed).commit())
     }
 
     internal fun refreshStoreUpdates() = synchronized(FamilyPolicy::class.java) {
-        if (!owner) return@synchronized
-        if (!storeUpdates.eligible(automaticUpdates, enabled)) {
+        if (!owner || ScreenTimeService.googleSetup) return@synchronized
+        // A persisted Google inventory without a live session is a recovery
+        // obligation, never permission to convert it into an idle update window.
+        if (storeUpdates.wasGoogleSetup || !storeUpdates.eligible(automaticUpdates, enabled)) {
             closeStoreUpdates()
-        } else if (guarded && !playInstall.contains("packageName")) {
+        } else if (guarded && !installers.busy && !playInstall.contains("packageName")) {
             storeUpdates.open()
         }
+    }
+
+    internal fun tryInstall(action: () -> Unit) = installers.tryInstall {
+        closeStoreUpdates()
+        action()
     }
 
     internal fun closeStoreUpdates() = synchronized(FamilyPolicy::class.java) {
@@ -84,6 +92,7 @@ class FamilyPolicy(private val context: Context) {
     // A package broadcast, shared URL or account change must never open the store.
     internal fun beginGoogleSetup() = synchronized(FamilyPolicy::class.java) {
         requireOwner()
+        check(!installers.busy) { "Terminez l’installation en cours avant de connecter le compte Google." }
         closeStoreUpdates()
         check(!enabled || guarded) { "Terminez l’installation en cours avant de connecter le compte Google." }
         restoreGoogleSupervision()
@@ -226,6 +235,8 @@ class FamilyPolicy(private val context: Context) {
 
     fun setProtection(active: Boolean) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
+        // A quota update includes the entire profile even when protection has not changed.
+        if (ScreenTimeService.googleSetup && active == enabled) return@synchronized
         closeStoreUpdates()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
@@ -277,6 +288,7 @@ class FamilyPolicy(private val context: Context) {
     /** A local click on the exact Play listing approved by a parent grants a short install window. */
     fun allowApprovedPlayInstall(packageName: String) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
+        check(!ScreenTimeService.googleSetup) { "Terminez la connexion Google avant cette installation." }
         closeStoreUpdates()
         check(PlayStore.validPackage(packageName)) { "Fiche Google Play invalide." }
         check(ApkQueue(context).list().any {
@@ -433,6 +445,10 @@ class PlayInstallGateReceiver : BroadcastReceiver() {
         val policy = FamilyPolicy(context)
         when (intent.action) {
             StoreUpdateWindow.EXPIRE -> {
+                // A previous maintenance alarm may already have been delivered
+                // when the parent starts sign-in. Only the live deadline matters.
+                val deadline = ScreenTimeService.googleDeadline
+                if (deadline != null && SystemClock.elapsedRealtime() < deadline) return
                 runCatching { policy.closeStoreUpdates() }.onFailure {
                     Log.e("FamillyMDM", "Rétablissement du blocage des installations impossible.", it)
                 }

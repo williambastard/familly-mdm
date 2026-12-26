@@ -24,6 +24,7 @@ internal class StoreUpdateWindow(private val context: Context) {
     companion object {
         const val EXPIRE = "org.familly.mdm.EXPIRE_STORE_UPDATES"
         private const val BASELINE = "installed"
+        private const val GOOGLE = "googleSetup"
         private const val PENDING = "pending"
         private const val FAILURES = "failures"
     }
@@ -36,6 +37,7 @@ internal class StoreUpdateWindow(private val context: Context) {
         Intent(context, PlayInstallGateReceiver::class.java).setAction(EXPIRE),
         PendingIntent.FLAG_IMMUTABLE)
     val active get() = state.contains(BASELINE)
+    val wasGoogleSetup get() = active && state.getBoolean(GOOGLE, false)
     val warning get() = if (state.getStringSet(FAILURES, null).isNullOrEmpty()) null
         else "Android a refusé la suspension d’une application. Vérifiez la liste des applications."
 
@@ -53,13 +55,19 @@ internal class StoreUpdateWindow(private val context: Context) {
         if (active) return
         val before = inventory()
         check(context.packageName in before)
-        check(state.edit().putStringSet(BASELINE, before.values.toSet()).commit())
+        check(state.edit().putStringSet(BASELINE, before.values.toSet())
+            .putBoolean(GOOGLE, googleSetup).commit())
         try {
             // Backup if the service dies. Normally the service closes on wake or on
             // leaving the parent session, respectively.
-            val duration = if (googleSetup) ParentConfiguration.DURATION_MS else 30 * 60_000L
+            val now = SystemClock.elapsedRealtime()
+            val deadline = if (googleSetup) {
+                checkNotNull(ScreenTimeService.googleDeadline?.takeIf { it > now }) {
+                    "La configuration Google a expiré. Recommencez depuis l’espace parent."
+                }
+            } else now + 30 * 60_000L
             context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + duration, alarm)
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, alarm)
             if (googleSetup) {
                 check(ScreenTime.interactive(context)) { "Déverrouillez le téléphone pour continuer." }
             } else if (context.getSystemService(PowerManager::class.java).isInteractive ||
@@ -92,7 +100,7 @@ internal class StoreUpdateWindow(private val context: Context) {
             }
             check(state.edit().putStringSet(PENDING, sessions - after.keys).commit())
         }
-        check(state.edit().remove(BASELINE).commit())
+        check(state.edit().remove(BASELINE).remove(GOOGLE).commit())
         context.getSystemService(AlarmManager::class.java).cancel(alarm)
     }
 

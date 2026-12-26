@@ -23,6 +23,16 @@ import android.os.UserManager
 import android.util.Log
 import kotlin.math.min
 
+// Wake and power events end idle maintenance. Only actual screen-off or
+// shutdown ends an interactive Google session here. update() also checks
+// keyguard state, elapsed time and any newer parental block.
+internal fun closeStoreOnSignal(action: String?, googleSetup: Boolean): Boolean = when (action) {
+    Intent.ACTION_SHUTDOWN -> true
+    Intent.ACTION_SCREEN_OFF -> googleSetup
+    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT, Intent.ACTION_POWER_DISCONNECTED -> !googleSetup
+    else -> false
+}
+
 /** Count unlocked screen time even while another app is open. No usage history is collected. */
 class ScreenTimeService : Service() {
     companion object {
@@ -30,6 +40,8 @@ class ScreenTimeService : Service() {
         private const val TAG = "FamillyTime"
         @Volatile private var running: ScreenTimeService? = null
         internal val configuring get() = running?.configuration != null
+        internal val googleDeadline get() = running?.configuration?.googleDeadline
+        internal val googleSetup get() = googleDeadline != null
         @Volatile internal var warning: String = ""
             private set
 
@@ -112,12 +124,14 @@ class ScreenTimeService : Service() {
     private var accounts: AccountManager? = null
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT, Intent.ACTION_SHUTDOWN,
-                Intent.ACTION_POWER_DISCONNECTED -> updateStores(close = true)
-                Intent.ACTION_SCREEN_OFF, Intent.ACTION_POWER_CONNECTED -> updateStores()
+            val action = intent.action
+            val google = configuration?.googleSetup == true
+            if (closeStoreOnSignal(action, google)) {
+                if (google) clearConfiguration() else updateStores(close = true)
+            } else if (action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_POWER_CONNECTED) {
+                updateStores()
             }
-            update(pause = intent.action == Intent.ACTION_SCREEN_OFF || intent.action == Intent.ACTION_SHUTDOWN)
+            update(pause = action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_SHUTDOWN)
         }
     }
 

@@ -85,19 +85,31 @@ Le blocage interrompt le partage d’écran et met le compteur en pause. Les app
 
 En mode **Jusqu’au verrouillage**, l’envoi des images se suspend quelques secondes après la fermeture de la dernière vue. La notification reste visible et permet d’arrêter le partage. Pour y mettre fin, touchez **Arrêter** dans la notification, **Arrêter le partage** dans Familly ou éteignez l’écran de l’enfant. Le verrouillage, une perte de connexion ou la fin du temps d’écran peuvent aussi interrompre le partage. [Android demande un nouvel accord à chaque nouvelle session](https://developer.android.com/media/grow/media-projection#user_consent). Le déverrouillage ne relance jamais une capture.
 
-## Débloquer le téléphone pour le configurer
+## Rétablir l’accès ou modifier un réglage Android
 
-Sur l’Android entièrement géré de l’enfant, ouvrez **Espace parent** et saisissez le mot de passe local. Depuis **Time Out !** ou **Accès bloqué**, touchez **Débloquer pour configurer** sur l’accueil parent. S’il reste du temps et que l’accès est libre, ouvrez **Réglages → Configurer le téléphone**.
+Sur l’Android entièrement géré de l’enfant, ouvrez **Espace parent** et saisissez le mot de passe local.
+
+- Si un parent a bloqué le téléphone, touchez **Rétablir l’accès à ce téléphone**. La limite de temps reste en vigueur.
+- Si le temps est écoulé, touchez **Modifier le temps d’écran**. Augmentez **Durée par jour**, puis touchez **Enregistrer**. Le temps déjà utilisé reste décompté et la nouvelle limite s’applique aussi aux jours suivants.
+- Pour changer un réglage du téléphone, choisissez **Réglages → Paramètres Android → Ouvrir les paramètres**. En cas de blocage, **Paramètres Android** est aussi disponible sur l’accueil parent. Cherchez le réglage voulu, par exemple **Wi-Fi** pour choisir un réseau. Familly ne demande aucune confirmation dans Android.
 
 Les paramètres Android s’ouvrent pour **cinq minutes maximum**. L’espace parent se verrouille et le compteur de l’enfant reste en pause. Le contrôle des installations, les suspensions d’applications et les règles d’appel restent en vigueur. Gardez le téléphone en main pendant la configuration.
 
-Pour terminer, revenez dans Familly, touchez la notification de configuration si elle est visible ou éteignez l’écran. Un nouveau blocage à distance interrompt aussi la configuration. Les règles de l’enfant s’appliquent à nouveau, y compris si son quota est épuisé ou si l’accès est toujours bloqué. Pour lever durablement un blocage parental, utilisez **Rétablir l’accès à ce téléphone**.
+Pour terminer, revenez dans Familly, touchez la notification de configuration si elle est visible ou éteignez l’écran. Un nouveau blocage à distance interrompt aussi la configuration. Les règles de l’enfant s’appliquent à nouveau, y compris si son quota est épuisé ou si l’accès est toujours bloqué.
 
 ## Connecter un compte Google enfant
 
 Sur l’Android entièrement géré, Familly autorise automatiquement [Family Link pour les enfants](https://play.google.com/store/apps/details?id=com.google.android.apps.kids.familylinkhelper) et [le contrôle parental du système Google](https://play.google.com/store/apps/details?id=com.google.android.gms.supervision). Si le compte est déjà connecté, aucune nouvelle demande Familly n’est nécessaire. Google reste responsable de [la connexion et de la confirmation parentale](https://support.google.com/families/answer/7158477?hl=fr). La présence du composant système ne prouve pas que le compte est supervisé.
 
-Pour ajouter le compte, ouvrez **Espace parent → Réglages → Compte Google enfant → Continuer avec Google** sur le téléphone de l’enfant. Suivez les instructions de Google. **Gardez le téléphone en main**. Pour permettre à Google Play de télécharger les composants nécessaires, Familly autorise les installations depuis les boutiques pendant cinq minutes au maximum. [Cette restriction Android est globale](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS). Les sources inconnues restent bloquées si le contrôle des installations est actif. Comme pour les mises à jour, Familly tente de suspendre les nouvelles applications utilisateur non approuvées.
+Sur le téléphone enfant, ouvrez **Espace parent → Réglages → Compte Google enfant**. Pour ajouter un compte, choisissez **Continuer avec Google**.
+
+Si **Family Link Supervision** reste sur **Suivant** après la saisie du compte, gardez le téléphone déverrouillé et connecté à Internet.
+
+1. Dans **Compte Google enfant**, touchez **Vérifier les services Google Play**. Si le Play Store propose **Mettre à jour**, lancez la mise à jour et attendez la fin du téléchargement. [Google recommande de vérifier les services Google Play](https://support.google.com/families/answer/7158477?hl=fr-FR) en cas de problème de connexion.
+2. Revenez dans Familly, déverrouillez à nouveau l’espace parent et choisissez **Compte Google enfant → Reprendre la supervision**. Si Android ouvre ses paramètres, suivez [le parcours de Google pour un compte existant](https://support.google.com/families/answer/9055704?hl=fr) dans **Google → Tous les services → Enfants et famille → Contrôle parental**.
+3. Sélectionnez le compte enfant s’il apparaît. Si la connexion initiale n’a pas enregistré le compte, utilisez **Continuer avec Google**. Terminez les confirmations demandées par Google.
+
+**Gardez le téléphone en main.** Pendant chaque session, Familly autorise les installations depuis les boutiques pendant cinq minutes au maximum. [Cette restriction Android est globale](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS). Les sources inconnues restent bloquées si le contrôle des installations est actif. Les nouvelles applications utilisateur non approuvées restent soumises aux contrôles de Familly. Les installations approuvées en parallèle sont différées pendant cette session.
 
 Revenez dans Familly ou éteignez l’écran pour terminer, puis vérifiez **Accord parental requis** avant de rendre le téléphone. Si Google refuse la supervision sur un appareil déjà géré, Familly ne peut pas imposer cette association. Vérifiez le résultat dans Family Link sur le téléphone du parent.
 

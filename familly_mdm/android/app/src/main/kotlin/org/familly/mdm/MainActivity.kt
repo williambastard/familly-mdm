@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.UserManager
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -319,13 +320,48 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun systemSettings(action: String): Intent {
-        val intent = Intent(action)
+    private fun systemActivity(intent: Intent): Intent? {
         val flags = PackageManager.MATCH_SYSTEM_ONLY or PackageManager.MATCH_DEFAULT_ONLY
         val target = packageManager.queryIntentActivities(intent, flags)
-            .firstOrNull { it.activityInfo.exported }?.activityInfo
-        checkNotNull(target) { "Paramètres Android indisponibles sur ce téléphone." }
+            .map { it.activityInfo }
+            .firstOrNull {
+                it.exported && (it.permission.isNullOrEmpty() ||
+                    checkSelfPermission(it.permission) == PackageManager.PERMISSION_GRANTED)
+            } ?: return null
         return intent.setClassName(target.packageName, target.name)
+    }
+
+    private fun systemSettings(action: String): Intent =
+        checkNotNull(systemActivity(Intent(action))) { "Paramètres Android indisponibles sur ce téléphone." }
+
+    private fun googleSettings(step: GoogleSetupStep): Intent {
+        GoogleSupervision.prepareStore(this)
+        return when (step) {
+            GoogleSetupStep.SIGN_IN -> {
+                check(!getSystemService(UserManager::class.java)
+                    .hasUserRestriction(UserManager.DISALLOW_MODIFY_ACCOUNTS)) {
+                    "Android interdit l’ajout de comptes. Vérifiez les restrictions du téléphone."
+                }
+                check(AccountManager.get(this).authenticatorTypes.any {
+                    it.type == GoogleSupervision.ACCOUNT_TYPE && it.packageName == GoogleSupervision.SERVICES
+                }) { "Connexion Google indisponible. Vérifiez les services Google Play dans Paramètres → Applications." }
+                systemSettings(Settings.ACTION_ADD_ACCOUNT)
+                    .putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf(GoogleSupervision.ACCOUNT_TYPE))
+            }
+            GoogleSetupStep.RESUME -> {
+                // Some Android versions expose parental controls only through
+                // Settings → Google. Do not start another add-account flow.
+                systemActivity(Intent(GoogleSupervision.PARENTAL_CONTROLS)
+                    .setPackage(GoogleSupervision.SERVICES))
+                    ?: systemSettings(Settings.ACTION_SETTINGS)
+            }
+            GoogleSetupStep.UPDATE_SERVICES -> {
+                val listing = Uri.parse("market://details?id=${GoogleSupervision.SERVICES}")
+                checkNotNull(systemActivity(Intent(Intent.ACTION_VIEW, listing).setPackage(PlayStore.STORE))) {
+                    "Impossible d’ouvrir les services Google Play dans le Play Store."
+                }
+            }
+        }
     }
 
     private fun openSettings(call: MethodCall, result: MethodChannel.Result) {
@@ -335,11 +371,13 @@ class MainActivity : FlutterActivity() {
             val settings = when (call.method) {
                 "configureDevice" -> systemSettings(Settings.ACTION_SETTINGS)
                 "connectGoogleChild" -> {
-                    check(AccountManager.get(this).authenticatorTypes.any {
-                        it.type == GoogleSupervision.ACCOUNT_TYPE && it.packageName == "com.google.android.gms"
-                    }) { "La connexion Google n’est pas disponible sur ce téléphone." }
-                    systemSettings(Settings.ACTION_ADD_ACCOUNT)
-                        .putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf(GoogleSupervision.ACCOUNT_TYPE))
+                    val step = GoogleSetupStep.parse(call.argument<String>("step"))
+                    ScreenTimeService.openConfiguration(this, googleSetup = true) {
+                        startActivity(googleSettings(step))
+                    }
+                    lockSession()
+                    result.success(null)
+                    return
                 }
                 "callFilter" -> TimeoutCalls.filterIntent(this)
                 "playClicks" -> {
@@ -350,7 +388,7 @@ class MainActivity : FlutterActivity() {
                 else -> error("Réglage inconnu.")
             }
             if (settings != null) {
-                ScreenTimeService.openConfiguration(this, googleSetup = call.method == "connectGoogleChild") {
+                ScreenTimeService.openConfiguration(this) {
                     if (call.method == "callFilter") startActivityForResult(settings, CALL_FILTER)
                     else startActivity(settings)
                 }
