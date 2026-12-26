@@ -41,6 +41,16 @@ internal fun managedRestrictions(installationsBlocked: Boolean, debug: Boolean, 
     if (!debug) put(UserManager.DISALLOW_DEBUGGING_FEATURES, installationsBlocked)
 }
 
+internal enum class FactoryResetAccess { UNAVAILABLE, NEEDS_PERMISSION, GRANTED }
+
+internal fun factoryResetAccess(
+    owner: Boolean, sdk: Int, systemUser: Boolean, activeAdmin: Boolean, hasWipePolicy: () -> Boolean,
+): FactoryResetAccess = when {
+    !owner || (sdk < 34 && !systemUser) || !activeAdmin -> FactoryResetAccess.UNAVAILABLE
+    hasWipePolicy() -> FactoryResetAccess.GRANTED
+    else -> FactoryResetAccess.NEEDS_PERMISSION
+}
+
 /** This policy never targets the user's personal profile from a work profile. */
 class FamilyPolicy(private val context: Context) {
     companion object {
@@ -142,9 +152,23 @@ class FamilyPolicy(private val context: Context) {
         "Android doit désigner Familly MDM comme propriétaire de l’appareil."
     }
 
-    // Older enrollments may not have granted the new wipe-data policy.
-    internal val canFactoryReset get() = owner && (Build.VERSION.SDK_INT >= 34 || users.isSystemUser) &&
-        dpm.isAdminActive(admin) && dpm.hasGrantedPolicy(admin, DeviceAdminInfo.USES_POLICY_WIPE_DATA)
+    internal val resetAccess get() = factoryResetAccess(
+        owner, Build.VERSION.SDK_INT, users.isSystemUser, dpm.isAdminActive(admin),
+    ) { dpm.hasGrantedPolicy(admin, DeviceAdminInfo.USES_POLICY_WIPE_DATA) }
+
+    internal val canFactoryReset get() = resetAccess == FactoryResetAccess.GRANTED
+
+    // An update can add wipe-data to the XML while the active admin still has the old policies.
+    internal fun requestResetPermission(): Intent {
+        check(resetAccess == FactoryResetAccess.NEEDS_PERMISSION) {
+            "La demande d’autorisation n’est plus disponible. Vérifiez les réglages de Familly."
+        }
+        return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+            .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Autorisez Familly à réinitialiser ce téléphone à la demande d’un parent. " +
+                    "Cette autorisation seule n’efface aucune donnée.")
+    }
 
     internal fun factoryReset() {
         check(canFactoryReset) { "Android n’autorise pas Familly MDM à réinitialiser ce téléphone." }
