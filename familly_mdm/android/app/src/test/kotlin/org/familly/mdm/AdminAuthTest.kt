@@ -145,6 +145,23 @@ class AdminAuthTest {
         auth(2).unlock(password)
     }
 
+    @Test fun factoryResetRequiresCurrentSessionTypedConfirmationAndPasswordEvenAfterDeviceUnlock() {
+        val auth = AdminAuth(file, { now }, 1) { true }
+        auth.create(password)
+        auth.lock()
+        assertThrows(IllegalStateException::class.java) { auth.confirmFactoryReset(password, "EFFACER") }
+        auth.unlockWithDevice(true)
+        assertThrows(IllegalArgumentException::class.java) { auth.confirmFactoryReset(password, "") }
+        assertThrows(SecurityException::class.java) { auth.confirmFactoryReset("incorrect!", "EFFACER") }
+        assertFalse(auth.unlocked)
+        auth.unlock(password)
+        now += 29_000
+        auth.confirmFactoryReset(password, "EFFACER")
+        assertEquals(1_000L, auth.parentRemaining())
+        now += 1_000
+        assertThrows(IllegalStateException::class.java) { auth.confirmFactoryReset(password, "EFFACER") }
+    }
+
     @Test fun changingPasswordRequiresSessionAndCurrentPassword() {
         val next = "autre mot de passe"
         val auth = auth()

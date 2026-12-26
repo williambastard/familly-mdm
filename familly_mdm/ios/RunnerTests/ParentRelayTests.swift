@@ -205,6 +205,43 @@ final class ParentRelayTests: XCTestCase {
   }
 
   @MainActor
+  func testFactoryResetNeedsAnUnlockedSessionAndFreshPasswordBeforeSending() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice(), network: session)
+    let password = "mot de passe du parent"
+    var data = ParentData()
+    data.relay = try relay()
+    try data.inbox.addChild(name: "École", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+    let time: [String: Any] = ["minutes": 30, "numbers": [], "level": 0, "bonus": 0, "repeat": false]
+    try data.inbox.receiveDeviceState(ParentInbox.seal(["time": time, "protected": true,
+      "resetNonce": String(repeating: "f", count: 32)], channel: pairedChannel, key: Data(0...15),
+      purpose: "device-state"))
+    try store.save(await store.newSession(password: password, data: data))
+    let args = ["channel": pairedChannel, "name": "École", "password": password, "confirmation": "EFFACER"]
+    let sent = expectation(forNotification: resetSent, object: nil)
+    sent.assertForOverFulfill = true
+    do {
+      _ = try await control.handle("factoryResetChild", args)
+      XCTFail("Session verrouillée")
+    } catch is ParentError {}
+    _ = try await control.handle("unlock", ["password": password])
+    for invalid in [["confirmation": ""], ["password": "invalide"]] {
+      do {
+        _ = try await control.handle("factoryResetChild", args.merging(invalid) { _, value in value })
+        XCTFail("Confirmation invalide")
+      } catch is ParentError {}
+    }
+    XCTAssertEqual(control.state()["admin"] as? Bool, false)
+    _ = try await control.handle("unlock", ["password": password])
+    _ = try await control.handle("factoryResetChild", args)
+    await fulfillment(of: [sent], timeout: 2)
+    let saved = try await store.unlock(password)
+    XCTAssertTrue(saved.data.inbox.answers(channel: pairedChannel).isEmpty)
+  }
+
+  @MainActor
   func testDeviceAccessSendsImmediatelyAndPersistsUntilConfirmation() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -462,6 +499,7 @@ final class TestPushDevice: PushDevice {
   func unregister() { removals += 1 }
 }
 
+private let resetSent = Notification.Name("StubRelay.resetSent")
 private let accessSent = Notification.Name("StubRelay.accessSent")
 private let settingsRequested = Notification.Name("StubRelay.settingsRequested")
 
@@ -562,6 +600,10 @@ private final class StubRelay: URLProtocol {
       XCTAssertGreaterThan(request.timeoutInterval, 20)
       NotificationCenter.default.post(name: subscriptionStarted, object: nil)
       return
+    case "/family/v1/\(pairedChannel)/answers/af000000000000000000000000000001":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      NotificationCenter.default.post(name: resetSent, object: nil)
+      status = 204
     case "/family/v1/\(pairedChannel)/answers/ac000000000000000000000000000001":
       XCTAssertEqual(request.httpMethod, "PUT")
       NotificationCenter.default.post(name: accessSent, object: nil)

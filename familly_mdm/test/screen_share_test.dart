@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:familly_mdm/main.dart';
 import 'package:familly_mdm/screen_share.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +16,47 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  test('Le transport et le décodage comptent dans la cadence du direct', () {
+    Duration delay(int ms, {bool changed = true}) => screenReadDelay(
+      elapsed: Duration(milliseconds: ms),
+      visible: true,
+      changed: changed,
+      requesting: false,
+    );
+    expect(delay(30), const Duration(milliseconds: 10));
+    expect(delay(65), Duration.zero);
+    expect(delay(10, changed: false), const Duration(milliseconds: 90));
+    expect(delay(1500, changed: false), Duration.zero);
+  });
+
+  testWidgets('Une seule lecture en vol et aucune reprise après fermeture', (
+    tester,
+  ) async {
+    final arrival = Completer<Map<Object?, Object?>?>();
+    var reads = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SharedScreen(
+          name: 'Léo',
+          request: ScreenRequest(),
+          invite: () async => throw StateError('Demande inattendue'),
+          readReply: (_) async => null,
+          readFrame: (previous) {
+            expect(previous, isNull);
+            reads++;
+            return arrival.future;
+          },
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(reads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    arrival.complete({'unchanged': true});
+    await tester.pump(const Duration(seconds: 2));
+    expect(reads, 1);
+  });
+
   late List<MethodCall> calls;
   late Map<String, Object> state;
   bool grant = true;

@@ -113,6 +113,19 @@ Sur **iPhone enfant**, autorisez les notifications, les bannières et l’actual
 
 Le blocage interrompt le partage d’écran et met le compteur en pause. Les appels autorisés et d’urgence restent accessibles. Ni les exercices, ni le renouvellement du quota, ni un redémarrage ne lèvent le blocage. Après déblocage, le temps d’écran restant s’applique. Si le quota est épuisé, l’écran **Time Out !** reste actif.
 
+## Réinitialiser le téléphone de l’enfant
+
+**Sauvegardez les photos et fichiers avant de continuer.** Le retour aux paramètres d’usine efface définitivement les données locales de tous les utilisateurs, y compris les applications et leurs réglages. Le téléphone devra être configuré et associé de nouveau. Pour lever un blocage sans effacer les données, utilisez **Débloquer le téléphone**.
+
+Seul un Android entièrement géré par Familly (*Device Owner*) et disposant du [droit de réinitialisation](https://developer.android.com/reference/android/app/admin/DeviceAdminInfo#USES_POLICY_WIPE_DATA) peut être effacé. Le blocage dans les paramètres système reste actif. Cette fonction est indisponible sur un iPhone enfant, en mode limité et avec Android Device Policy.
+
+- **Sur l’Android de l’enfant**, ouvrez **Espace parent → Réglages → Administration → Réinitialiser le téléphone**. Ce parcours fonctionne sans réseau.
+- **Depuis le téléphone parent Android ou iPhone**, mettez à jour les deux applications, configurez le même relais familial et synchronisez les réglages. Dans **Téléphones**, touchez **Réinitialiser le téléphone** sur la fiche de l’appareil choisi. Le bouton apparaît quand celui-ci a signalé qu’il accepte la commande. L’action concerne un seul appareil, même dans un groupe.
+
+Vérifiez le nom du téléphone, saisissez le mot de passe administrateur de l’appareil que vous avez en main, puis tapez **EFFACER** et touchez **Tout effacer**. L’action est irréversible. Familly ne demande pas l’effacement supplémentaire de l’eSIM, du stockage externe ni des données de [protection contre la réinitialisation](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#WIPE_RESET_PROTECTION_DATA).
+
+À distance, le mot de passe reste sur le téléphone parent. Chaque parent associé peut envoyer la commande. Gardez les codes d’association privés. La commande chiffrée est à usage unique et expire après **5 minutes**. Vérifiez l’heure des deux téléphones. Le relais confirme uniquement la transmission. Si le réseau se coupe pendant l’envoi, vérifiez l’état du téléphone avant toute nouvelle tentative.
+
 ## Consulter l’écran d’un téléphone associé
 
 1. Mettez à jour Familly sur les deux téléphones et le [relais](relay/README.md#contrat-http). [Associez les téléphones](#donner-son-accord-à-distance) et configurez le même relais familial.
@@ -121,6 +134,8 @@ Le blocage interrompt le partage d’écran et met le compteur en pause. Les app
 4. Choisissez une seule application si possible, puis ouvrez le contenu à montrer. Le direct s’affiche chez le parent en lecture seule, sans son. Les écrans protégés peuvent apparaître en noir. Pendant le même partage, les parents associés peuvent fermer et rouvrir la vue sans nouvelle confirmation. Le direct ne prolonge pas le délai de verrouillage automatique du parent.
 
 La demande et la réponse nécessitent une connexion au relais. Si la notification tarde à arriver, ouvrez Familly sur le téléphone de l’enfant. Une demande sans réponse ne déclenche aucun partage.
+
+Le direct vise jusqu’à **20 images par seconde** sur un écran en mouvement. Si le réseau ralentit, Familly adapte la compression et privilégie l’image la plus récente. La fluidité dépend du téléphone et des deux connexions. Les données mobiles et la batterie sont davantage sollicitées pendant la consultation.
 
 En mode **Jusqu’au verrouillage**, l’envoi des images se suspend quelques secondes après la fermeture de la dernière vue. La notification reste visible et permet d’arrêter le partage. Pour y mettre fin, touchez **Arrêter** dans la notification, **Arrêter le partage** dans Familly ou éteignez l’écran de l’enfant. Le verrouillage, une perte de connexion ou la fin du temps d’écran peuvent aussi interrompre le partage. [Android demande un nouvel accord à chaque nouvelle session](https://developer.android.com/media/grow/media-projection#user_consent). Le déverrouillage ne relance jamais une capture.
 

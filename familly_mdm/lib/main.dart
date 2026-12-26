@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'child_messages.dart';
 import 'components.dart';
 import 'device_access.dart';
+import 'factory_reset.dart';
 import 'family.dart';
 import 'family_dialogs.dart';
 import 'family_requests.dart';
@@ -680,6 +681,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
       if (method == 'restoreAccess') notify(result as String);
+      if (method == 'factoryReset') {
+        notify('Réinitialisation demandée à Android.');
+      }
+      if (method == 'factoryResetChild') {
+        notify(
+          'Commande transmise au relais pour « ${args?['name']} ». '
+          'L’effacement n’est pas confirmé.',
+        );
+      }
       if (method == 'setChildAccess') {
         notify(
           args?['blocked'] == true
@@ -1114,6 +1124,53 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'packageName': app['packageName'],
     });
     if (mounted) notify('Commande de désinstallation envoyée.');
+  }
+
+  bool canResetChild(RowData child) =>
+      parent &&
+      child['platform'] == 'android' &&
+      child['managedPlay'] != true &&
+      child['canFactoryReset'] == true;
+
+  Future<void> factoryReset([RowData? child]) async {
+    if (!admin || busy) return;
+    final started = epoch;
+    final id = child?['channel'] as String?;
+    final name = child?['name'] as String?;
+    bool eligible() {
+      if (child == null) {
+        return !parent && owner && state?['canFactoryReset'] == true;
+      }
+      return id != null &&
+          name != null &&
+          children.any(
+            (d) => d['channel'] == id && d['name'] == name && canResetChild(d),
+          );
+    }
+
+    if (!eligible()) return;
+    if (child != null && !online) {
+      notify('Configurez le relais familial sur les deux appareils.');
+      return;
+    }
+    final values = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => FactoryResetDialog(deviceName: name),
+    );
+    if (values == null || !active(started) || !admin || busy) return;
+    if (!eligible() || child != null && !online) {
+      notify('Appareil indisponible. Vérifiez la synchronisation.');
+      return;
+    }
+    if (child == null) {
+      await execute('factoryReset', values);
+    } else {
+      await execute('factoryResetChild', {
+        ...values,
+        'channel': id,
+        'name': name,
+      });
+    }
   }
 
   Future<void> manageAccess(bool blocked, {String? device}) async {
@@ -2176,6 +2233,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                         })
                       : null,
                 ),
+                if (canResetChild(child)) ...[
+                  const Divider(),
+                  FactoryResetTile(
+                    key: ValueKey(('reset', child['channel'] as String)),
+                    onTap: () => factoryReset(child),
+                  ),
+                ],
                 const Divider(),
                 const Text('Applications installées'),
                 if (child['apps'] is! List || (child['apps'] as List).isEmpty)
@@ -2513,6 +2577,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           await execute('clear');
         }
       }),
+    if (owner && !parent)
+      Panel(
+        child: FactoryResetTile(
+          onTap: state?['canFactoryReset'] == true ? factoryReset : null,
+        ),
+      ),
     option(
       'Verrouiller',
       Icons.lock_outline,

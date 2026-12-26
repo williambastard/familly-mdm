@@ -125,6 +125,19 @@ class ScreenRequest {
   }
 }
 
+/// A conditional read already waits at the relay. Throttle legacy relays that
+/// return the same JPEG immediately, especially on a still screen.
+Duration screenReadDelay({
+  required Duration elapsed,
+  required bool visible,
+  required bool changed,
+  required bool requesting,
+}) {
+  final period = visible ? (changed ? 40 : 100) : (requesting ? 200 : 650);
+  final delay = Duration(milliseconds: period) - elapsed;
+  return delay.isNegative ? Duration.zero : delay;
+}
+
 /// Frames belong to this unlocked view only. Never put them into the image cache.
 class SharedScreen extends StatefulWidget {
   const SharedScreen({
@@ -334,13 +347,15 @@ class _SharedScreenState extends State<SharedScreen>
     }
     if (!closed) {
       // One read at a time. Count transport and decoding towards the period.
-      // A conditional read already waits at the relay. Throttle legacy relays
-      // that return the same JPEG immediately, especially on a still screen.
-      final period = image == null
-          ? (requesting ? 200 : 650)
-          : (changed ? 40 : 100);
-      final delay = Duration(milliseconds: period) - elapsed.elapsed;
-      next = Timer(delay.isNegative ? Duration.zero : delay, refresh);
+      next = Timer(
+        screenReadDelay(
+          elapsed: elapsed.elapsed,
+          visible: image != null,
+          changed: changed,
+          requesting: requesting,
+        ),
+        refresh,
+      );
     }
   }
 

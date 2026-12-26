@@ -104,6 +104,44 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertTrue(try inbox.syncPolicies(channel: channel, answers: [policy]).retryPolicy)
   }
 
+  func testFactoryResetRequiresAnExplicitCapabilityAndMatchingPhone() throws {
+    let key = Data(0...15)
+    let nonce = String(repeating: "1f", count: 16)
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    func report(_ extra: [String: Any]) throws -> String {
+      let state: [String: Any] = ["protected": false, "time": [
+        "minutes": 60, "numbers": [], "level": 1, "bonus": 10, "repeat": false,
+      ] as [String: Any]]
+      return try ParentInbox.seal(state.merging(extra) { _, value in value },
+        channel: channel, key: key, purpose: "device-state")
+    }
+    for fields in [[:], ["resetNonce": "invalid"]] {
+      try inbox.receiveDeviceState(report(fields))
+      XCTAssertThrowsError(try inbox.factoryResetCommand(channel: channel, name: "École"))
+    }
+    XCTAssertTrue(try inbox.receiveDeviceState(report(["resetNonce": nonce])))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    XCTAssertEqual(inbox.children.first?["canFactoryReset"] as? Bool, true)
+    XCTAssertNil(inbox.children.first?["resetNonce"])
+    XCTAssertThrowsError(try inbox.factoryResetCommand(channel: "unknown", name: "École"))
+    XCTAssertThrowsError(try inbox.factoryResetCommand(channel: channel, name: "Ancien nom"))
+    let command = try inbox.factoryResetCommand(channel: channel, name: "École")
+    XCTAssertEqual(command.id, "af000000000000000000000000000001")
+    let body = try ParentInbox.open(command.message, channel: channel, key: key, purpose: "factory-reset")
+    XCTAssertEqual(body["nonce"] as? String, nonce)
+    XCTAssertNotNil(body["issued"] as? Int64)
+    XCTAssertEqual(body.count, 2)
+    XCTAssertTrue(inbox.answers(channel: channel).isEmpty)
+    XCTAssertThrowsError(try ParentInbox.open(command.message, channel: channel, key: key, purpose: "device-access"))
+    for fields in [[:], ["managedTarget": String(repeating: "a", count: 64)], ["platform": "ios"]] {
+      var limited = inbox
+      XCTAssertTrue(try limited.receiveDeviceState(report(fields)))
+      XCTAssertEqual(limited.children.first?["canFactoryReset"] as? Bool, false)
+      XCTAssertThrowsError(try limited.factoryResetCommand(channel: channel, name: "École"))
+    }
+  }
+
   func testDeviceAccessValidatesAllTargetsAndConfirmsOnlyTheLatestCommand() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "Alice", code: code)

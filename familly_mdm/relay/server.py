@@ -92,7 +92,8 @@ class ScreenFrames:
         changed = pending.setdefault(channel, threading.Condition(self.lock))
         self.waiters[changed] = self.waiters.get(changed, 0) + 1
         try:
-            changed.wait(timeout=SCREEN_WAIT)
+            timeout = min(SCREEN_WAIT, 1.0) if pending is self.waiting_readers else SCREEN_WAIT
+            changed.wait(timeout=timeout)
             return pending.get(channel) is changed
         finally:
             self.waiters[changed] -= 1
@@ -533,6 +534,8 @@ class Handler(BaseHTTPRequestHandler):
         if keep:
             self.protocol_version = "HTTP/1.1"
         self.send_response_only(status)
+        if keep:
+            del self.protocol_version
         self.send_header("Connection", "keep-alive" if keep else "close")
         self.send_header("Cache-Control", "no-store")
         if etag:
