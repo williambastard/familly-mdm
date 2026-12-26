@@ -19,14 +19,14 @@ class AdminAuth internal constructor(
     private val file: File,
     private val elapsed: () -> Long,
     private val boot: Int,
-    private val autoLock: () -> Boolean = { true },
+    private val autoLock: () -> Boolean = { false },
     private val isParent: () -> Boolean = { false },
 ) {
     constructor(context: Context, isParent: () -> Boolean = { false }) : this(
         File(context.noBackupFilesDir, "admin.bin"),
         SystemClock::elapsedRealtime,
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
-        { context.getSharedPreferences("device", Context.MODE_PRIVATE).getBoolean("parentAutoLock", true) },
+        { context.getSharedPreferences("device", Context.MODE_PRIVATE).getBoolean("parentAutoLock", false) },
         isParent,
     )
 

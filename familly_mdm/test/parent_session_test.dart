@@ -63,6 +63,9 @@ void main() {
           state['admin'] = true;
         case 'sync':
           await sync?.future;
+        case 'setParentAutoLock':
+          remaining = call.arguments['enabled'] == true ? 30000 : -1;
+          state['parentIdleMs'] = remaining;
         case 'setDeviceUnlock':
           await setting?.future;
           state['deviceUnlock'] = call.arguments['enabled'] as bool;
@@ -104,16 +107,56 @@ void main() {
   ) async {
     await start(tester);
     await tap(tester, 'Réglages');
-    final count = calls.where((c) => c.method == 'parentActivity').length;
-    expect(count, isPositive);
     switchApp(tester);
     await tester.pump();
     await tester.pump(const Duration(seconds: 31));
     expect(find.text('Déverrouillage du téléphone'), findsOneWidget);
-    expect(calls.where((c) => c.method == 'parentActivity'), hasLength(count));
     await tester.pumpAndSettle();
     expect(find.text('Déverrouiller'), findsNothing);
     expect(calls.where((c) => c.method == 'lock'), isEmpty);
+  });
+
+  testWidgets('Le mode manuel survit à la pause et le délai peut être réactivé', (
+    tester,
+  ) async {
+    await start(tester);
+    await tap(tester, 'Réglages');
+    const label = 'Verrouillage automatique';
+    switchApp(tester);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 5));
+    expect(find.text(label), findsOneWidget);
+    expect(calls.where((c) => c.method == 'lock'), isEmpty);
+    await tap(tester, label);
+    expect(remaining, 30000);
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.text('Déverrouiller'), findsOneWidget);
+    expect(calls.where((c) => c.method == 'lock'), hasLength(1));
+  });
+
+  testWidgets('Le délai renouvelé par la saisie expire après 30 secondes', (
+    tester,
+  ) async {
+    await start(tester);
+    await tap(tester, 'Réglages');
+    await tap(tester, 'Verrouillage automatique');
+    await tap(tester, 'Changer le mot de passe');
+    final field = find.byType(TextField).first;
+    await tester.showKeyboard(field);
+    await tester.pump(const Duration(seconds: 24));
+    final count = calls.where((c) => c.method == 'parentActivity').length;
+    tester.testTextInput.enterText('saisie');
+    await tester.pump();
+    expect(
+      calls.where((c) => c.method == 'parentActivity').length,
+      greaterThan(count),
+    );
+    await tester.pump(const Duration(milliseconds: 29999));
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Déverrouiller'), findsOneWidget);
   });
 
   testWidgets('Un retour après expiration ferme aussi le formulaire ouvert', (
@@ -128,29 +171,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('Déverrouiller'), findsOneWidget);
-  });
-
-  testWidgets('La saisie et l’inactivité gardent la session parent ouverte', (
-    tester,
-  ) async {
-    await start(tester);
-    await tap(tester, 'Réglages');
-    await tap(tester, 'Changer le mot de passe');
-    final field = find.byType(TextField).first;
-    await tester.showKeyboard(field);
-    await tester.pump(const Duration(seconds: 24));
-    final count = calls.where((c) => c.method == 'parentActivity').length;
-    tester.testTextInput.enterText('saisie');
-    await tester.pump();
-    expect(
-      calls.where((c) => c.method == 'parentActivity').length,
-      greaterThan(count),
-    );
-    await tester.pump(const Duration(seconds: 31));
-    expect(find.byType(AlertDialog), findsOneWidget);
-    await tester.pumpAndSettle();
-    expect(find.text('Déverrouiller'), findsNothing);
-    expect(calls.where((c) => c.method == 'lock'), isEmpty);
   });
 
   testWidgets('Seul le système peut valider le déverrouillage du téléphone', (

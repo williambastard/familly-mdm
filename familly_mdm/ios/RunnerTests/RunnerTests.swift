@@ -98,10 +98,11 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
-  func testParentIdleTimeOnlyResetsOnInputByDefault() async throws {
+  func testParentAutoLockIsOptInAndRenewsOnInput() async throws {
     var now: TimeInterval = 10
     let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
     _ = try await control.handle("create", ["password": password, "parent": true])
+    _ = try await control.handle("setParentAutoLock", ["enabled": true])
     for _ in 0..<5 {
       now += 29
       control.suspendReads()
@@ -118,7 +119,6 @@ final class RunnerTests: XCTestCase {
     var now: TimeInterval = 10
     let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
     _ = try await control.handle("create", ["password": password, "parent": true])
-    _ = try await control.handle("setParentAutoLock", ["enabled": false])
     for _ in 0..<5 {
       now += 300
       control.suspendReads()
@@ -184,7 +184,7 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(control.state()["server"] as? String, "")
     XCTAssertEqual(control.state()["children"] as? [[String: String]], [])
     for method in ["addChild", "import", "remove", "sync", "respond", "relay", "change", "create",
-                   "enablePush", "disablePush", "openPlay", "subscribe", "setSyncSeconds"] {
+                   "enablePush", "disablePush", "openPlay", "subscribe", "setSyncSeconds", "setParentAutoLock", "setDeviceUnlock"] {
       do {
         _ = try await control.handle(method, ["password": password, "channel": "be45cb2605bf36bebde684841a28f0fd",
                                             "seconds": 5])

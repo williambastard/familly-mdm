@@ -80,7 +80,7 @@ class _RemainingTimeState extends State<RemainingTime> {
         ),
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(20),
-        child: DefaultTextStyle(
+        child: DefaultTextStyle.merge(
           style: const TextStyle(
             fontSize: 14,
             color: Colors.white,

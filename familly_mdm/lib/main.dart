@@ -1933,7 +1933,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 child: SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    key: ValueKey(('message', child['channel'])),
+                    key: ValueKey(('message', child['channel'] as String)),
                     onPressed: () => composeMessage(child['channel'] as String),
                     icon: const Icon(
                       Icons.chat_bubble_outline_rounded,
@@ -2309,8 +2309,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         child: SwitchListTile(
           title: const Text('Verrouillage automatique'),
           subtitle: const Text(
-            'Après 30 secondes d’inactivité, même en arrière-plan. '
-            'Si vous désactivez cette option, utilisez le cadenas ou fermez complètement l’application.',
+            'Activé : verrouille après 30 secondes d’inactivité, même en arrière-plan. '
+            'Désactivé : la session reste ouverte jusqu’au cadenas ou à la fermeture de l’application.',
           ),
           value: parentAutoLock,
           onChanged: (enabled) => execute('setParentAutoLock', {'enabled': enabled}),

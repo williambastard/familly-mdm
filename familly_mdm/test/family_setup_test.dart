@@ -499,6 +499,7 @@ void main() {
   testWidgets('Une coupure du relais ne déplace ni le code ni les groupes', (
     tester,
   ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final relay = _Relay();
     final api = FamilyApi(defaultFamilyServer, _code, transport: relay.transport);
     final account = await api.create('Camille', []);
