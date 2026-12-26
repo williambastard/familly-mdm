@@ -14,27 +14,57 @@ import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-/** Run credential operations on the serial worker. The activity can lock immediately on pause. */
+/** Password checks run on the worker. User input and locking must never wait for the relay. */
 class AdminAuth internal constructor(
     private val file: File,
     private val elapsed: () -> Long,
     private val boot: Int,
+    private val isParent: () -> Boolean = { false },
 ) {
-    constructor(context: Context) : this(
+    constructor(context: Context, isParent: () -> Boolean = { false }) : this(
         File(context.noBackupFilesDir, "admin.bin"),
         SystemClock::elapsedRealtime,
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
+        isParent,
     )
 
+    private companion object {
+        const val PARENT_IDLE_MS = 30_000L
+        const val CHILD_ADMIN_MS = 120_000L
+    }
+
     private var expiresAt = 0L
+    private var parentSession = false
     @Volatile private var generation = 0L
 
     val configured: Boolean get() = file.exists()
     val unlocked: Boolean get() = synchronized(this) { elapsed() < expiresAt }
 
     @Synchronized
+    fun parentRemaining(activity: Boolean = false): Long {
+        val now = elapsed()
+        if (!parentSession || now >= expiresAt) return 0
+        if (activity) expiresAt = now + PARENT_IDLE_MS
+        return expiresAt - now
+    }
+
+    @Synchronized
+    fun roleChanged() {
+        requireUnlocked()
+        open(generation)
+    }
+
+    // Called exclusively from the system prompt's success callback.
+    @Synchronized
+    fun unlockWithDevice(enabled: Boolean) {
+        check(enabled && configured && isParent()) { "Déverrouillage indisponible." }
+        open(generation)
+    }
+
+    @Synchronized
     fun lock() {
         generation++
+        parentSession = false
         expiresAt = 0L
     }
 
@@ -80,7 +110,8 @@ class AdminAuth internal constructor(
     private fun open(start: Long) {
         // A lock during the slow derivation must win, including after a quick resume.
         checkGeneration(start)
-        expiresAt = elapsed() + 120_000L
+        parentSession = isParent()
+        expiresAt = elapsed() + if (parentSession) PARENT_IDLE_MS else CHILD_ADMIN_MS
     }
 
     private data class Account(

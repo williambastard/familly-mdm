@@ -132,6 +132,7 @@ class ScreenTimeService : Service() {
                 updateStores()
             }
             update(pause = action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_SHUTDOWN)
+            if (action == Intent.ACTION_USER_PRESENT) runCatching { ChildAlerts.onUnlock(applicationContext) }
         }
     }
 

@@ -2,13 +2,17 @@ package org.familly.mdm
 
 import android.Manifest
 import android.accounts.AccountManager
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.UserManager
 import android.provider.Settings
 import android.view.WindowManager
@@ -55,7 +59,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private lateinit var control: MethodChannel
-    private val auth by lazy { AdminAuth(applicationContext) }
+    private val auth: AdminAuth by lazy { AdminAuth(applicationContext) { parent } }
     internal val parentSession get() = auth.unlocked
     private val policy by lazy { FamilyPolicy(applicationContext) }
     private val queue by lazy { ApkQueue(applicationContext) }
@@ -73,11 +77,18 @@ class MainActivity : FlutterActivity() {
     private var shareRequest: ShareRequest? = null
     private var awaitingConsent = false
     @Volatile private var sharedPackage = ""
-    private class ParentPermission(val permission: String, val result: MethodChannel.Result) {
+    private class AppPermission(val permission: String, val result: MethodChannel.Result, val child: Boolean) {
         var expectingPause = true
         var granted: Boolean? = null
     }
-    private var permissionRequest: ParentPermission? = null
+    private var permissionRequest: AppPermission? = null
+    private val deviceSecure get() = getSystemService(KeyguardManager::class.java).isDeviceSecure
+    private val deviceUnlock get() = config.getBoolean("deviceUnlock", false)
+    private class DevicePrompt(val reply: MethodChannel.Result) {
+        val signal = CancellationSignal()
+        var verified = false
+    }
+    private var devicePrompt: DevicePrompt? = null
     @Volatile private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,6 +123,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         foreground = this
+        devicePrompt?.takeIf { it.verified }?.let { completeDevicePrompt(it, true) }
         ScreenTimeService.endConfiguration()
         permissionRequest?.granted?.let { finishPermission(it) }
         if (awaitingConsent) askScreenConsent()
@@ -126,10 +138,11 @@ class MainActivity : FlutterActivity() {
         if (foreground === this) foreground = null
         val resumeMeter = auth.unlocked
         val request = permissionRequest
-        // Only the first pause for our own permission dialog may keep the parent session.
-        if (request != null && request.expectingPause && permissionAllowed(request.permission)) {
+        // The parent deadline keeps running in the background. A child's
+        // administrator session only survives our own permission prompt.
+        if (request != null && request.expectingPause && permissionAllowed(request.permission, request.child)) {
             request.expectingPause = false
-        } else {
+        } else if (auth.parentRemaining() == 0L && devicePrompt == null) {
             lockSession()
         }
         super.onPause()
@@ -137,14 +150,68 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
-        if (permissionRequest != null) lockSession()
+        if (permissionRequest != null && auth.parentRemaining() == 0L) lockSession()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        lockSession()
+        super.onDestroy()
     }
 
     private fun lockSession() {
         generation++
         auth.lock()
+        devicePrompt?.let {
+            completeDevicePrompt(it, false)
+            it.signal.cancel()
+        }
         finishPermission(false)
+    }
+
+    private fun completeDevicePrompt(prompt: DevicePrompt, success: Boolean) {
+        if (devicePrompt !== prompt) return
+        devicePrompt = null
+        prompt.reply.success(success && foreground === this && auth.parentRemaining() > 0)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unlockWithDevice(result: MethodChannel.Result) {
+        if (foreground !== this || !parent || !deviceUnlock || !deviceSecure ||
+            auth.unlocked || devicePrompt != null) {
+            result.success(false)
+            return
+        }
+        val prompt = DevicePrompt(result)
+        devicePrompt = prompt
+        try {
+            val builder = BiometricPrompt.Builder(this).setTitle("Déverrouiller Familly MDM")
+            if (Build.VERSION.SDK_INT >= 30) {
+                builder.setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
+            } else {
+                builder.setDeviceCredentialAllowed(true)
+            }
+            builder.build().authenticate(prompt.signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    if (devicePrompt !== prompt) return
+                    try {
+                        auth.unlockWithDevice(deviceUnlock && deviceSecure)
+                    } catch (_: IllegalStateException) {
+                        completeDevicePrompt(prompt, false)
+                        return
+                    }
+                    // The system PIN screen can return its result just before onResume.
+                    prompt.verified = true
+                    if (foreground === this@MainActivity) completeDevicePrompt(prompt, true)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    completeDevicePrompt(prompt, false)
+                }
+            })
+        } catch (_: RuntimeException) {
+            completeDevicePrompt(prompt, false)
+        }
     }
 
     internal fun timeChanged() {
@@ -158,6 +225,10 @@ class MainActivity : FlutterActivity() {
         control = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
         control.setMethodCallHandler { call, result ->
             when (call.method) {
+                "unlockDevice" -> unlockWithDevice(result)
+                "parentActivity", "parentRemaining" -> result.success(
+                    auth.parentRemaining(call.method == "parentActivity" && foreground === this)
+                )
                 "pick" -> pick(result, call.argument<String>("packageName"))
                 "startScreenShare" -> requestScreenShare(result, call.argument<Boolean>("untilLock") == true)
                 "stopScreenShare" -> {
@@ -181,6 +252,8 @@ class MainActivity : FlutterActivity() {
                 }
                 "requestPairCamera" -> requestAppPermission(Manifest.permission.CAMERA, result)
                 "requestPushPermission" -> requestAppPermission(Manifest.permission.POST_NOTIFICATIONS, result)
+                "requestChildNotifications" ->
+                    requestAppPermission(Manifest.permission.POST_NOTIFICATIONS, result, child = true)
                 "openPlay" -> {
                     val name = call.argument<String>("packageName").orEmpty()
                     if (foreground !== this || !auth.unlocked || !PlayStore.validPackage(name)) {
@@ -286,20 +359,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun permissionAllowed(permission: String) =
-        canRequestPermission(permission, auth.configured, auth.unlocked, parent)
+    private fun permissionAllowed(permission: String, child: Boolean) =
+        if (child) permission == Manifest.permission.POST_NOTIFICATIONS &&
+            auth.configured && !auth.unlocked && !parent && remote.linked && ScreenTime.allowedDuringTimeout(this) == null
+        else canRequestPermission(permission, auth.configured, auth.unlocked, parent)
 
-    private fun requestAppPermission(permission: String, result: MethodChannel.Result) {
-        if (foreground !== this || !permissionAllowed(permission) || permissionRequest != null) {
+    private fun requestAppPermission(permission: String, result: MethodChannel.Result, child: Boolean = false) {
+        if (foreground !== this || !permissionAllowed(permission, child) || permissionRequest != null) {
             result.success(false)
             return
         }
         if ((permission == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < 33) ||
             checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-            result.success(true)
+            result.success(!child || ChildAlerts.enabled(this))
             return
         }
-        permissionRequest = ParentPermission(permission, result)
+        permissionRequest = AppPermission(permission, result, child)
         try {
             requestPermissions(arrayOf(permission), PARENT_PERMISSION)
         } catch (_: RuntimeException) {
@@ -328,7 +403,7 @@ class MainActivity : FlutterActivity() {
     private fun finishPermission(granted: Boolean) {
         val request = permissionRequest ?: return
         permissionRequest = null
-        request.result.success(granted && foreground === this && permissionAllowed(request.permission) &&
+        request.result.success(granted && foreground === this && permissionAllowed(request.permission, request.child) &&
             checkSelfPermission(request.permission) == PackageManager.PERMISSION_GRANTED)
     }
 
@@ -508,6 +583,9 @@ class MainActivity : FlutterActivity() {
         val updates = admin && ManagedUpdate.available(policy)
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
+            "parentIdleMs" to auth.parentRemaining(),
+            "deviceUnlockAvailable" to (parent && deviceSecure),
+            "deviceUnlock" to (parent && deviceUnlock),
             "familySupported" to true,
             "familySetupPending" to (auth.configured && config.getBoolean(FAMILY_SETUP_PENDING, false)),
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
@@ -517,6 +595,10 @@ class MainActivity : FlutterActivity() {
             "appUpdate" to if (updates) ManagedUpdate.snapshot(this) else emptyMap<String, Any>(),
             "appVersion" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "linked" to remote.linked, "relay" to remote.relay.configured,
+            "childNotifications" to (!parent && ChildAlerts.enabled(this)),
+            "childNotices" to if (auth.configured && !parent && !admin) {
+                runCatching { ChildNotices(this).list().map { it.row() } }.getOrDefault(emptyList())
+            } else emptyList(),
             "syncSeconds" to remote.syncSeconds,
             "screenSharing" to ScreenShareService.active,
             "screenUntilLock" to ScreenShareService.untilLock,
@@ -544,7 +626,7 @@ class MainActivity : FlutterActivity() {
         check(!family.enrolled) { "Quittez la famille avant de changer de mode." }
         if (asParent) checkParentMode(policy.owner, remote.linked, queue.list())
         // Persist the setup stage alongside the role, before the account becomes usable.
-        check(config.edit().putBoolean("parent", asParent)
+        check(config.edit().putBoolean("parent", asParent).remove("deviceUnlock")
             .putBoolean(FAMILY_SETUP_PENDING, deferFinish).commit()) {
             "Impossible d’enregistrer le rôle de ce téléphone."
         }
@@ -575,6 +657,13 @@ class MainActivity : FlutterActivity() {
         }
         check(auth.configured) { "Créez un compte administrateur." }
         if (!parent) {
+            if (call.method == "readChildNotices") {
+                check(foreground === this && !auth.unlocked)
+                val notices = ChildNotices(this)
+                notices.markRead(requireNotNull(call.argument<List<String>>("ids")))
+                if (notices.list().none { !it.read }) ChildAlerts.clear(this)
+                return Unit
+            }
             if (call.method == "call") {
                 check(foreground === this)
                 val allowed = checkNotNull(ScreenTime.allowedDuringTimeout(this)) { "Le temps a été renouvelé." }
@@ -644,7 +733,11 @@ class MainActivity : FlutterActivity() {
                 return Unit
             }
             "setSyncSeconds" -> return remote.setSyncSeconds(requireNotNull(call.argument<Int>("seconds")))
-            "change" -> return auth.changePassword(string("current"), string("password"))
+            "change" -> {
+                auth.changePassword(string("current"), string("password"))
+                check(config.edit().remove("deviceUnlock").commit())
+                return Unit
+            }
             "relay" -> {
                 val server = string("server")
                 if (parent && server.trim().trimEnd('/') != remote.relay.server) remote.push.disconnect()
@@ -664,6 +757,12 @@ class MainActivity : FlutterActivity() {
                 "switchToChild" -> {
                     check(remote.children().isEmpty()) { "Retirez les téléphones associés avant de changer de mode." }
                     saveRole(false)
+                    auth.roleChanged()
+                }
+                "setDeviceUnlock" -> {
+                    val enabled = bool("enabled")
+                    check(!enabled || deviceSecure) { "Activez le verrouillage de votre téléphone." }
+                    check(config.edit().putBoolean("deviceUnlock", enabled).commit())
                 }
                 "enablePush" -> remote.push.enable()
                 "disablePush" -> remote.push.disable()
@@ -671,6 +770,7 @@ class MainActivity : FlutterActivity() {
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
+                "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
                 "setChildUpdates" -> remote.setChildUpdates(string("channel"), bool("allowed"))
                 "setChildAccess" -> remote.setChildAccess(
@@ -687,7 +787,10 @@ class MainActivity : FlutterActivity() {
         }
         return when (call.method) {
             "restoreAccess" -> remote.restoreAccess()
-            "switchToParent" -> saveRole(true)
+            "switchToParent" -> {
+                saveRole(true)
+                auth.roleChanged()
+            }
             "setTime" -> {
                 ScreenTime.configure(this, TimeRules(
                     minutes = requireNotNull(call.argument<Int>("minutes")),

@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import UIKit
 
 /// Only one write operation may be in flight. A lock always takes effect immediately,
@@ -7,6 +8,9 @@ import UIKit
 final class ParentController {
   private let store: ParentStore
   private var session: ParentStore.Session?
+  private var deviceUnlock = false
+  private var authentication: LAContext?
+  private let parentIdle: TimeInterval = 30
   private var child: ChildDevice?
   private var needsRestore = true
   private var generation = 0
@@ -25,7 +29,7 @@ final class ParentController {
 
   init(store: ParentStore = ParentStore(), push: PushDevice? = nil,
        network: URLSession = ParentRelay.session, uptime: @escaping () -> TimeInterval = {
-    ProcessInfo.processInfo.systemUptime
+    Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
   }) {
     self.store = store
     self.uptime = uptime
@@ -35,6 +39,8 @@ final class ParentController {
 
   func lock() {
     generation += 1
+    authentication?.invalidate()
+    authentication = nil
     screenRead?.cancel()
     cancelSubscriptions()
     expiry?.cancel()
@@ -57,12 +63,28 @@ final class ParentController {
 
   private func open(_ newSession: ParentStore.Session) {
     session = newSession
-    expiresAt = uptime() + 120
+    deviceUnlock = newSession.deviceUnlock
+    expiresAt = uptime() + (child == nil ? parentIdle : 120)
     expiry?.cancel()
     expiry = Task { [weak self] in
-      do { try await Task.sleep(nanoseconds: 120_000_000_000) } catch { return }
-      self?.lock()
+      while !Task.isCancelled, let remaining = self?.remaining {
+        guard remaining > 0 else { self?.lock(); return }
+        do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) } catch { return }
+      }
     }
+  }
+
+  private var remaining: TimeInterval { expiresAt - uptime() }
+
+  func parentRemaining(activity: Bool = false) -> Int {
+    guard child == nil, current != nil else { return 0 }
+    if activity { expiresAt = uptime() + parentIdle }
+    return max(0, Int(ceil(remaining * 1000)))
+  }
+
+  func suspendReads() {
+    screenRead?.cancel()
+    cancelSubscriptions()
   }
 
   private var current: ParentStore.Session? {
@@ -84,6 +106,10 @@ final class ParentController {
     return [
       "configured": store.configured, "parent": child == nil, "ios": true, "familySupported": true,
       "admin": data != nil, "owner": false, "guarded": false,
+      "parentIdleMs": parentRemaining(),
+      "deviceUnlock": child == nil && deviceUnlock,
+      "deviceUnlockAvailable": child == nil && store.configured &&
+        LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
       "linked": child?.linked == true,
       "relay": relay != nil, "server": data == nil ? "" : relay?.server ?? "",
       "syncSeconds": child?.syncSeconds ?? data?.syncSeconds ?? ParentRelay.defaultSyncSeconds,
@@ -95,7 +121,7 @@ final class ParentController {
 
   private func restoreRole() throws {
     guard needsRestore else { return }
-    child = try store.loadChild()
+    (child, deviceUnlock) = try store.loadRole()
     needsRestore = false
   }
 
@@ -127,6 +153,19 @@ final class ParentController {
     }
     if method == "remove" || method == "relay" { beginAccessChange() }
 
+    if method == "unlockDevice" {
+      guard child == nil, deviceUnlock, current == nil else {
+        throw ParentError("Déverrouillage indisponible.")
+      }
+      let context = LAContext()
+      authentication = context
+      defer { context.invalidate(); authentication = nil }
+      let next = try await store.unlockWithDevice(context: context)
+      guard generation == started else { throw ParentError("Session interrompue.") }
+      open(next)
+      return true
+    }
+
     if method == "create" || method == "unlock" || method == "change" {
       let password = try string("password")
       var next: ParentStore.Session
@@ -151,6 +190,7 @@ final class ParentController {
       if needsRelay { next.data.relay = .defaultValue }
       guard generation == started else { throw ParentError("Session interrompue. Reconnectez-vous.") }
       let role = method == "create" && arguments["parent"] as? Bool == false ? ChildDevice() : child
+      if method == "change", let old = session, old.deviceUnlock { try store.removeDeviceKey(old) }
       if method != "unlock" || needsRelay { try store.save(next, child: role) }
       child = role
       open(next)
@@ -172,16 +212,26 @@ final class ParentController {
 
     var next = try requireSession(started)
     switch method {
+    case "setDeviceUnlock":
+      guard let enabled = arguments["enabled"] as? Bool else { throw ParentError("Choix manquant.") }
+      try store.setDeviceUnlock(enabled, session: &next)
+      deviceUnlock = enabled
+      session = next
+      return nil
     case "switchToChild":
       guard next.data.inbox.channels.isEmpty else {
         throw ParentError("Retirez les téléphones associés avant de changer de mode.")
       }
       let device = next.data.archivedChild ?? ChildDevice()
+      if next.deviceUnlock {
+        try store.removeDeviceKey(next)
+        next.deviceUnlock = false
+      }
       next.data.archivedChild = nil
       try store.save(next, child: device)
       cancelSubscriptions()
       child = device
-      session = next
+      open(next)
       return nil
     case "setSyncSeconds":
       guard let seconds = arguments["seconds"] as? Int, ParentRelay.syncRange.contains(seconds)
@@ -712,7 +762,7 @@ private extension ParentController {
         try store.save(admin, child: nil)
         cancelSubscriptions()
         child = nil
-        session = admin
+        open(admin)
         return nil
       default:
         throw ParentError("Action indisponible sur ce téléphone.")

@@ -17,7 +17,10 @@ internal class FamilyStorage(
     private val file: File,
     private val key: (create: Boolean) -> SecretKey,
 ) {
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "family.bin"), ::deviceKey)
+    constructor(context: Context, notices: Boolean = false) : this(
+        File(context.noBackupFilesDir, if (notices) "notices.bin" else "family.bin"),
+        { create -> deviceKey(create, if (notices) "org.familly.mdm.notices.v1" else ALIAS) },
+    )
 
     private companion object {
         const val ALIAS = "org.familly.mdm.family.v1"
@@ -26,12 +29,12 @@ internal class FamilyStorage(
         const val IV_BYTES = 12
         const val TAG_BYTES = 16
 
-        fun deviceKey(create: Boolean): SecretKey {
+        fun deviceKey(create: Boolean, alias: String): SecretKey {
             val store = KeyStore.getInstance(STORE).apply { load(null) }
-            (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+            (store.getKey(alias, null) as? SecretKey)?.let { return it }
             check(create)
             val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE)
-            generator.init(KeyGenParameterSpec.Builder(ALIAS,
+            generator.init(KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

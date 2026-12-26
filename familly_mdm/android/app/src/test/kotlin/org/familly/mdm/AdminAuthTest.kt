@@ -2,6 +2,7 @@ package org.familly.mdm
 
 import java.io.File
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -14,6 +15,38 @@ class AdminAuthTest {
     private var now = 15_000L
     private val password = "café voyage 42"
     private fun auth(boot: Int = 1) = AdminAuth(file, { now }, boot)
+
+    @Test fun onlyInputExtendsTheParentDeadlineAndExpiredSessionsStayLocked() {
+        val auth = AdminAuth(file, { now }, 1) { true }
+        auth.create(password)
+        repeat(5) {
+            now += 29_999
+            assertEquals(1L, auth.parentRemaining())
+            auth.requireUnlocked()
+            assertEquals(30_000L, auth.parentRemaining(activity = true))
+        }
+        now += 30_000
+        assertEquals(0L, auth.parentRemaining(activity = true))
+        assertFalse(auth.unlocked)
+        assertThrows(IllegalStateException::class.java) { auth.unlockWithDevice(false) }
+        auth.unlockWithDevice(true)
+        assertTrue(auth.unlocked)
+        auth.lock()
+        assertEquals(0L, auth.parentRemaining(activity = true))
+    }
+
+    @Test fun deviceUnlockCannotOpenAChildAccountOrAnUnconfiguredPhone() {
+        var parent = true
+        val auth = AdminAuth(file, { now }, 1) { parent }
+        assertThrows(IllegalStateException::class.java) { auth.unlockWithDevice(true) }
+        auth.create(password)
+        parent = false
+        auth.roleChanged()
+        assertEquals(0L, auth.parentRemaining(activity = true))
+        auth.lock()
+        assertThrows(IllegalStateException::class.java) { auth.unlockWithDevice(true) }
+        assertFalse(auth.unlocked)
+    }
 
     @Test fun onlyFirstSetupCanCreateAccount() {
         val auth = auth()

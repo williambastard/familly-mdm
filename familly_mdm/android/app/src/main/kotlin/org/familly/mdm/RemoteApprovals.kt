@@ -177,6 +177,10 @@ internal class RemoteApprovals(private val context: Context) {
                 .forEach { editor.remove(it) }
         }
         check(editor.commit())
+        if (channel == "local") {
+            ChildAlerts.clear(context)
+            ChildNotices(context).clear()
+        }
         if (channel == "local" && ScreenTime.managed(context)) {
             ScreenTime.updateAccess(context, DeviceAccess())
         }
@@ -284,6 +288,13 @@ internal class RemoteApprovals(private val context: Context) {
         ApprovedInstaller(context).decide(id, approve)
     }
 
+    fun sendChildMessage(channel: String, text: String) {
+        check(relay.configured) { "Configurez le relais familial." }
+        val link = peer(channel)
+        val (id, message) = link.childMessage(text)
+        relay.put(link.channel, "answers", id, message, link.relayCredential)
+    }
+
     fun applyAnswers(link: FamilyLink, answers: List<String>) {
         val installer = ApprovedInstaller(context)
         applyDecisions(link, answers, queue.list(), installer::decide)
@@ -344,6 +355,9 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(requestsOnly: Boolean = false, received: List<String>? = null) {
         val link = local()
         val answers = received ?: relay.get(link.channel, "answers", link.relayCredential)
+        // Independent of the install queue, access state and successful policy reports.
+        val notices = answers.mapNotNull { runCatching { link.readChildMessage(it) }.getOrNull() }
+        val receivedNotices = runCatching { ChildAlerts.receive(context, notices) }
         // Enforce parental access before any update checks, installation decisions or settings reports.
         applyAccess(link, answers)
         applyUpdates(link, answers, report = requestsOnly)
@@ -378,6 +392,7 @@ internal class RemoteApprovals(private val context: Context) {
             }
         }
         applyAnswers(link, answers)
+        receivedNotices.getOrThrow()
         for (row in queue.list().filter { it["status"] == "pending" }) {
             val id = (row["id"] as String).replace("-", "")
             relay.put(link.channel, "requests", id, link.request(row), link.relayCredential)

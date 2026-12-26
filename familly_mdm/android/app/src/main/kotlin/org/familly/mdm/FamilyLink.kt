@@ -72,6 +72,22 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun request(row: Map<String, Any>): String = seal("request", JSONObject(row))
 
+    fun childMessage(text: String, now: Long = System.currentTimeMillis()): Pair<String, String> {
+        // The relay reserves UUIDv4 identifiers for installation decisions.
+        val id = java.util.UUID.randomUUID().toString().replace("-", "").replaceRange(12, 13, "0")
+        val notice = ChildNotice.message(id, now, text, now)
+        return id to seal("child-message", JSONObject()
+            .put("id", id).put("issued", now).put("text", notice.text))
+    }
+
+    fun readChildMessage(token: String, now: Long = System.currentTimeMillis()): ChildNotice {
+        val body = open("child-message", token)
+        val issued = body.get("issued")
+        require(issued is Long || issued is Int)
+        return ChildNotice.message(body.get("id") as String, (issued as Number).toLong(),
+            body.get("text") as String, now)
+    }
+
     fun automaticUpdates(rule: AutomaticUpdates): String {
         require(rule.version > 0)
         return seal("automatic-updates", JSONObject()

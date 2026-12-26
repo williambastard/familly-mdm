@@ -1,6 +1,7 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
 struct ParentError: LocalizedError {
@@ -35,6 +36,7 @@ struct ParentStore {
     fileprivate let salt: Data
     fileprivate let key: SymmetricKey
     var data: ParentData
+    var deviceUnlock = false
   }
 
   private struct Account: Codable {
@@ -43,6 +45,7 @@ struct ParentStore {
     let sealed: Data
     // Absent on existing installations, which retain their parent account.
     var child: Data?
+    var deviceUnlock: Bool?
     var failures = 0
     var lastFailure: TimeInterval = 0
   }
@@ -89,11 +92,15 @@ struct ParentStore {
   }
 
   func loadChild() throws -> ChildDevice? {
-    guard configured else { return nil }
+    try loadRole().child
+  }
+
+  func loadRole() throws -> (child: ChildDevice?, deviceUnlock: Bool) {
+    guard configured else { return (nil, false) }
     let account = try JSONDecoder().decode(Account.self, from: Data(contentsOf: file))
-    guard let bytes = account.child else { return nil }
+    guard let bytes = account.child else { return (nil, account.deviceUnlock == true) }
     let data = try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: childKey(create: false))
-    return try JSONDecoder().decode(ChildDevice.self, from: data)
+    return (try JSONDecoder().decode(ChildDevice.self, from: data), false)
   }
 
   private func encodeChild(_ child: ChildDevice) throws -> Data {
@@ -114,7 +121,67 @@ struct ParentStore {
     guard let sealed = try AES.GCM.seal(bytes, using: session.key).combined else {
       throw ParentError("Impossible de protéger les données du compte.")
     }
-    try write(Account(version: 1, salt: session.salt, sealed: sealed, child: child.map(encodeChild)))
+    try write(Account(version: 1, salt: session.salt, sealed: sealed, child: child.map(encodeChild),
+                      deviceUnlock: child == nil && session.deviceUnlock))
+  }
+
+  // The keychain item belongs to this specific account and password revision.
+  // The password itself is never persisted and no key crosses the Flutter channel.
+  private func deviceItem(_ salt: Data) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "org.familly.mdm.parent.unlock",
+      kSecAttrAccount as String: salt.base64EncodedString(),
+    ]
+  }
+
+  func removeDeviceKey(_ session: Session) throws {
+    let status = SecItemDelete(deviceItem(session.salt) as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+      throw ParentError("Impossible de désactiver le déverrouillage de l’iPhone.")
+    }
+  }
+
+  func setDeviceUnlock(_ enabled: Bool, session: inout Session) throws {
+    try removeDeviceKey(session)
+    if enabled {
+      let error = ParentError("Activez le code de verrouillage de l’iPhone et réessayez.")
+      guard let access = SecAccessControlCreateWithFlags(nil,
+        kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil) else { throw error }
+      var item = deviceItem(session.salt)
+      item[kSecAttrAccessControl as String] = access
+      item[kSecValueData as String] = session.key.withUnsafeBytes { Data($0) }
+      guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw error }
+    }
+    session.deviceUnlock = enabled
+    do { try save(session) } catch {
+      if enabled { try? removeDeviceKey(session) }
+      throw error
+    }
+  }
+
+  func unlockWithDevice(context: LAContext) async throws -> Session {
+    let account = try JSONDecoder().decode(Account.self, from: Data(contentsOf: file))
+    guard account.child == nil, account.deviceUnlock == true,
+          account.version == 1, account.salt.count == 16 else {
+      throw ParentError("Déverrouillez le compte avec le mot de passe administrateur.")
+    }
+    context.localizedReason = "Déverrouiller l’espace parent Familly MDM"
+    let key = try await Task.detached(priority: .userInitiated) {
+      var query = deviceItem(account.salt)
+      query[kSecUseAuthenticationContext as String] = context
+      query[kSecReturnData as String] = true
+      var result: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &result)
+      guard status == errSecSuccess, let bytes = result as? Data, bytes.count == 32 else {
+        throw ParentError("Déverrouillage annulé ou indisponible. Utilisez le mot de passe administrateur.")
+      }
+      return SymmetricKey(data: bytes)
+    }.value
+    try Task.checkCancellation()
+    let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: account.sealed), using: key)
+    return Session(salt: account.salt, key: key,
+                   data: try JSONDecoder().decode(ParentData.self, from: bytes), deviceUnlock: true)
   }
 
   // Keep the expensive password derivation off the main thread.
@@ -171,6 +238,7 @@ struct ParentStore {
       account.lastFailure = 0
       try write(account)
     }
-    return Session(salt: account.salt, key: key, data: data)
+    return Session(salt: account.salt, key: key, data: data,
+                   deviceUnlock: account.child == nil && account.deviceUnlock == true)
   }
 }

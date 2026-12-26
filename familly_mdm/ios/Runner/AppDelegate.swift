@@ -16,7 +16,7 @@ import UserNotifications
     UNUserNotificationCenter.current().delegate = self
     ParentAlerts.register(push.localAlerts)
     NotificationCenter.default.addObserver(
-      self, selector: #selector(lockParent), name: UIScene.didEnterBackgroundNotification, object: nil)
+      self, selector: #selector(background), name: UIScene.didEnterBackgroundNotification, object: nil)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -50,7 +50,15 @@ import UserNotifications
     completionHandler()
   }
 
-  @objc private func lockParent() {
+  @objc private func background() {
+    if parent.parentRemaining() > 0 {
+      parent.suspendReads()
+    } else {
+      lockParent()
+    }
+  }
+
+  private func lockParent() {
     operation?.cancel()
     parent.lock()
   }
@@ -70,6 +78,9 @@ import UserNotifications
         reply(nil)
       case "state":
         reply(parent.state())
+      case "parentRemaining", "parentActivity":
+        reply(parent.parentRemaining(activity: call.method == "parentActivity" &&
+          UIApplication.shared.applicationState == .active))
       default:
         let readOnly = call.method == "screenFrame" || call.method == "subscribe"
         guard readOnly || operation == nil else {

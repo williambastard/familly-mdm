@@ -18,6 +18,18 @@ class ApprovedInstaller(private val context: Context) {
     private val sessions = context.getSharedPreferences("sessions", Context.MODE_PRIVATE)
 
     fun decide(id: String, approve: Boolean) {
+        try {
+            applyDecision(id, approve)
+        } finally {
+            // Only a consumed decision creates an alert. A deferred install stays pending.
+            runCatching {
+                val row = queue.list().first { it["id"] == id }
+                ChildNotice.decision(row)?.let { ChildAlerts.receive(context, listOf(it)) }
+            }
+        }
+    }
+
+    private fun applyDecision(id: String, approve: Boolean) {
         if (!approve) {
             check(queue.transition(id, "pending", "denied")) { "Demande déjà traitée." }
             return
