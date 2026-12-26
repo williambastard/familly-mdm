@@ -57,11 +57,14 @@ class PushServerTest(unittest.TestCase):
         for prefix in ("apns:", "apns-sandbox:"):
             status = 204 if prefix == "apns:" else 503
             call("PUT", path, prefix + APPLE, status)
-        call("PUT", path, "redis:poll", 503)
+        call("PUT", path, "redis:poll")
+        call("PUT", "requests/" + "1" * 32, "first")
+        self.assertEqual(call("GET", path, expected=200), b"request")
+        call("GET", path)
         call("PUT", path, SUBSCRIPTION)
         call("PUT", "requests/" + "3" * 32, "encrypted")
         self.assertEqual(sent.get(timeout=2), APPLE)
-        self.assertEqual(json.loads(call("GET", "requests", expected=200)), ["encrypted"])
+        self.assertEqual(json.loads(call("GET", "requests", expected=200)), ["encrypted", "first"])
         call("PUT", path, "off")
         call("PUT", path, "off")
         call("PUT", "requests/" + "4" * 32, "new")
@@ -97,6 +100,7 @@ class PushQueueTest(unittest.TestCase):
             self.boxes.put(REQUESTS, message_id, "encrypted")
         self.assertEqual(notifier.publish.call_count, 4)
         notifier.rpush.assert_not_called()
+        self.assertIsNone(self.boxes.poll(CHANNEL, "android"))
         self.assertFalse(self.boxes.deliver_one(self.providers))
 
     def test_mixed_devices_refresh_reinstallation_and_unregister(self):
@@ -175,20 +179,43 @@ class PushQueueTest(unittest.TestCase):
             third.db.close()
         self.apple.send.assert_called_once_with(APPLE)
 
-    def test_redis_registration_queues_only_generic_alerts(self):
+    def test_poll_registration_and_alerts_survive_restart_without_redis(self):
         notifier = Mock()
-        notifier.lpop.return_value = "request"
-        boxes = Mailboxes(lambda: self.now, notifier=notifier)
-        self.addCleanup(boxes.db.close)
-        device = "1" * 32
-        self.assertEqual(boxes.register(CHANNEL, device, "redis:poll", {}), 204)
-        boxes.put(REQUESTS, "id", "encrypted request")
-        key = f"familly:push:{CHANNEL}:{device}"
-        notifier.rpush.assert_called_once_with(key, "request")
-        notifier.ltrim.assert_called_once_with(key, -32, -1)
-        notifier.expire.assert_called_once_with(key, 7 * 24 * 60 * 60)
-        self.assertEqual(boxes.poll(CHANNEL, device), "request")
-        self.assertEqual(boxes.get(REQUESTS), ["encrypted request"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/push.sqlite3"
+            first = Mailboxes(database=path, notifier=notifier)
+            for device in [DEVICE, "other"]:
+                self.assertEqual(first.register(CHANNEL, device, "redis:poll", {}), 204)
+            first.put(REQUESTS, "id", "encrypted request")
+            first.put(REQUESTS, "id", "replacement")
+            notifier.rpush.assert_not_called()
+            first.close()
+            second = Mailboxes(database=path)
+            self.assertEqual(second.register(CHANNEL, DEVICE, "redis:poll", {}), 204)
+            self.assertIsNone(second.poll("wrong", DEVICE))
+            self.assertEqual(second.poll(CHANNEL, DEVICE), "request")
+            self.assertIsNone(second.poll(CHANNEL, DEVICE))
+            self.assertEqual(second.get(REQUESTS), ["replacement"])
+            second.close()
+            third = Mailboxes(database=path)
+            self.assertIsNone(third.poll(CHANNEL, DEVICE))
+            self.assertEqual(third.poll(CHANNEL, "other"), "request")
+            third.close()
+
+    def test_poll_alerts_are_bounded_expire_and_follow_the_registration(self):
+        boxes = self.boxes
+        boxes.register(CHANNEL, DEVICE, "redis:poll", {})
+        for i in range(35):
+            boxes.put(REQUESTS, str(i), "encrypted")
+        self.assertEqual([boxes.poll(CHANNEL, DEVICE) for _ in range(33)], ["request"] * 32 + [None])
+        boxes.put(REQUESTS, "old", "encrypted")
+        self.now += 7 * 86400
+        self.assertIsNone(boxes.poll(CHANNEL, DEVICE))
+        for replacement in ["off", SUBSCRIPTION]:
+            boxes.put(REQUESTS, replacement, "encrypted")
+            boxes.register(CHANNEL, DEVICE, replacement, self.providers)
+            boxes.register(CHANNEL, DEVICE, "redis:poll", {})
+            self.assertIsNone(boxes.poll(CHANNEL, DEVICE))
 
 
 class PushProviderTest(unittest.TestCase):

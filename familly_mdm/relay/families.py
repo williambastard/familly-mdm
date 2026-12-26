@@ -115,7 +115,11 @@ class Registry:
             return 200, result
 
     def _create(self, family, credential, data, now):
-        if (data.keys() != {"joinToken", "publicKey", "publicKeyTag", "roster"}
+        # A parent restoring its encrypted copy must keep the original version.
+        # It is authenticated with the roster and older versions are rejected.
+        version = data.get("version", 1)
+        if (data.keys() - {"version"} != {"joinToken", "publicKey", "publicKeyTag", "roster"}
+                or type(version) is not int or not 1 <= version <= 2**31 - 1
                 or not _matches(HEX_TOKEN, data["joinToken"])
                 or not _matches(HEX_TOKEN, data["publicKeyTag"])
                 or not _opaque(data["publicKey"], 43) or len(data["publicKey"]) != 43
@@ -129,9 +133,9 @@ class Registry:
         if self.db.execute("SELECT count(*) FROM families").fetchone()[0] >= MAX_FAMILIES:
             return 429
         self.db.execute("""
-            INSERT INTO families(id,parent_digest,join_digest,public_key,public_key_tag,roster,touched)
-            VALUES(?,?,?,?,?,?,?)
-        """, (family, credential, join, data["publicKey"], data["publicKeyTag"], data["roster"], now))
+            INSERT INTO families(id,parent_digest,join_digest,public_key,public_key_tag,roster,version,touched)
+            VALUES(?,?,?,?,?,?,?,?)
+        """, (family, credential, join, data["publicKey"], data["publicKeyTag"], data["roster"], version, now))
         return 201
 
     def _join(self, family, applicant, data, now):

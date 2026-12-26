@@ -110,6 +110,12 @@ Map<String, String> familyDevice(Map data) {
   };
 }
 
+String pairedArchiveKey(Map device, String name) {
+  final code = familyDevice(device)['code']!.replaceAll('-', '');
+  final bytes = [for (var i = 0; i < 32; i += 2) int.parse(code.substring(i, i + 2), radix: 16)];
+  return hash.Hmac(hash.sha256, bytes).convert(utf8.encode('familly/archive/v1/$name')).toString();
+}
+
 class FamilyRoster {
   FamilyRoster._(
     this.version,
@@ -347,6 +353,15 @@ class FamilyApi {
       );
   Future<SecretKey> _parentKey(String master, String use) =>
       _derive(SecretKey(_decode(master)), use);
+  // A device receives only the capability for the approved app and group.
+  Future<String> archiveKey(FamilyAccount account, String group, String name) async {
+    if (!account.parent || account.roster == null || account.server != server || account.code != code) {
+      throw const FamilyError('Compte parent indisponible.');
+    }
+    final key = await _parentKey(account._master, 'archive/v1/$group/$name');
+    return _digest(await key.extractBytes());
+  }
+
   Future<SimpleKeyPair> _keys(String master) async =>
       _agreement.newKeyPairFromSeed(
         await (await _parentKey(master, 'enrollment')).extractBytes(),
@@ -412,6 +427,18 @@ class FamilyApi {
         if (group != null) roster.assignments[channel] = group;
       }
     }
+    await _register(master, roster);
+    return FamilyAccount._({
+      'server': server,
+      'code': code,
+      'master': master,
+      'id': id,
+      'parent': true,
+      'name': name,
+    }, roster);
+  }
+
+  Future<void> _register(String master, FamilyRoster roster) async {
     final pub = _encoded(
       (await (await _keys(master)).extractPublicKey()).bytes,
     );
@@ -422,16 +449,24 @@ class FamilyApi {
         'publicKey': pub,
         'publicKeyTag': _tag(pub),
         'roster': await _encryptRoster(master, roster),
+        if (roster.version > 1) 'version': roster.version,
       },
     );
-    return FamilyAccount._({
-      'server': server,
-      'code': code,
-      'master': master,
-      'id': id,
-      'parent': true,
-      'name': name,
-    }, roster);
+  }
+
+  // Only the create endpoint may restore a missing registry. A concurrent
+  // recovery returns 409 and must never be retried as a roster update.
+  Future<void> restore(FamilyAccount current) async {
+    final roster = current.roster;
+    if (!current.parent ||
+        !current.approved ||
+        current.server != server ||
+        current.code != code ||
+        roster == null ||
+        !roster.parents.containsKey(current.id)) {
+      throw const FamilyError('Copie parentale de la famille indisponible.');
+    }
+    await _register(current._master, roster);
   }
 
   // Check the invitation and relay before configuring the local phone.

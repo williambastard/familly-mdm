@@ -53,6 +53,53 @@ void _expectNoParentAccess(FamilyAccount account) {
 
 void main() {
   test(
+    'Le même code permet aux deux parents de retrouver la famille restaurée',
+    () async {
+      var port = await _startRelay();
+      final api = FamilyApi(
+        'https://relay.example',
+        FamilyApi.generateCode(),
+        transport: (uri, auth, body) => familyHttp(
+          uri.replace(scheme: 'http', host: '127.0.0.1', port: port),
+          auth,
+          body,
+        ),
+      );
+      final parent = await api.create('Lou', [
+        {..._phone, 'name': 'Maison'},
+      ]);
+      final key = await api.verifyInvitation();
+      final waiting = await api.refresh(await api.prepare(key, 'Sam'));
+      final request = await api.refresh(parent);
+      final latest = await api.edit(
+        request,
+        (r) => r.editGroup(null, 'Noé', {_phone['channel']!}),
+        join: request.pending.single,
+        approve: true,
+      );
+      final granted = await api.refresh(waiting);
+      expect(granted.approved, isTrue);
+      expect(granted.roster, isNull);
+
+      // Replace the server with an empty database, keeping the phones' keys.
+      port = await _startRelay();
+      await expectLater(api.restore(waiting), throwsA(isA<FamilyError>()));
+      await expectLater(api.restore(granted), throwsA(isA<FamilyError>()));
+      await api.restore(FamilyAccount.read(latest.save()));
+      await expectLater(
+        api.restore(parent),
+        throwsA(isA<FamilyError>().having((e) => e.status, 'HTTP', 409)),
+      );
+      expect(await api.verifyInvitation(), key);
+      final second = await api.refresh(granted);
+      expect(second.roster!.version, latest.roster!.version);
+      expect(second.roster!.toJson(), latest.roster!.toJson());
+      await api.edit(second, (r) => r.removeGroup(r.groups.keys.single));
+      expect((await api.refresh(latest)).roster!.groups, isEmpty);
+    },
+  );
+
+  test(
     'Deux parents associent un téléphone et une tablette au même enfant',
     () async {
       final port = await _startRelay();

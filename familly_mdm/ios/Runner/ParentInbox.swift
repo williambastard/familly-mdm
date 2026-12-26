@@ -124,6 +124,23 @@ struct ParentInbox: Codable {
     let source, delivery, managedTarget, apkOrigin: String?
     let createdAt, size: Int64
 
+    private var hasDecisionID: Bool {
+      id.range(of: #"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#,
+               options: .regularExpression) != nil
+    }
+
+    func allowsArchive(_ key: String) -> Bool {
+      func digest(_ value: String) -> Bool {
+        value.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+      }
+      return valid && hasDecisionID && delivery == nil && source != "appstore" &&
+        ParentInbox.playListing(packageName) != nil && digest(key) && digest(sha256) &&
+        (source == "play" || digest(signerSha256)) &&
+        !["com.android.vending", "com.google.android.apps.work.clouddpc",
+          "com.google.android.apps.kids.familylinkhelper", "com.google.android.gms.supervision"]
+          .contains(packageName)
+    }
+
     var valid: Bool {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
@@ -136,8 +153,7 @@ struct ParentInbox: Codable {
         guard delivery == "managed-play", source == "play", !packageName.isEmpty,
           let managedTarget, digest(managedTarget), managedTarget == managedTarget.lowercased(),
           packageName != "com.android.vending", packageName != "com.google.android.apps.work.clouddpc",
-          id.range(of: #"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#,
-                   options: .regularExpression) != nil else { return false }
+          hasDecisionID else { return false }
       }
       if source == "appstore" {
         return ChildDevice.validID(packageName) && sha256 == ChildDevice.digest(packageName)
@@ -776,22 +792,48 @@ struct ParentInbox: Codable {
     }
   }
 
-  mutating func shareApproval(channel: String, from: String, id: String, managed: Bool) throws
+  mutating func shareApproval(channel: String, from: String, id: String, managed: Bool,
+                              archiveKey: String? = nil) throws
     -> (id: String, answer: String) {
-    guard channel != from, var phone = phones[channel], let original = phones[from]?.items.first(where: {
+    guard channel != from, var phone = phones[channel], let sender = phones[from],
+      let original = sender.items.first(where: {
       $0.request.id == id && $0.approved == true && $0.sent && $0.groupStore == nil
-    }), let store = original.request.source, store == (phone.platform == "ios" ? "appstore" : "play"),
-      managed == (phone.managedTarget != nil), !original.request.packageName.isEmpty else { throw Self.invalid }
+    }), managed == (phone.managedTarget != nil), !original.request.packageName.isEmpty else { throw Self.invalid }
     let source = original.request
     let issued = Int64(Date().timeIntervalSince1970 * 1000)
+    let store = source.source ?? "apk"
+    guard store == (phone.platform == "ios" ? "appstore" : "play") ||
+      (store == "apk" && archiveKey != nil) else { throw Self.invalid }
+    if let archiveKey {
+      // Check the original encrypted consent. A sent ordinary approval or an
+      // approval received from another parent cannot grant archive access.
+      guard !managed, phone.platform != "ios", sender.platform != "ios", sender.managedTarget == nil,
+        source.allowsArchive(archiveKey), let token = original.answer else { throw Self.invalid }
+      let grant = try Self.open(token, channel: from, key: sender.key, purpose: "answer")
+      guard let approval = grant["approve"] as? NSNumber, CFGetTypeID(approval) == CFBooleanGetTypeID(),
+        approval.boolValue, let date = grant["issued"] as? Int64,
+        (issued - Self.answerLifetime...issued + 300_000).contains(date),
+        grant["groupStore"] == nil, grant["managedTarget"] == nil,
+        grant["id"] as? String == id, grant["sha256"] as? String == source.sha256,
+        grant["packageName"] as? String == source.packageName,
+        grant["archiveSigner"] as? String == source.signerSha256,
+        grant["archiveKey"] as? String == archiveKey else { throw Self.invalid }
+    }
     let request = Request(id: UUID().uuidString.lowercased(), packageName: source.packageName,
-      label: source.label, version: "", status: "pending", sha256: source.sha256, signerSha256: "",
-      source: store, delivery: managed ? "managed-play" : nil, managedTarget: phone.managedTarget,
-      apkOrigin: nil, createdAt: issued, size: 0)
+      label: source.label, version: source.version, status: "pending", sha256: source.sha256,
+      signerSha256: source.signerSha256, source: store == "apk" ? nil : store,
+      delivery: managed ? "managed-play" : nil, managedTarget: phone.managedTarget,
+      apkOrigin: nil, createdAt: issued, size: source.size)
     guard request.valid else { throw Self.invalid }
     var body: [String: Any] = ["id": request.id, "sha256": request.sha256, "approve": true,
       "issued": issued, "groupStore": store, "packageName": request.packageName]
     body["managedTarget"] = phone.managedTarget
+    if let archiveKey { body["archiveKey"] = archiveKey }
+    if store == "apk" {
+      body["archiveSigner"] = request.signerSha256
+      body["version"] = request.version
+      body["size"] = request.size
+    }
     let answer = try Self.seal(body, channel: channel, key: phone.key, purpose: "answer")
     try Self.makeRoom(&phone)
     phone.items.insert(Item(request: request, answer: answer, approved: true, groupStore: store), at: 0)
@@ -799,7 +841,7 @@ struct ParentInbox: Codable {
     return (request.id, answer)
   }
 
-  mutating func respond(channel: String, id: String, approve: Bool) throws -> String {
+  mutating func respond(channel: String, id: String, approve: Bool, archiveKey: String? = nil) throws -> String {
     guard var phone = phones[channel],
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
@@ -807,10 +849,19 @@ struct ParentInbox: Codable {
     if approve && phone.items[index].request.packageName.isEmpty {
       throw ParentError("Impossible d’autoriser une application non identifiée.")
     }
-    let answer = try Self.seal([
-      "id": id, "sha256": phone.items[index].request.sha256, "approve": approve,
+    let request = phone.items[index].request
+    var body: [String: Any] = [
+      "id": id, "sha256": request.sha256, "approve": approve,
       "issued": Int64(Date().timeIntervalSince1970 * 1000),
-    ], channel: channel, key: phone.key, purpose: "answer")
+    ]
+    if let archiveKey {
+      guard approve, phone.platform != "ios", phone.managedTarget == nil, request.allowsArchive(archiveKey)
+      else { throw ParentError("Cet accord ne permet pas la synchronisation de l’application Android.") }
+      body["archiveKey"] = archiveKey
+      body["packageName"] = request.packageName
+      body["archiveSigner"] = request.signerSha256
+    }
+    let answer = try Self.seal(body, channel: channel, key: phone.key, purpose: "answer")
     phone.items[index].answer = answer
     phone.items[index].approved = approve
     phones[channel] = phone

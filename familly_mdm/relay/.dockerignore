@@ -1,6 +1,7 @@
 *
 !Dockerfile
 !server.py
+!apk_archive.py
 !managed_play.py
 !android_management.py
 !families.py

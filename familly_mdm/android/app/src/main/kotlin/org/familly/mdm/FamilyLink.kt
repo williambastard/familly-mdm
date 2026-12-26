@@ -363,20 +363,52 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         return request
     }
 
-    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis()): String {
+    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis(),
+               archiveKey: String? = null): String {
         require(!approve || request.optString("source") != "play" ||
             PlayStore.validPackage(request.optString("packageName"))) { "Application non identifiée." }
-        return seal("answer", JSONObject()
-            .put("id", request.getString("id"))
-            .put("sha256", request.getString("sha256"))
-            .put("approve", approve)
-            .put("issued", now))
+        val body = JSONObject().put("id", request.getString("id")).put("sha256", request.getString("sha256"))
+            .put("approve", approve).put("issued", now)
+        if (archiveKey != null) {
+            require(approve && !request.has("delivery") && request.optString("source") != "appstore" &&
+                targetDigest.matches(archiveKey) && validManagedPackage(request.getString("packageName")))
+            body.put("archiveKey", archiveKey).put("packageName", request.getString("packageName"))
+                .put("archiveSigner", request.optString("signerSha256"))
+        }
+        return seal("answer", body)
     }
 
-    fun groupAnswer(listing: GroupListing): String = seal("answer", JSONObject()
-        .put("id", listing.id).put("approve", true).put("issued", listing.issued)
-        .put("groupStore", listing.store).put("packageName", listing.name)
-        .put("sha256", listing.digest).put("managedTarget", listing.target))
+    fun groupAnswer(listing: GroupListing, archiveKey: String? = null): String {
+        require(archiveKey == null || listing.store == "play" && listing.target == null && targetDigest.matches(archiveKey))
+        return seal("answer", JSONObject()
+            .put("id", listing.id).put("approve", true).put("issued", listing.issued)
+            .put("groupStore", listing.store).put("packageName", listing.name)
+            .put("sha256", listing.digest).put("managedTarget", listing.target)
+            .put("archiveKey", archiveKey))
+    }
+
+    fun archiveAnswer(row: JSONObject, key: String): String {
+        require(targetDigest.matches(key) && !row.has("source") && validManagedPackage(row.getString("packageName")))
+        return seal("answer", JSONObject().put("groupStore", "apk").put("approve", true)
+            .put("archiveKey", key).put("archiveSigner", row.getString("signerSha256"))
+            .put("id", row.getString("id")).put("issued", row.getLong("createdAt"))
+            .put("packageName", row.getString("packageName")).put("sha256", row.getString("sha256"))
+            .put("version", row.getString("version")).put("size", row.getLong("size")))
+    }
+
+    fun archiveGrant(token: String, stored: Boolean = false): JSONObject {
+        val body = open("answer", token)
+        if (!stored) issuedAt(body, System.currentTimeMillis())
+        val name = body.getString("packageName")
+        val signer = body.optString("archiveSigner")
+        val group = body.optString("groupStore")
+        require(body.opt("approve") == true && !body.has("managedTarget") && validManagedPackage(name) &&
+            name !in GoogleSupervision.packages && managedRequestId.matches(body.getString("id")) &&
+            targetDigest.matches(body.getString("archiveKey")) && targetDigest.matches(body.getString("sha256")) &&
+            (signer.isEmpty() && group in setOf("", "play") && body.getString("sha256") == PlayStore.digest(name) ||
+                targetDigest.matches(signer) && group in setOf("", "apk")))
+        return body
+    }
 
     fun readGroupPlay(token: String, target: String?, now: Long = System.currentTimeMillis()): GroupListing {
         val body = open("answer", token)

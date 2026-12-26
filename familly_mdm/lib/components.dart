@@ -521,6 +521,7 @@ class Prompt extends StatefulWidget {
     this.action = 'Valider',
     this.hidden = const {},
     this.allowPaste = false,
+    this.option,
   });
   final String title;
   final String description;
@@ -529,6 +530,7 @@ class Prompt extends StatefulWidget {
   final String action;
   final Set<int> hidden;
   final bool allowPaste;
+  final Widget? option;
   @override
   State<Prompt> createState() => _PromptState();
 }
@@ -559,6 +561,7 @@ class _PromptState extends State<Prompt> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(widget.description),
+        ?widget.option,
         for (final (i, label) in widget.fields.indexed) ...[
           space,
           TextField(

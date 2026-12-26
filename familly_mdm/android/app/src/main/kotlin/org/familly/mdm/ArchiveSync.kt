@@ -1,0 +1,286 @@
+package org.familly.mdm
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/** A grant is the encrypted answer for one particular device and approval.
+ * Never persist its archive key in plaintext or return it through Flutter state. */
+internal object ArchiveSync {
+    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var timer: ScheduledFuture<*>? = null
+    private val active = mutableSetOf<String>()
+    private const val INTERVAL = 15 * 60_000L
+    private fun prefs(context: Context) = context.getSharedPreferences("apk_archives", Context.MODE_PRIVATE)
+    private fun refresh() = main.post { MainActivity.foreground?.requestsChanged() }
+
+    fun clear(context: Context) {
+        prefs(context).edit().clear().commit()
+    }
+
+    private fun current(context: Context, name: String, id: String): Map<String, Any>? =
+        ApkQueue(context).list().firstOrNull { it["packageName"] == name }?.takeIf {
+            it["id"] == id && it["delivery"] == null &&
+                it["status"] in setOf("approved", "installed", "installing")
+        }
+
+    fun receive(context: Context, link: FamilyLink, answers: List<String>) {
+        if (!ScreenTime.managed(context) || !FamilyPolicy(context).enabled) return
+        val relay = FamilyRelay(context)
+        if (!relay.configured) return
+        val p = prefs(context)
+        for (answer in answers) {
+            val grant = runCatching { link.archiveGrant(answer) }.getOrNull() ?: continue
+            val id = grant.getString("id")
+            val name = grant.getString("packageName")
+            if (p.contains("token:$id")) continue
+            if (grant.optString("groupStore") == "apk") {
+                val size = grant.optLong("size")
+                val version = grant.optString("version")
+                if (size !in 1..209715200L || version.length !in 1..80) continue
+                val consumed = context.getSharedPreferences("group_approvals", Context.MODE_PRIVATE)
+                if (consumed.contains(id)) continue
+                ApkQueue(context).acceptArchive(mapOf(
+                    "id" to id, "packageName" to name, "label" to name, "archiveGroup" to "true",
+                    "sha256" to grant.getString("sha256"), "createdAt" to grant.getLong("issued"),
+                    "signerSha256" to grant.getString("archiveSigner"), "version" to version, "size" to size,
+                ))
+                check(consumed.edit().putLong(id, grant.getLong("issued")).commit())
+            }
+            val row = current(context, name, id) ?: continue
+            if (row["sha256"] != grant.optString("sha256") ||
+                row["signerSha256"] != grant.optString("archiveSigner") ||
+                (row["source"] == "play") != grant.optString("archiveSigner").isEmpty()) continue
+            // A group peer can read an archive but cannot seed it from its own existing app.
+            check(p.edit().putString("token:$id", answer).putString("server:$id", relay.server)
+                .putString("app:$name", id).putLong("since:$id", System.currentTimeMillis()).commit())
+            changed(context, name)
+        }
+    }
+
+    @Synchronized
+    fun start(context: Context) {
+        if (timer != null) return
+        val app = context.applicationContext
+        timer = worker.scheduleWithFixedDelay({
+            runCatching {
+                val p = prefs(app)
+                val now = System.currentTimeMillis()
+                for (key in p.all.keys.filter { it.startsWith("app:") }) {
+                    val id = p.getString(key, null) ?: continue
+                    if (now >= p.getLong("next:$id", 0L)) enqueue(app, key.removePrefix("app:"), id, false)
+                }
+            }
+        }, 0, 15, TimeUnit.SECONDS)
+    }
+
+    @Synchronized
+    fun stop() {
+        timer?.cancel(false)
+        timer = null
+    }
+
+    fun changed(context: Context, name: String) {
+        val id = prefs(context).getString("app:$name", null) ?: return
+        enqueue(context.applicationContext, name, id, false)
+    }
+
+    fun manual(context: Context, id: String) {
+        val row = checkNotNull(ApkQueue(context).list().firstOrNull { it["id"] == id })
+        val name = row["packageName"] as String
+        check(current(context, name, id) != null && id == prefs(context).getString("app:$name", null) &&
+            ScreenTime.managed(context) && ScreenTime.allowedDuringTimeout(context) == null &&
+            FamilyPolicy(context).guarded) { "Cette installation n’est pas disponible." }
+        enqueue(context.applicationContext, name, id, true)
+    }
+
+    fun status(context: Context, id: String): Pair<Long, String>? {
+        val p = prefs(context)
+        if (!p.contains("token:$id")) return null
+        return p.getLong("version:$id", 0) to p.getString("message:$id", "Sauvegarde en attente.").orEmpty()
+    }
+
+    private fun message(context: Context, id: String, text: String) {
+        val p = prefs(context)
+        if (p.getString("message:$id", null) == text || !p.contains("token:$id")) return
+        p.edit().putString("message:$id", text).apply()
+        refresh()
+    }
+
+    private fun enqueue(context: Context, name: String, id: String, manual: Boolean) {
+        if (!synchronized(active) { active.add(id) }) return
+        worker.execute {
+            val p = prefs(context)
+            try {
+                if (!p.contains("token:$id")) return@execute
+                p.edit().putLong("next:$id", System.currentTimeMillis() + INTERVAL).apply()
+                synchronize(context, name, id, manual)
+            } catch (_: Exception) {
+                if (p.contains("token:$id")) {
+                    message(context, id, "Synchronisation impossible. Vérifie la connexion, la signature et la compatibilité.")
+                    p.edit().putLong("next:$id", System.currentTimeMillis() + 120_000L).apply()
+                }
+            } finally {
+                synchronized(active) { active.remove(id) }
+            }
+        }
+    }
+
+    private fun synchronize(context: Context, name: String, id: String, manual: Boolean) {
+        val p = prefs(context)
+        val remote = RemoteApprovals(context)
+        val policy = FamilyPolicy(context)
+        val row = current(context, name, id)
+        if (row == null) {
+            val edit = p.edit()
+            p.all.keys.filter { it.endsWith(":$id") }.forEach { edit.remove(it) }
+            if (p.getString("app:$name", null) == id) edit.remove("app:$name")
+            edit.apply()
+            return
+        }
+        if (!remote.linked || !remote.relay.configured || !policy.enabled) return
+        val link = remote.local()
+        val server = remote.relay.server
+        val token = p.getString("token:$id", null) ?: return
+        val grant = link.archiveGrant(token, stored = true)
+        val peer = grant.has("groupStore")
+        fun allowed() = p.getString("app:$name", null) == id && p.getString("server:$id", null) == server &&
+            remote.linked && remote.local().channel == link.channel && remote.relay.configured &&
+            remote.relay.server == server && policy.enabled && current(context, name, id) != null
+        if (!allowed() || grant.getString("packageName") != name || grant.getString("id") != id) return
+        val key = grant.getString("archiveKey").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val client = ApkArchiveClient(server, link, key)
+        val installer = ArchiveInstaller(context)
+        val local = installer.installed(name)
+        val known = p.getLong("version:$id", 0L)
+        val signer = p.getString("signer:$id", null) ?: grant.optString("archiveSigner")
+        if (local != null) {
+            check(signer.isEmpty() || local.signer == signer)
+            p.edit().putBoolean("seen:$id", true).apply()
+        }
+        val latest = client.latest()
+        if (!allowed()) return
+        if (latest != null) {
+            check(latest.name == name && latest.version >= known &&
+                (signer.isEmpty() || latest.signer == signer) && (local == null || local.signer == latest.signer))
+            p.edit().putLong("version:$id", latest.version).putString("signer:$id", latest.signer).apply()
+        }
+        val now = System.currentTimeMillis()
+        if (local != null && local.version > (latest?.version ?: 0L) && (!peer || latest != null)) {
+            // A Play approval never authorizes an arbitrary APK with the same package name.
+            if (row["source"] == "play") {
+                check(StoreUpdateWindow(context).installedFromPlay(name) ||
+                    local.signer == signer && known > 0 && installedByFamilly(context, name))
+            } else {
+                check(local.signer == row["signerSha256"] && row["status"] == "installed")
+            }
+            check(local.version >= known && local.files.sumOf { it.length() } <= 512L * 1024 * 1024)
+            message(context, id, "Sauvegarde chiffrée en cours…")
+            check(allowed())
+            if (client.upload(local)) {
+                if (!allowed()) return
+                p.edit().putLong("version:$id", local.version).putString("signer:$id", local.signer).apply()
+                message(context, id, "Sauvegarde à jour sur le relais.")
+            } else {
+                p.edit().putLong("next:$id", now + 15_000).apply()
+            }
+            return
+        }
+        if (latest == null) {
+            if (now - p.getLong("since:$id", now) < 20 * 60_000L)
+                p.edit().putLong("next:$id", now + 15_000).apply()
+            message(context, id, if (peer) "En attente de la sauvegarde du premier appareil."
+                else "La sauvegarde commencera après l’installation.")
+            return
+        }
+        if (local != null && local.version == latest.version) {
+            message(context, id, "Sauvegarde à jour sur le relais.")
+            return
+        }
+        val update = local != null
+        val required = !update && peer && !p.getBoolean("seen:$id", false)
+        val automatic = required || update && policy.automaticUpdates.allowed
+        val inFlight = p.getInt("session:$id", -1)
+        if (inFlight >= 0 && context.packageManager.packageInstaller.getSessionInfo(inFlight) != null) return
+        if (!manual && (!automatic || p.getLong("failed:$id", 0L) == latest.version)) {
+            if (p.getLong("failed:$id", 0L) != latest.version)
+                message(context, id, if (update) "Mise à jour disponible." else "Sauvegarde disponible.")
+            return
+        }
+        if (!policy.guarded || !ScreenTimeService.monitoring || ScreenTimeService.configuring ||
+            ScreenTime.allowedDuringTimeout(context) != null || row["status"] == "installing") {
+            p.edit().putLong("next:$id", now + 30_000).apply()
+            return
+        }
+        check(context.cacheDir.usableSpace > 2 * latest.size + 32L * 1024 * 1024)
+        val temp = File(context.cacheDir, "restore-${UUID.randomUUID()}")
+        try {
+            message(context, id, "Téléchargement de la sauvegarde…")
+            val candidate = client.download(latest, temp)
+            val intent = Intent(context, ArchiveResultReceiver::class.java)
+                .setData(Uri.fromParts("familly-archive", id, UUID.randomUUID().toString()))
+            val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val callback = PendingIntent.getBroadcast(context, id.hashCode(), intent, flags)
+            val session = installer.install(candidate, callback.intentSender) {
+                allowed() && policy.guarded && !ScreenTimeService.configuring &&
+                    ScreenTime.allowedDuringTimeout(context) == null &&
+                    (manual || if (update) policy.automaticUpdates.allowed else !p.getBoolean("seen:$id", false)) &&
+                    installer.installed(name)?.version == local?.version
+            }
+            p.edit().putInt("session:$id", session).putLong("installing:$id", latest.version).apply()
+            message(context, id, "Installation de la sauvegarde…")
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedByFamilly(context: Context, name: String) =
+        context.packageManager.getInstallerPackageName(name) == context.packageName
+
+    fun complete(context: Context, intent: Intent, done: () -> Unit) {
+        worker.execute {
+            try {
+                val id = intent.data?.schemeSpecificPart ?: return@execute
+                val p = prefs(context)
+                val session = p.getInt("session:$id", -1)
+                if (session < 0 || session != intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)) return@execute
+                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                val edit = p.edit().remove("session:$id").remove("installing:$id")
+                if (status == PackageInstaller.STATUS_SUCCESS) {
+                    edit.putBoolean("seen:$id", true).remove("failed:$id").apply()
+                    ApkQueue(context).transition(id, "approved", "installed", "Installée depuis la sauvegarde.")
+                    message(context, id, "Sauvegarde à jour sur le relais.")
+                } else {
+                    if (status == PackageInstaller.STATUS_PENDING_USER_ACTION)
+                        runCatching { context.packageManager.packageInstaller.abandonSession(session) }
+                    edit.putLong("failed:$id", p.getLong("installing:$id", 0L)).apply()
+                    message(context, id, "Installation refusée par Android. Vérifie la compatibilité ou utilise Google Play.")
+                }
+                refresh()
+            } finally {
+                done()
+            }
+        }
+    }
+}
+
+class ArchiveResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        ArchiveSync.complete(context.applicationContext, intent, pending::finish)
+    }
+}

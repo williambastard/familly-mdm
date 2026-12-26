@@ -225,6 +225,7 @@ internal class RemoteApprovals(private val context: Context) {
         check(editor.commit())
         if (channel == "local") {
             invitations.clear()
+            ArchiveSync.clear(context)
             ChildAlerts.clear(context)
             ChildNotices(context).clear()
         }
@@ -332,14 +333,15 @@ internal class RemoteApprovals(private val context: Context) {
         return relay.managedPlayStatus(peer(channel), id, relay.server)
     }
 
-    fun respond(channel: String, id: String, approve: Boolean): String? {
+    fun respond(channel: String, id: String, approve: Boolean, archiveKey: String? = null): String? {
         val key = "item:$channel:$id"
         val row = JSONObject(prefs.getString(key, null) ?: error("Demande inconnue."))
         check(row.getString("status") == "pending") { "Décision déjà enregistrée." }
         val link = peer(channel)
         val managed = approve && link.managedPackage(row) != null
         if (managed) requireManagedPlaySession(channel)
-        val answer = link.answer(row, approve)
+        if (archiveKey != null) check(relay.configured && !prefs.getBoolean("ios:$channel", false))
+        val answer = link.answer(row, approve, archiveKey = archiveKey)
         row.put("status", if (approve) "approved" else "denied")
             .put(if (managed) "managedAnswer" else "answer", answer)
         check(prefs.edit().putString(key, row.toString()).commit())
@@ -348,7 +350,7 @@ internal class RemoteApprovals(private val context: Context) {
         return if (managed) null else answer
     }
 
-    fun shareApproval(channel: String, from: String, id: String, managed: Boolean) {
+    fun shareApproval(channel: String, from: String, id: String, managed: Boolean, archiveKey: String? = null) {
         require(channel != from && from in channels() && FamilyLink.managedRequestId.matches(id))
         check(relay.configured)
         val link = peer(channel)
@@ -356,12 +358,32 @@ internal class RemoteApprovals(private val context: Context) {
         val target = prefs.getString("managedTarget:$channel", null)
         check(managed == (target != null)) { "Le mode d’installation a changé." }
         if (managed) requireManagedPlaySession(channel)
-        val listing = GroupListing.fromApproval(original, prefs.getBoolean("ios:$channel", false), target)
-        val answer = link.groupAnswer(listing)
-        val row = JSONObject(listing.row()).put("groupStore", listing.store).put("status", "approved")
-            .put(if (managed) "managedAnswer" else "answer", answer)
-        check(makeRoom(channel).putString("item:$channel:${listing.id}", row.toString()).commit())
-        publishDecision(link, listing.id, answer)
+        val ios = prefs.getBoolean("ios:$channel", false)
+        if (archiveKey != null) {
+            check(!managed && !ios && original.opt("status") == "approved" && original.optBoolean("sent") &&
+                !original.has("groupStore"))
+            val grant = peer(from).archiveGrant(original.getString("answer"))
+            check(grant.getString("id") == id && grant.getString("archiveKey") == archiveKey &&
+                grant.getString("packageName") == original.getString("packageName") &&
+                grant.getString("sha256") == original.getString("sha256"))
+        }
+        val row: JSONObject
+        val answer: String
+        if (archiveKey != null && !original.has("source")) {
+            row = JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("groupStore", "apk")
+                .put("createdAt", System.currentTimeMillis())
+            for (field in listOf("label", "packageName", "version", "size", "sha256", "signerSha256"))
+                row.put(field, original.get(field))
+            answer = link.archiveAnswer(row, archiveKey)
+        } else {
+            val listing = GroupListing.fromApproval(original, ios, target)
+            answer = link.groupAnswer(listing, archiveKey)
+            row = JSONObject(listing.row()).put("groupStore", listing.store)
+        }
+        val requestId = row.getString("id")
+        row.put("status", "approved").put(if (managed) "managedAnswer" else "answer", answer)
+        check(makeRoom(channel).putString("item:$channel:$requestId", row.toString()).commit())
+        publishDecision(link, requestId, answer)
     }
 
     private fun mergeDecisions(link: FamilyLink, delivered: List<String>) {
@@ -413,6 +435,7 @@ internal class RemoteApprovals(private val context: Context) {
             "Synchronisez le téléphone avec le relais pour recevoir cette décision."
         }
         ApprovedInstaller(context).decide(id, approve)
+        if (approve) ArchiveSync.receive(context, local(), listOf(token))
     }
 
     // Keep status lookups off the policy worker. A missing result must not delay other decisions.
@@ -482,6 +505,7 @@ internal class RemoteApprovals(private val context: Context) {
             val listing = runCatching { link.readGroupPlay(token, target) }.getOrNull() ?: continue
             installer.approveGroup(listing)
         }
+        ArchiveSync.receive(context, link, answers)
     }
 
     private var lastReceipt: DeviceAccess? = null

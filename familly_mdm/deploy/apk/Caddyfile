@@ -39,6 +39,24 @@
 		import {$FAMILLY_IPA_ROUTE:no_ipa}
 	}
 	handle /v1/* {
+		@archiveChunk {
+			method PUT
+			path_regexp archiveChunk ^/v1/[0-9a-f]{32}/apks/[0-9a-f]{32}/[0-9a-f]{32}/(0|[1-9][0-9]?|1[01][0-9]|12[0-7])$
+		}
+		handle @archiveChunk {
+			request_body {
+				max_size 4194332
+			}
+		}
+		@archivePublication {
+			method PUT
+			path_regexp archivePublication ^/v1/[0-9a-f]{32}/apks/[0-9a-f]{32}$
+		}
+		handle @archivePublication {
+			request_body {
+				max_size 66560
+			}
+		}
 		@largeUpload {
 			method PUT
 			path_regexp large ^/v1/([0-9a-f]{32}/screen|families/[0-9a-f]{32}(/roster|/joins/[0-9a-f]{32})?)$

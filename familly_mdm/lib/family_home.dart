@@ -156,6 +156,51 @@ extension _FamilyManagement on _FamilyHomeState {
     }
   }
 
+  Future<void> restoreFamily() async {
+    final current = family;
+    if (!admin ||
+        busy ||
+        familyRefreshing ||
+        !familyMissing ||
+        current == null ||
+        current.roster == null) {
+      return;
+    }
+    final started = epoch;
+    final confirmed = await prompt(
+      Prompt(
+        'Restaurer ce code Famille ?',
+        'Utilisez le téléphone parent le plus à jour. Sa copie (version ${current.roster!.version}) '
+            'rétablira le même code, les parents, les groupes et les appareils sur ${current.server}. '
+            'Les demandes en attente devront être renvoyées.',
+        const [],
+        action: 'Restaurer',
+      ),
+    );
+    if (confirmed == null ||
+        !active(started) ||
+        family != current ||
+        busy ||
+        familyRefreshing) {
+      return;
+    }
+    // A previous 404 may have been temporary. Recheck before publishing.
+    await refreshFamily();
+    if (!active(started) || family != current || !familyMissing || busy) return;
+    familySetState(() => familyRefreshing = true);
+    try {
+      await _api(current).restore(current);
+    } catch (error) {
+      if (error is! FamilyError || error.status != 409) {
+        if (active(started)) notify(_familyMessage(error));
+        return;
+      }
+    } finally {
+      if (active(started)) familySetState(() => familyRefreshing = false);
+    }
+    if (active(started) && family == current) await refreshFamily(manual: true);
+  }
+
   Future<void> setupFamily({
     Map<String, Object?>? creation,
     bool create = false,
@@ -381,7 +426,7 @@ extension _FamilyManagement on _FamilyHomeState {
           children: [
             if (missing) ...[
               const Text(
-                'Le relais ne reconnaît plus ce code. Actualisez la famille. Si elle reste introuvable, choisissez « Créer un code Famille » dans Téléphones.',
+                'Le relais ne reconnaît plus ce code. Actualisez la famille. Si elle reste introuvable, choisissez « Restaurer le code Famille » dans Téléphones sur le parent le plus à jour.',
                 style: TextStyle(color: amber),
               ),
               space,
@@ -591,6 +636,13 @@ extension _FamilyManagement on _FamilyHomeState {
           ),
         ),
       if (!familyLoaded && familyError == null) const LinearProgressIndicator(),
+      if (familyMissing && r != null)
+        option(
+          'Restaurer le code Famille',
+          Icons.restore,
+          restoreFamily,
+          'Conserver ce code et les associations enregistrées sur ce téléphone.',
+        ),
       if (familyLoaded && (account == null || familyMissing))
         ...familySetupOptions,
       if (account != null && account.waiting) ...[

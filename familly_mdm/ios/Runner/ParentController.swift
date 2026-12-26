@@ -363,17 +363,26 @@ final class ParentController {
       return state
     case "respond", "shareApproval":
       let channel = try string("channel")
+      let archiveKey: String?
+      if let value = arguments["archiveKey"], !(value is NSNull) {
+        guard next.data.relay != nil, let key = value as? String else {
+          throw ParentError("Vérifiez le relais et l’accord de synchronisation.")
+        }
+        archiveKey = key
+      } else {
+        archiveKey = nil
+      }
       let id, answer: String
       if method == "shareApproval" {
         guard next.data.relay != nil, let managed = arguments["managed"] as? Bool else {
           throw ParentError("Synchronisez les appareils du groupe.")
         }
         (id, answer) = try next.data.inbox.shareApproval(channel: channel, from: string("from"),
-          id: string("id"), managed: managed)
+          id: string("id"), managed: managed, archiveKey: archiveKey)
       } else {
         guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
         id = try string("id")
-        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
+        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve, archiveKey: archiveKey)
       }
       let managed = try next.data.inbox.managedPlayApproval(channel: channel, id: id, answer: answer)
       guard managed == nil || next.data.relay != nil else {

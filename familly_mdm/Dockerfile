@@ -28,7 +28,7 @@ COPY android/app/src/ android/app/src/
 COPY lib/ lib/
 COPY assets/fonts/ assets/fonts/
 COPY test/ test/
-COPY relay/server.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py relay/
+COPY relay/server.py relay/apk_archive.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py relay/
 COPY deploy/apk/build.sh deploy/apk/
 RUN --mount=type=secret,id=SOURCE_COMMIT \
     --mount=type=cache,target=/root/.gradle,sharing=locked \
@@ -50,15 +50,15 @@ WORKDIR /app
 COPY relay/requirements.txt .
 RUN --mount=type=secret,id=SOURCE_COMMIT \
     pip install --no-cache-dir -r requirements.txt && \
-    install -d -o 65534 -g 65534 -m 700 /data
+    install -d -o 65534 -g 65534 -m 700 /var/lib/sqlite /data
 COPY --from=caddy:2-alpine /usr/bin/caddy /usr/bin/caddy
-COPY relay/server.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
+COPY relay/server.py relay/apk_archive.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
 COPY tool/parent_downloads.py deploy/apk/index.html ./
 COPY deploy/apk/Caddyfile /etc/caddy/Caddyfile
 COPY --from=sign /public/ /srv/release/
 COPY --from=exercises /public/exercises/ /srv/release/exercises/
 RUN --mount=type=secret,id=SOURCE_COMMIT chown 65534:65534 /srv/release/index.html
-ENV FAMILLY_RELAY_DB=/data/push.sqlite3
+ENV FAMILLY_RELAY_DB=/var/lib/sqlite/push.sqlite3 FAMILLY_RELAY_REQUIRE_VOLUME=1
 USER 65534:65534
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["python", "-EBs", "/app/healthcheck.py"]

@@ -139,11 +139,17 @@ class ScreenTimeService : Service() {
 
     private val packages = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_PACKAGE_ADDED) return
             val name = intent.data?.schemeSpecificPart ?: return
+            if (intent.action == Intent.ACTION_PACKAGE_REMOVED) {
+                if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) MainActivity.foreground?.requestsChanged()
+                return
+            }
+            if (intent.action != Intent.ACTION_PACKAGE_ADDED) return
             runCatching {
                 if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) installations.packageAdded(name)
                 else if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
+                ArchiveSync.changed(applicationContext, name)
+                MainActivity.foreground?.requestsChanged()
             }.onFailure {
                 runCatching { installations.closeApprovedPlay() }
                 updateStores(close = true)
@@ -187,13 +193,17 @@ class ScreenTimeService : Service() {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, filter)
-        val added = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
+        val added = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(packages, added, RECEIVER_NOT_EXPORTED)
         else registerReceiver(packages, added)
         // Never inherit a global installation permission from a previous process.
         runCatching { installations.closeApprovedPlay() }
         running = this
         if (ScreenTime.managed(this)) {
+            ArchiveSync.start(applicationContext)
             accounts = runCatching {
                 AccountManager.get(applicationContext).also {
                     it.addOnAccountsUpdatedListener(accountChanges, handler, true, arrayOf(GoogleSupervision.ACCOUNT_TYPE))
@@ -237,6 +247,7 @@ class ScreenTimeService : Service() {
     override fun onDestroy() {
         endConfiguration()
         running = null
+        ArchiveSync.stop()
         runCatching { installations.closeApprovedPlay() }
         updateStores(close = true)
         handler.removeCallbacks(wake)

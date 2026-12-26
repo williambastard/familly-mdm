@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'archive_option.dart';
 import 'child_messages.dart';
 import 'components.dart';
 import 'device_access.dart';
@@ -956,6 +957,39 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     };
     final managed =
         batch.where(managedPlayRequest).length + managedPeers.length;
+    final sourceChannel = item['channel'] as String?;
+    final group = roster?.assignments[sourceChannel];
+    final eligible =
+        approve &&
+        parent &&
+        online &&
+        sourceChannel != null &&
+        !appStore &&
+        managed == 0 &&
+        item['packageName'] != '' &&
+        item['platform'] != 'ios';
+    final archivePeers = <String>[
+      if (eligible && group != null)
+        for (final device in children)
+          if (device['platform'] == 'android' &&
+              device['managedPlay'] != true &&
+              roster?.assignments[device['channel']] == group &&
+              !batch.any(
+                (request) => request['channel'] == device['channel'],
+              ) &&
+              !peers.contains(device['channel']))
+            device['channel'] as String,
+    ];
+    final others = <String,String>{
+      if (eligible)
+        for (final device in children)
+          if (device['platform'] == 'android' && device['managedPlay'] != true &&
+              !batch.any((r) => r['channel'] == device['channel']) &&
+              !peers.contains(device['channel']) && !archivePeers.contains(device['channel']))
+            device['channel'] as String: device['name'] as String,
+    };
+    var includeAll = false;
+    var archive = false;
     final choice = await prompt(
       Prompt(
         !approve
@@ -978,6 +1012,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
                       '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}'),
         const [],
+        option: eligible
+            ? ArchiveOption(
+                onChanged: (enabled, all) {
+                  archive = enabled;
+                  includeAll = all;
+                },
+                otherDevices: others.values.toList(),
+                devices: [
+                  for (final target in targets) target.toString(),
+                  for (final peer in archivePeers) roster!.names[peer]!,
+                ],
+              )
+            : null,
         action: grouped
             ? "${approve ? 'Autoriser' : 'Refuser'} sur ${targets.length} appareils"
             : approve
@@ -986,7 +1033,37 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       ),
     );
     if (choice == null || !active(started) || !admin || busy) return;
-    if (grouped) {
+    String? archiveKey;
+    if (archive && eligible) {
+      final name = item['packageName'] as String;
+      try {
+        final account = family;
+        if (account?.roster != null) {
+          archiveKey = await _api(account!)
+              .archiveKey(account, includeAll ? 'family' : group ?? sourceChannel, name);
+        } else {
+          final paired = await _familyDevices();
+          archiveKey = pairedArchiveKey(
+            paired.singleWhere((d) => d['channel'] == sourceChannel),
+            name,
+          );
+        }
+      } catch (_) {
+        if (active(started)) {
+          notify('Vérifiez l’association avant de partager une sauvegarde.');
+        }
+        return;
+      }
+      if (!active(started) || !admin || busy || roster?.version != version) {
+        return;
+      }
+    }
+    final recipients = [
+      ...peers,
+      if (archiveKey != null) ...archivePeers,
+      if (archiveKey != null && includeAll) ...others.keys,
+    ];
+    if (grouped || recipients.isNotEmpty) {
       setState(() => busy = true);
       final failed = <String>[];
       try {
@@ -1008,6 +1085,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               'channel': request['channel'],
               'id': request['id'],
               'approve': approve,
+              'archiveKey': ?archiveKey,
             });
             if (approve) approved ??= request;
           } on PlatformException {
@@ -1015,7 +1093,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           }
         }
         // Never propagate an unconfirmed decision (e.g. another parent refused).
-        for (final peer in peers) {
+        for (final peer in recipients) {
           if (!active(started) || !admin) return;
           try {
             if (approved != null) {
@@ -1024,18 +1102,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 'from': approved['channel'],
                 'id': approved['id'],
                 'managed': managedPeers.contains(peer),
+                'archiveKey': ?archiveKey,
               });
               continue;
             }
           } on PlatformException {
             // Report the affected device and continue with the other peers.
           }
-          failed.add(roster!.names[peer]!);
+          failed.add(others[peer] ?? roster?.names[peer] ?? 'Appareil');
         }
         if (active(started)) {
           notify(
             failed.isEmpty
-                ? 'Décision envoyée aux ${targets.length} appareils.'
+                ? 'Décision envoyée aux ${batch.length + recipients.length} appareils.'
                 : 'Décision à vérifier pour ${failed.join(', ')}.',
           );
         }
@@ -1051,6 +1130,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'id': item['id'],
         'approve': approve,
         if (parent) 'channel': item['channel'],
+        'archiveKey': ?archiveKey,
       });
     }
   }
@@ -1514,9 +1594,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (!parent &&
         !ios &&
         item['source'] == 'play' &&
-        item['status'] == 'approved' &&
+        (item['status'] == 'approved' || item['status'] == 'installed') &&
         !managedPlayRequest(item)) {
-      if (item['playAction'] == 'open') {
+      if (item['playAction'] == 'open' || item['playAction'] == 'check') {
         return () => execute('openApprovedPlay', {'id': item['id']});
       }
       if (item['playAction'] == 'renew' && childHome && guarded) {
@@ -2097,6 +2177,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ? ValueKey((item['channel'], item['id']))
               : ValueKey(item['id']),
           openPlay: playListing(item),
+          installArchive:
+              !parent && !ios && guarded && item['archiveAction'] != null
+              ? item['archiveAction'] == 'pick'
+                  ? () => execute('pick', {'packageName': item['packageName']})
+                  : () => execute('installArchive', {'id': item['id']})
+              : null,
           checkDelivery:
               parent &&
                   online &&

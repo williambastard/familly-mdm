@@ -11,7 +11,9 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
+import apk_archive
 import families
 import managed_play
 import push
@@ -211,6 +213,10 @@ class Mailboxes:
                 PRIMARY KEY(message, device)
             );
             CREATE INDEX IF NOT EXISTS next_job ON jobs(due);
+            CREATE TABLE IF NOT EXISTS poll_alerts (
+                device INTEGER PRIMARY KEY REFERENCES devices(seq) ON DELETE CASCADE,
+                pending INTEGER NOT NULL, expires REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS channel_auth (
                 channel TEXT PRIMARY KEY, credential BLOB NOT NULL, touched REAL NOT NULL
             );
@@ -250,6 +256,7 @@ class Mailboxes:
         self.db.execute("DELETE FROM messages WHERE written <= ?", (now - TTL,))
         self.db.execute("DELETE FROM devices WHERE touched <= ?", (now - SUBSCRIPTION_TTL,))
         self.db.execute("DELETE FROM jobs WHERE expires <= ?", (now,))
+        self.db.execute("DELETE FROM poll_alerts WHERE expires <= ?", (now,))
 
     def expire(self):
         with self.lock, self.db:
@@ -258,18 +265,12 @@ class Mailboxes:
             self.families.expire(now)
 
     def register(self, channel, device, body, providers):
-        if body == "redis:poll":
-            try:
-                if self.notifier is None or not self.notifier.ping():
-                    return 503
-            except Exception:
-                return 503
         with self.lock, self.db:
             if body == "off":
                 self.db.execute("DELETE FROM devices WHERE channel=? AND id=?", (channel, device))
                 return 204
             if body == "redis:poll":
-                # Each polling parent has its own queue, even on a shared channel.
+                # Keep the original protocol and existing device registrations.
                 provider, token = "redis", device
             elif not push.REGISTRATION.fullmatch(body):
                 return 400
@@ -294,8 +295,9 @@ class Mailboxes:
                     return 429
             # A token registered again after a reinstall must not produce duplicate alerts.
             self.db.execute(
-                "DELETE FROM devices WHERE channel=? AND id<>? AND provider=? AND token=?",
-                (channel, device, provider, token),
+                "DELETE FROM devices WHERE channel=? AND "
+                "((id<>? AND provider=? AND token=?) OR (id=? AND provider<>?))",
+                (channel, device, provider, token, device, provider),
             )
             self.db.execute("""
                 INSERT INTO devices(channel, id, provider, token, touched) VALUES(?,?,?,?,?)
@@ -318,7 +320,7 @@ class Mailboxes:
                 if self.managed and channel in self.managed.bindings:
                     self.managed.record(channel, message_id, text, prior, approval, now)
                 if prior:
-                    return [] if prior[0] == text else None
+                    return prior[0] == text
             self.position += 1
             # Waiters cannot read until this transaction releases the lock. Wake
             # for replacements too, since an earlier envelope can be invalid.
@@ -328,26 +330,29 @@ class Mailboxes:
                 (text, now, self.position, box, message_id),
             )
             if changed.rowcount:
-                return []  # Replacements wake subscribers without another installation alert.
+                return True  # Replacements wake subscribers without another installation alert.
             seq = self.db.execute(
                 "INSERT INTO messages(box,id,body,written,position) VALUES(?,?,?,?,?)",
                 (box, message_id, text, now, self.position),
             ).lastrowid
-            devices = []
             if direction == "requests" and message_id not in REPORTS:
                 unanswered = self.db.execute(
                     "SELECT 1 FROM messages WHERE box=? AND id=?",
                     (channel + "/answers", message_id),
                 ).fetchone() is None
-                if self.notifier is not None and unanswered:
-                    devices = self.db.execute(
-                        "SELECT id FROM devices WHERE channel=? AND provider='redis'", (channel,)
-                    ).fetchall()
-                self.db.execute("""
-                    INSERT INTO jobs(message, device, due, expires)
-                    SELECT ?,seq,?,? FROM devices WHERE channel=? AND provider<>'redis'
-                    AND NOT EXISTS (SELECT 1 FROM messages WHERE box=? AND id=?)
-                """, (seq, now, now + 3600, channel, channel + "/answers", message_id))
+                if unanswered:
+                    # The former Redis lists only contained the marker "request".
+                    # Commit each bounded per-device count with the encrypted request.
+                    self.db.execute("""
+                        INSERT INTO poll_alerts(device, pending, expires)
+                        SELECT seq,1,? FROM devices WHERE channel=? AND provider='redis'
+                        ON CONFLICT(device) DO UPDATE SET
+                            pending=min(pending+1,?), expires=excluded.expires
+                    """, (now + TTL, channel, MAX_PER_BOX))
+                    self.db.execute("""
+                        INSERT INTO jobs(message, device, due, expires)
+                        SELECT ?,seq,?,? FROM devices WHERE channel=? AND provider<>'redis'
+                    """, (seq, now, now + 3600, channel))
             elif direction == "answers":
                 self.db.execute("""
                     DELETE FROM jobs WHERE message IN
@@ -361,14 +366,14 @@ class Mailboxes:
                 DELETE FROM messages WHERE seq IN
                 (SELECT seq FROM messages ORDER BY position DESC LIMIT -1 OFFSET ?)
             """, (MAX_TOTAL,))
-            return devices
+            return True
 
     def put(self, box, message_id, text, approval=None):
         try:
-            devices = self._store(box, message_id, text, approval)
+            stored = self._store(box, message_id, text, approval)
         except managed_play.Rejected as error:
             return error.args[0]
-        if devices is None:
+        if not stored:
             return 409
         if approval:
             self.managed.wake.set()
@@ -382,15 +387,6 @@ class Mailboxes:
                 self.notifier.publish("familly:sync:" + channel + "/requests", "changed")
         except Exception:
             print("Publication Redis indisponible, message enregistré.", file=sys.stderr)
-        for (device,) in devices:
-            key = f"familly:push:{channel}:{device}"
-            try:
-                self.notifier.rpush(key, "request")
-                self.notifier.ltrim(key, -32, -1)
-                self.notifier.expire(key, TTL)
-            except Exception:
-                print("Redis indisponible, demande enregistrée sans alerte Android.", file=sys.stderr)
-                break
         return 204
 
     def get(self, box):
@@ -471,9 +467,14 @@ class Mailboxes:
             self.db.close()
 
     def poll(self, channel, device):
-        if self.notifier is None:
-            return None
-        return self.notifier.lpop(f"familly:push:{channel}:{device}")
+        with self.lock, self.db:
+            consumed = self.db.execute("""
+                UPDATE poll_alerts SET pending=pending-1
+                WHERE pending>0 AND expires>? AND device=(
+                    SELECT seq FROM devices WHERE channel=? AND id=? AND provider='redis'
+                )
+            """, (self.clock(), channel, device))
+            return "request" if consumed.rowcount else None
 
     def deliver_one(self, providers):
         # Only the single sender calls this method. Do not hold the lock during I/O.
@@ -661,22 +662,78 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(error.args[0])
         self.reply(self.server.boxes.put(channel + "/answers", identifier, answer, approval))
 
+    def handle_archive(self, route):
+        _, slot, upload, index = route.groups()
+        if self.command not in ("GET", "PUT"):
+            return self.reply(405)
+        if "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers:
+            return self.reply(400)
+        content_type = "application/json" if upload is None else "application/octet-stream"
+        if upload is not None:
+            index = int(index)
+        if self.command == "PUT":
+            size = self.body_size(content_type, apk_archive.MAX_JSON if upload is None else apk_archive.MAX_CHUNK)
+            if size is None:
+                return
+            if not size:
+                return self.reply(400)
+        elif self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+            return self.reply(400)
+
+        # Bound both buffering and slow clients. No network I/O under the archive lock.
+        archives = self.server.archives
+        if not archives.transfers.acquire(blocking=False):
+            return self.reply(429)
+        try:
+            if self.command == "GET":
+                body = archives.get(slot, upload, index)
+                return self.reply(200, body, content_type) if body is not None else self.reply(404)
+            data = bytearray()
+            deadline = time.monotonic() + 120
+            while len(data) < size:
+                block = self.rfile.read1(min(65536, size - len(data)))
+                if not block:
+                    return self.reply(400)
+                if time.monotonic() >= deadline:
+                    return self.reply(408)
+                data.extend(block)
+            if upload is not None:
+                return self.reply(archives.put_chunk(slot, upload, index, data))
+            try:
+                publication = apk_archive.decode(data)
+            except (ValueError, RecursionError):
+                return self.reply(400)
+            return self.reply(archives.publish(slot, publication))
+        except sqlite3.Error as error:
+            return self.reply(507 if getattr(error, "sqlite_errorname", "") == "SQLITE_FULL" else 503)
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+        finally:
+            archives.transfers.release()
+
     def handle_message(self):
         if self.path.startswith("/v1/families/"):
             return self.handle_family()
         screen = SCREEN_ROUTE.fullmatch(self.path)
-        if self.command == "DELETE" and not screen:
+        archive = apk_archive.ROUTE.fullmatch(self.path)
+        if self.command == "DELETE" and not screen and not archive:
             return self.reply(501)
         subscribe = SUBSCRIBE.fullmatch(self.path) if self.command == "GET" else None
         managed = managed_play.ROUTE.fullmatch(self.path)
-        route = managed or subscribe or ROUTE.fullmatch(self.path)
+        route = archive or managed or subscribe or ROUTE.fullmatch(self.path)
         if not screen and not route:
             return self.reply(404)
         channel = screen[1] if screen else route[1]
         auth = self.headers.get_all("Authorization", [])
+        # A bad slot secret must not register a new channel or reserve upload space.
+        if archive and auth and not apk_archive.authorized(archive[2], self.headers):
+            return self.reply(403)
         authorized = len(auth) == 1 and auth[0].isascii() and self.server.authorize(channel, auth[0])
         if not authorized:
             return self.reply(401)
+
+        if archive:
+            return self.handle_archive(archive)
 
         if managed:
             return self.handle_managed_play(managed[1], managed[2])
@@ -750,6 +807,7 @@ class Relay(ThreadingHTTPServer):
         self.authorization = "Bearer " + token if token else None
         self.screens = ScreenFrames()
         self.boxes = Mailboxes(database=database, notifier=notifier, managed=managed)
+        self.archives = apk_archive.Archives(database)
         self.providers = providers or {}
         self.wake = threading.Event()
         self.stopping = False
@@ -769,6 +827,7 @@ class Relay(ThreadingHTTPServer):
 
     def serve_forever(self, poll_interval=0.5):
         self.boxes.expire()
+        self.archives.collector.start()
         if self.boxes.managed:
             self.boxes.managed.thread.start()
         if self.providers:
@@ -785,11 +844,61 @@ class Relay(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
+        self.archives.close()
         self.boxes.close()
 
     def service_actions(self):
         self.screens.expire()
         self.boxes.expire()
+
+
+SQLITE_DB = Path("/var/lib/sqlite/push.sqlite3")
+LEGACY_DB = Path("/data/push.sqlite3")
+
+
+def _on_volume(database):
+    # Docker bind mounts can share a device number with the container root.
+    # Check the innermost mount, including a possible tmpfs inside the volume.
+    mount, kind = Path("/"), None
+    with open("/proc/self/mounts", encoding="utf-8", errors="replace") as mounts:
+        for line in mounts:
+            _, target, fs, *_ = line.split()
+            path = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), target))
+            if path in database.parents and len(path.parts) >= len(mount.parts):
+                mount, kind = path, fs
+    return mount != Path("/") and kind not in {"tmpfs", "ramfs"}
+
+
+def database_path():
+    """Resolve the server's SQLite file before accepting family registrations."""
+    configured = os.environ.get("FAMILLY_RELAY_DB")
+    require_volume = os.environ.get("FAMILLY_RELAY_REQUIRE_VOLUME") == "1"
+    if configured is None and not require_volume:
+        directory = Path.home() / ".local" / "share" / "familly-mdm"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return directory / "push.sqlite3"
+    if not configured or not configured.strip() or configured == ":memory:":
+        raise ValueError("FAMILLY_RELAY_DB doit désigner un fichier SQLite persistant.")
+    database = Path(configured).resolve()
+    if require_volume:
+        # Older images defaulted to /data even when Coolify mounted SQLite
+        # elsewhere. Keep a custom path, and never fall back to the image layer.
+        if database in (SQLITE_DB, LEGACY_DB):
+            if _on_volume(SQLITE_DB):
+                if LEGACY_DB.is_file() and not SQLITE_DB.exists():
+                    raise ValueError(
+                        "Base existante dans /data. Copiez-la dans /var/lib/sqlite "
+                        "avant de démarrer le relais."
+                    )
+                return SQLITE_DB
+            if LEGACY_DB.is_file() and _on_volume(LEGACY_DB):
+                return LEGACY_DB
+        if not _on_volume(database):
+            raise ValueError(
+                "Stockage du relais non persistant. Montez le volume SQLite dans "
+                "/var/lib/sqlite et conservez la base existante avant de redéployer."
+            )
+    return database
 
 
 if __name__ == "__main__":
@@ -798,7 +907,8 @@ if __name__ == "__main__":
     token = os.environ.get("FAMILLY_RELAY_TOKEN", "")
     try:
         os.umask(0o077)
-        database = os.environ.get("FAMILLY_RELAY_DB", ":memory:")
+        database = database_path()
+        print(f"Base SQLite du relais : {database}", flush=True)
         redis_url = os.environ.get("FAMILLY_RELAY_REDIS_URL", "")
         notifier = None
         if redis_url and redis is not None:
@@ -808,9 +918,9 @@ if __name__ == "__main__":
                     socket_timeout=1, retry=Retry(NoBackoff(), 0),
                 )
             except ValueError:
-                print("Configuration Redis invalide, alertes Android désactivées.", file=sys.stderr)
+                print("Configuration Redis invalide, synchronisation locale.", file=sys.stderr)
         elif redis_url:
-            print("Dépendance Redis absente, alertes Android désactivées.", file=sys.stderr)
+            print("Dépendance Redis absente, synchronisation locale.", file=sys.stderr)
         managed = managed_play.configured(os.environ.get("FAMILLY_MANAGED_PLAY_FILE"), database)
         with Relay((host, port), token, push.configured_providers(), database, notifier, managed) as relay:
             relay.serve_forever()

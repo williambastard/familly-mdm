@@ -82,6 +82,7 @@ class AppRequest extends StatelessWidget {
     this.decide,
     this.share,
     this.openPlay,
+    this.installArchive,
     this.checkDelivery,
     this.limited = false,
   });
@@ -89,6 +90,7 @@ class AppRequest extends StatelessWidget {
   final void Function(bool)? decide;
   final VoidCallback? share;
   final VoidCallback? openPlay;
+  final VoidCallback? installArchive;
   final VoidCallback? checkDelivery;
   final bool limited;
 
@@ -258,24 +260,37 @@ class AppRequest extends StatelessWidget {
                   'Accord donné. Si un téléchargement est nécessaire, l’enfant peut toucher « Installer » dans Google Play.',
                 ),
               if (openPlay != null &&
-                  item['status'] == 'approved' &&
-                  item['child'] == null)
+                  item['child'] == null &&
+                  item['playAction'] == 'open' &&
+                  installArchive == null)
                 FilledButton.icon(
                   onPressed: openPlay,
-                  icon: const Icon(Icons.shop_rounded),
-                  label: Text(
-                    item['playAction'] == 'renew'
-                        ? 'Redemander l’accord'
-                        : 'Ouvrir Google Play',
-                  ),
+                  icon: const Icon(Icons.download_rounded),
+                  label: const Text('Installer'),
                 )
               else if (openPlay != null)
                 TextButton.icon(
                   onPressed: openPlay,
                   icon: const Icon(Icons.open_in_new),
-                  label: const Text('Vérifier la fiche dans Google Play'),
+                  label: Text(switch (item['playAction']) {
+                    'renew' => 'Redemander l’accord',
+                    'open' => 'Ouvrir Google Play',
+                    'check' => 'Vérifier les mises à jour sur Google Play',
+                    _ => 'Vérifier la fiche dans Google Play',
+                  }),
                 ),
             ],
+            if (item['archiveMessage'] case final String message) Text(message),
+            if (installArchive != null)
+              FilledButton.icon(
+                onPressed: installArchive,
+                icon: const Icon(Icons.download_rounded),
+                label: Text(
+                  item['archiveAction'] == 'update'
+                      ? 'Installer la mise à jour'
+                      : 'Installer',
+                ),
+              ),
             if (fdroidRequest(item))
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),

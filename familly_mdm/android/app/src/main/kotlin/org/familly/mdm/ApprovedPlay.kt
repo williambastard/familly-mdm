@@ -52,26 +52,66 @@ internal object ApprovedPlay {
 
     private fun boot(context: Context) = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 
-    private fun deadline(row: Map<String, Any>, boot: Int): Long {
+    private fun deadline(row: Map<String, Any>, boot: Int, version: String): Long {
+        if (row["playFor"] != null && row["playFor"] != version) return SystemClock.elapsedRealtime() + WINDOW_MS
         val saved = row["playUntil"] as? String ?: return SystemClock.elapsedRealtime() + WINDOW_MS
         if (boot < 0 || !saved.startsWith("$boot:")) return 0L
         return saved.substringAfter(':').toLongOrNull() ?: 0L
     }
 
     private fun approved(row: Map<String, Any>, name: String) =
-        row["source"] == "play" && row["delivery"] == null && row["status"] == "approved" &&
+        row["source"] == "play" && row["delivery"] == null && row["status"] in setOf("approved", "installed") &&
             PlayStore.validPackage(name) && row["sha256"] == PlayStore.digest(name)
 
-    // Derive UI actions from the newest request per package. Never trust a client-supplied name.
+    @Suppress("DEPRECATION")
+    private fun installed(context: Context, name: String): Long? = try {
+        val pm = context.packageManager
+        val info = pm.getPackageInfo(name, 0)
+        check(info.applicationInfo?.enabled == true && !pm.isPackageSuspended(name))
+        info.longVersionCode
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    // Only the most recent request for a package may offer an action. Query Android
+    // again when the screen opens, including after a manual uninstall or update.
     fun history(context: Context, rows: List<Map<String, Any>>, admin: Boolean): List<Map<String, Any>> {
         val seen = mutableSetOf<String>()
         val boot = boot(context)
+        val updates = FamilyPolicy(context).automaticUpdates.allowed
         return rows.map { row ->
             val name = row["packageName"] as String
-            if (!seen.add(name) || !approved(row, name) || name in GoogleSupervision.packages && !admin) row
-            else if (deadline(row, boot) <= SystemClock.elapsedRealtime())
-                row + mapOf("playAction" to "renew", "message" to "Le délai d’installation est écoulé.")
-            else row + mapOf("playAction" to "open", "message" to "Touche « Installer » dans les cinq minutes après la première ouverture.")
+            if (!seen.add(name) || !PlayStore.validPackage(name) || row["delivery"] != null ||
+                row["status"] !in setOf("approved", "installed") ||
+                name in GoogleSupervision.packages && !admin) return@map row
+            val result = row.toMutableMap()
+            val local = runCatching { installed(context, name) }.getOrElse { return@map row }
+            val missing = local == null
+            val archive = ArchiveSync.status(context, row["id"] as String)
+            result["status"] = if (missing) "approved" else "installed"
+            if (archive != null) {
+                result["archiveMessage"] = archive.second
+                if (archive.first > (local ?: 0L) && (missing || updates || admin)) {
+                    result["archiveAction"] = if (missing) "install" else "update"
+                }
+            }
+            if (approved(row, name)) {
+                if (missing || updates || admin) {
+                    val expired = deadline(row, boot, local?.toString() ?: "missing") <= SystemClock.elapsedRealtime()
+                    if (!expired) result["playAction"] = if (missing) "open" else "check"
+                    else if (missing && result["archiveAction"] == null) result["playAction"] = "renew"
+                }
+                result["message"] = when {
+                    result["playAction"] == "renew" -> "Le délai d’installation est écoulé."
+                    !missing -> "Version installée · $local"
+                    result["archiveAction"] != null -> "Application absente de ce téléphone."
+                    else -> "Touche « Installer » dans le Play Store dans les cinq minutes après ouverture."
+                }
+            } else if (missing) {
+                result["message"] = if (archive == null) "Application absente. Demande à nouveau son APK."
+                    else "Application absente de ce téléphone."
+            }
+            result
         }
     }
 
@@ -88,7 +128,12 @@ internal object ApprovedPlay {
         check(rows.first { it["packageName"] == name } === row && approved(row, name) &&
             (admin || name !in GoogleSupervision.packages)) { "Cette demande n’est plus autorisée." }
         val boot = boot(app)
-        val until = deadline(row, boot)
+        val installed = installed(app, name)
+        check(installed == null || admin || FamilyPolicy(app).automaticUpdates.allowed) {
+            "Demande à ton parent d’autoriser les mises à jour."
+        }
+        val version = installed?.toString() ?: "missing"
+        val until = deadline(row, boot, version)
         check(until > SystemClock.elapsedRealtime()) { "Le délai est écoulé. Demande à nouveau l’accord." }
         val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$name"))
             .setPackage(PlayStore.STORE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -102,7 +147,7 @@ internal object ApprovedPlay {
         if (waiting == id) waiting = null
         policy.openApprovedPlay(id, name, until) {
             check(ready(app)) { "Google Play est indisponible pour le moment." }
-            queue.startPlayWindow(id, "$boot:$until")
+            queue.startPlayWindow(id, "$boot:$until", version)
             app.startActivity(view)
         }
     }

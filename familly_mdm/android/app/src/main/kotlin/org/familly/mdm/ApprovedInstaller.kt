@@ -210,6 +210,9 @@ class ApprovedInstaller(private val context: Context) {
     private fun finish(id: String, success: Boolean, message: String) {
         queue.transition(id, "installing", if (success) "installed" else "failed", message)
         sessions.edit().remove(id).apply()
+        if (success) queue.list().firstOrNull { it["id"] == id }?.let {
+            ArchiveSync.changed(context, it["packageName"] as String)
+        }
     }
 }
 

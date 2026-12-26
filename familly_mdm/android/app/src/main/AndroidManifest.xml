@@ -72,6 +72,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <receiver android:name=".ArchiveResultReceiver" android:exported="false"/>
         <receiver android:name=".InstallResultReceiver" android:exported="false"/>
         <receiver android:name=".PlayInstallGateReceiver" android:exported="false">
             <intent-filter>

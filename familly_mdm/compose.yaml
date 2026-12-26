@@ -23,20 +23,17 @@ services:
     build:
       context: ./relay
     restart: unless-stopped
-    depends_on:
-      familly-redis:
-        condition: service_healthy
     environment:
       FAMILLY_RELAY_HOST: 0.0.0.0
-      FAMILLY_RELAY_DB: /data/push.sqlite3
-      FAMILLY_RELAY_REDIS_URL: redis://familly-redis:6379/0
+      FAMILLY_RELAY_DB: /var/lib/sqlite/push.sqlite3
+      FAMILLY_RELAY_REDIS_URL: ${FAMILLY_RELAY_REDIS_URL:-}
       FAMILLY_APNS_TEAM_ID: ${FAMILLY_APNS_TEAM_ID:-}
       FAMILLY_APNS_KEY_FILE: ${FAMILLY_APNS_KEY_FILE:-}
       FAMILLY_APNS_KEY_ID: ${FAMILLY_APNS_KEY_ID:-}
       FAMILLY_APNS_SANDBOX_KEY_FILE: ${FAMILLY_APNS_SANDBOX_KEY_FILE:-}
       FAMILLY_APNS_SANDBOX_KEY_ID: ${FAMILLY_APNS_SANDBOX_KEY_ID:-}
     volumes:
-      - relay-data:/data
+      - relay-data:/var/lib/sqlite
     expose:
       - "8080"
     read_only: true
@@ -49,6 +46,7 @@ services:
     user: "65534:65534"
 
   familly-redis:
+    profiles: ["redis"]
     image: redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]

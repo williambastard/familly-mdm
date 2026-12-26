@@ -43,7 +43,7 @@ class _Relay {
       }
       family = body;
       familyId = id;
-      version = 1;
+      version = body['version'] ?? 1;
       return {};
     }
     if (family == null || familyId != id) {
@@ -386,6 +386,52 @@ void main() {
   );
 
   testWidgets(
+    'Un parent peut restaurer son code et ses groupes avec sa copie locale',
+    (tester) async {
+      final relay = _Relay();
+      final api = FamilyApi(
+        defaultFamilyServer,
+        _code,
+        transport: relay.transport,
+      );
+      final devices = [
+        {..._device, 'name': 'Maison'},
+      ];
+      final first = await api.create('Camille', devices);
+      final grouped = await api.edit(
+        first,
+        (r) => r.editGroup(null, 'Lou', {_device['channel']!}),
+      );
+      final phone = _Phone()
+        ..created = true
+        ..devices = devices
+        ..saved = grouped.save();
+      final key = await api.verifyInvitation();
+      relay.family = null;
+      await phone.start(tester, relay, parent: true);
+      await _tap(tester, 'Téléphones');
+      await _tap(tester, 'Restaurer le code Famille');
+      await _tap(tester, 'Annuler');
+      expect(relay.family, isNull);
+      await _tap(tester, 'Restaurer le code Famille');
+      await _tap(tester, 'Restaurer');
+      expect(phone.saved, grouped.save());
+      expect(phone.calls, isNot(contains('familyWrite')));
+      expect(await api.verifyInvitation(), key);
+      expect(
+        (await api.refresh(first)).roster!.toJson(),
+        grouped.roster!.toJson(),
+      );
+      expect(find.text('Restaurer le code Famille'), findsNothing);
+      await _tap(tester, 'Code Famille');
+      expect(
+        tester.widget<PairingQrCode>(find.byType(PairingQrCode)).code,
+        _code,
+      );
+    },
+  );
+
+  testWidgets(
     'Le parent confirme le remplacement d’une famille disparue sans perdre ses groupes',
     (tester) async {
       final relay = _Relay();
@@ -545,6 +591,7 @@ void main() {
       await _tap(tester, 'Téléphones');
       expect(find.text('Pas de réseau.'), findsOneWidget);
       expect(find.text('Créer un code Famille'), findsNothing);
+      expect(find.text('Restaurer le code Famille'), findsNothing);
       final saved = relay.family;
       relay.unavailable = false;
       relay.family = null;

@@ -718,6 +718,11 @@ class MainActivity : FlutterActivity() {
                 error("Le temps d’écran est épuisé.")
             }
             when (call.method) {
+                "installArchive" -> {
+                    check(foreground === this && policy.owner && policy.enabled) { "Installation indisponible." }
+                    ArchiveSync.manual(applicationContext, string("id"))
+                    return Unit
+                }
                 "openApprovedPlay" -> {
                     check(foreground === this && policy.owner && policy.enabled) { "Fiche indisponible." }
                     ApprovedPlay.open(applicationContext, string("id"), admin = auth.unlocked)
@@ -844,8 +849,8 @@ class MainActivity : FlutterActivity() {
                 "sync" -> remote.syncParent(call.argument<String>("channel"))
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
-                "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
-                "shareApproval" -> remote.shareApproval(string("channel"), string("from"), string("id"), bool("managed"))
+                "respond" -> remote.respond(string("channel"), string("id"), bool("approve"), call.argument("archiveKey"))
+                "shareApproval" -> remote.shareApproval(string("channel"), string("from"), string("id"), bool("managed"), call.argument("archiveKey"))
                 "managedPlayStatus" -> remote.managedPlayStatus(string("channel"), string("id"))
                 "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
                 "inviteScreen" -> remote.inviteScreen(string("channel"))

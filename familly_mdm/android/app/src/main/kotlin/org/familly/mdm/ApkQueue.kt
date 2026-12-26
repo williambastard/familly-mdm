@@ -110,7 +110,9 @@ class ApkQueue(private val context: Context) {
         value.take(80).replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), "").trim()
 
     fun list(): List<Map<String, Any>> = store.list()
-    internal fun startPlayWindow(id: String, deadline: String) = store.startPlayWindow(id, deadline)
+    internal fun startPlayWindow(id: String, deadline: String, version: String) =
+        store.startPlayWindow(id, deadline, version)
+    internal fun acceptArchive(row: Map<String, Any>) = store.acceptArchive(row)
     fun submitPlay(name: String, target: String? = null) = store.submitPlay(name, target)
     internal fun acceptGroup(listing: GroupListing) = store.acceptGroup(listing)
     internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
@@ -175,6 +177,17 @@ internal class ApkStore(private val directory: File) {
         val row = listing.row() + mapOf("status" to "approved", "message" to message)
         saveHistory(listOf(row) + rows)
         true
+    }
+
+    // A group APK has a separate authenticated grant, not a Play listing or a local import.
+    fun acceptArchive(row: Map<String, Any>) = synchronized(indexLock) {
+        val rows = list()
+        if (rows.any { it["id"] == row["id"] }) return@synchronized
+        check(directory.isDirectory || directory.mkdirs())
+        val latest = rows.firstOrNull { it["packageName"] == row["packageName"] }
+        if (latest != null && (latest["status"] !in terminal ||
+            latest["createdAt"] as Long >= row["createdAt"] as Long)) return@synchronized
+        saveHistory(listOf(row + ("status" to "approved")) + rows)
     }
 
     // Resolve only the exact Play listing, including a request left pending by an
@@ -329,12 +342,14 @@ internal class ApkStore(private val directory: File) {
                         (row["delivery"] == FamilyLink.MANAGED_PLAY && to == "failed")
                     else -> false
                 }
+                from == "approved" && row["archiveGroup"] == "true" -> to == "installed"
                 from == "pending" -> to == "installing" || to == "denied" || to == "failed"
                 from == "installing" -> to == "installed" || to == "failed"
                 else -> false
             }
             if (!valid) return false
-            rows[position] = rows[position] + mapOf("status" to to, "message" to message.take(240))
+            val old = if (to == "installed") row - "playUntil" - "playFor" else row
+            rows[position] = old + mapOf("status" to to, "message" to message.take(240))
             saveHistory(rows)
             if (to in terminal) File(directory, "$id.apk").delete()
             true
@@ -342,15 +357,15 @@ internal class ApkStore(private val directory: File) {
 
     // Keep the first deadline on the approved row, including after leaving Play.
     // Returning to the listing must never grant another five minutes.
-    fun startPlayWindow(id: String, deadline: String) = synchronized(indexLock) {
+    fun startPlayWindow(id: String, deadline: String, version: String) = synchronized(indexLock) {
         val rows = list().toMutableList()
         val index = rows.indexOfFirst { it["id"] == id }
         check(index >= 0)
         val row = rows[index]
-        check(row["status"] == "approved" && row["source"] == "play" && row["delivery"] == null &&
+        check(row["status"] in setOf("approved", "installed") && row["source"] == "play" && row["delivery"] == null &&
             rows.take(index).none { it["packageName"] == row["packageName"] })
-        if (row["playUntil"] == null) {
-            rows[index] = row + ("playUntil" to deadline)
+        if (row["playUntil"] == null || row["playFor"] != null && row["playFor"] != version) {
+            rows[index] = row + mapOf("playUntil" to deadline, "playFor" to version)
             save(rows)
         } else check(row["playUntil"] == deadline)
     }
