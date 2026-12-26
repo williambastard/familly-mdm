@@ -7,6 +7,9 @@ typedef RowData = Map<Object?, Object?>;
 bool managedPlayRequest(RowData item) =>
     item['source'] == 'play' && item['delivery'] == 'managed-play';
 
+bool fdroidRequest(RowData item) =>
+    item['source'] == null && item['apkOrigin'] == 'fdroid';
+
 List<RowData> rows(Object? value) => (value as List? ?? []).cast<RowData>();
 
 const _statuses = {
@@ -80,6 +83,7 @@ class AppRequest extends StatelessWidget {
     this.share,
     this.openPlay,
     this.checkDelivery,
+    this.prepareApk,
     this.limited = false,
   });
   final RowData item;
@@ -87,6 +91,7 @@ class AppRequest extends StatelessWidget {
   final VoidCallback? share;
   final VoidCallback? openPlay;
   final VoidCallback? checkDelivery;
+  final VoidCallback? prepareApk;
   final bool limited;
 
   @override
@@ -265,6 +270,26 @@ class AppRequest extends StatelessWidget {
                   ),
                 ),
             ],
+            if (prepareApk != null) ...[
+              const Text(
+                'Tu peux rechercher et télécharger une version F-Droid. Ton parent devra approuver ce nouveau fichier.',
+              ),
+              TextButton.icon(
+                onPressed: prepareApk,
+                icon: const Icon(Icons.download_outlined),
+                label: const Text('Rechercher sur F-Droid'),
+              ),
+            ],
+            if (fdroidRequest(item))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  item['status'] == 'pending'
+                      ? 'APK F-Droid vérifié et prêt. Installation automatique dès l’accord du parent.'
+                      : 'Source du fichier · F-Droid',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
             DefaultTextStyle.merge(
               style: const TextStyle(color: Color(0xff52627b), fontSize: 13),
               child: Wrap(

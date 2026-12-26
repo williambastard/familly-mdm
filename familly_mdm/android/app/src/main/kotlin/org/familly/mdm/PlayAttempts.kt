@@ -26,8 +26,12 @@ class PlayAttemptService : AccessibilityService() {
         private fun prefs(context: Context) = context.getSharedPreferences("device", MODE_PRIVATE)
         fun consented(context: Context) = prefs(context).getBoolean("playClicks", false)
 
+        fun catalogConsent(context: Context) = consented(context) &&
+            prefs(context).getBoolean("preparePlayApk", false)
+
         fun consent(context: Context, enabled: Boolean) {
-            check(prefs(context).edit().putBoolean("playClicks", enabled).commit())
+            check(prefs(context).edit().putBoolean("playClicks", enabled)
+                .putBoolean("preparePlayApk", enabled).commit())
         }
 
         fun enabled(context: Context) = consented(context) &&
@@ -68,6 +72,13 @@ class PlayAttemptService : AccessibilityService() {
             }
             if (!policy.guarded) return@execute
             val message = try {
+                if (name.isNotEmpty() && catalogConsent(context) &&
+                    FdroidRequests.start(context, name, fromClick = true)) {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(context, "Recherche de l’application sur F-Droid…", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
                 ApkQueue(context).submitPlay(name)
                 if (name.isEmpty()) "Tentative enregistrée. Partage la fiche avec Familly MDM pour demander l’accord."
                 else "Demande Google Play enregistrée."

@@ -121,14 +121,15 @@ struct ParentInbox: Codable {
   // Decode only request metadata. A request cannot set a local decision or sent flag.
   private struct Request: Codable {
     let id, packageName, label, version, status, sha256, signerSha256: String
-    let source, delivery, managedTarget: String?
+    let source, delivery, managedTarget, apkOrigin: String?
     let createdAt, size: Int64
 
     var valid: Bool {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      guard (delivery == nil) == (managedTarget == nil),
+      guard apkOrigin == nil || (apkOrigin == "fdroid" && source == nil && delivery == nil),
+        (delivery == nil) == (managedTarget == nil),
         status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
       if let delivery {
@@ -171,6 +172,7 @@ struct ParentInbox: Codable {
       // Managed approvals can only be delivered through the authenticated relay route.
       if groupStore == nil && (request.delivery == nil || approved != true) { result["answer"] = answer }
       result["source"] = request.source
+      result["apkOrigin"] = request.apkOrigin
       result["delivery"] = request.delivery
       return result
     }
@@ -785,7 +787,7 @@ struct ParentInbox: Codable {
     let request = Request(id: UUID().uuidString.lowercased(), packageName: source.packageName,
       label: source.label, version: "", status: "pending", sha256: source.sha256, signerSha256: "",
       source: store, delivery: managed ? "managed-play" : nil, managedTarget: phone.managedTarget,
-      createdAt: issued, size: 0)
+      apkOrigin: nil, createdAt: issued, size: 0)
     guard request.valid else { throw Self.invalid }
     var body: [String: Any] = ["id": request.id, "sha256": request.sha256, "approve": true,
       "issued": issued, "groupStore": store, "packageName": request.packageName]

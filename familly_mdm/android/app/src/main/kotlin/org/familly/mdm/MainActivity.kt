@@ -600,6 +600,7 @@ class MainActivity : FlutterActivity() {
         if (resultCode != RESULT_OK || uri == null || ScreenTime.allowedDuringTimeout(this) != null) result.success(false)
         else run(result) {
             val id = queue.submit(uri, name)
+            if (name != null) FdroidRequests.dismiss(name)
             if (name != null && sharedPackage == name) sharedPackage = ""
             if (installer.tryUpdate(id)) return@run "updating"
             PlaySyncJob.refresh(applicationContext)
@@ -644,6 +645,7 @@ class MainActivity : FlutterActivity() {
             "playClicks" to (admin && policy.owner && PlayAttemptService.enabled(this)),
             "playConsent" to (admin && policy.owner && PlayAttemptService.consented(this)),
             "managedPlay" to managedPlay,
+            "fdroid" to if (!admin && !parent && policy.owner) FdroidRequests.snapshot() else emptyMap(),
             "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
             "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
@@ -720,6 +722,7 @@ class MainActivity : FlutterActivity() {
             }
             when (call.method) {
                 "dismissPlay" -> {
+                    call.argument<String>("packageName")?.let { FdroidRequests.dismiss(it) }
                     sharedPackage = ""
                     return Unit
                 }
@@ -748,7 +751,13 @@ class MainActivity : FlutterActivity() {
                         sharedPackage = ""
                         return "alreadyUpdatable"
                     }
+                    if (!managed && call.argument<Boolean>("prepareApk") == true &&
+                        FdroidRequests.start(applicationContext, name)) {
+                        sharedPackage = ""
+                        return "preparing"
+                    }
                     queue.submitPlay(name, target)
+                    FdroidRequests.dismiss(name)
                     sharedPackage = ""
                     PlaySyncJob.refresh(applicationContext)
                     return Unit

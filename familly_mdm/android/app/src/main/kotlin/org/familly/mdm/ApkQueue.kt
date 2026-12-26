@@ -2,8 +2,10 @@ package org.familly.mdm
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import org.json.JSONArray
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
@@ -12,6 +14,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.zip.ZipFile
 
 class ApkQueue(private val context: Context) {
     private val store = ApkStore(File(context.noBackupFilesDir, "requests"))
@@ -23,7 +26,7 @@ class ApkQueue(private val context: Context) {
                 checkNotNull(context.contentResolver.openInputStream(uri)) {
                     "Impossible d’ouvrir ce fichier."
                 }
-            }, expectedPackage, ::inspect)
+            }, expectedPackage) { inspect(it) }
         } catch (e: IOException) {
             throw IllegalStateException("Import impossible. Vérifiez le fichier et l’espace disponible.", e)
         } catch (e: SecurityException) {
@@ -31,19 +34,38 @@ class ApkQueue(private val context: Context) {
         }
     }
 
+    internal fun submitFdroid(apk: File, release: FdroidRelease, stillAllowed: () -> Boolean): String =
+        store.submit(apk::inputStream, release.packageName, stillAllowed) { file, digest ->
+            // Check the private copy before letting Android parse anything from the archive.
+            require(file.length() == release.size && digest == release.sha256) {
+                "La taille ou l’empreinte de l’APK ne correspond pas au catalogue F-Droid."
+            }
+            inspect(file, release) + ("apkOrigin" to "fdroid")
+        }
+
     @Suppress("DEPRECATION")
-    private fun inspect(file: File): Map<String, String> {
+    private fun inspect(file: File, release: FdroidRelease? = null): Map<String, String> {
         val manager = context.packageManager
         val info = requireNotNull(
             manager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
         ) { "Choisissez un APK complet avec une signature valide." }
-        val signer = requireNotNull(info.signingInfo?.apkContentsSigners?.firstOrNull()) {
+        val signers = info.signingInfo?.apkContentsSigners
+        val signer = requireNotNull(signers?.firstOrNull()) {
             "La signature de cette application est introuvable."
         }
+        val signerSha256 = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hex()
         require(info.packageName != context.packageName) {
             "Le gestionnaire familial ne peut pas se mettre à jour par ce canal."
         }
         val app = requireNotNull(info.applicationInfo) { "Application illisible." }
+        if (release != null) {
+            require(info.packageName == release.packageName && info.longVersionCode == release.versionCode &&
+                signers?.size == 1 && signerSha256 == release.signer) {
+                "Le paquet, la version ou le certificat de l’APK ne correspond pas au catalogue F-Droid."
+            }
+            require(app.minSdkVersion <= Build.VERSION.SDK_INT && app.flags and ApplicationInfo.FLAG_TEST_ONLY == 0 &&
+                supportsDeviceAbi(file)) { "Cette version F-Droid est incompatible avec ce téléphone." }
+        }
         app.sourceDir = file.path
         app.publicSourceDir = file.path
 
@@ -68,8 +90,19 @@ class ApkQueue(private val context: Context) {
             "packageName" to info.packageName,
             "label" to clean(label.toString()).ifBlank { info.packageName },
             "version" to clean(info.versionName.orEmpty()).ifBlank { info.longVersionCode.toString() },
-            "signerSha256" to MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hex(),
+            "signerSha256" to signerSha256,
         )
+    }
+
+    private fun supportsDeviceAbi(file: File): Boolean = ZipFile(file).use { archive ->
+        val nativeLibrary = Regex("""lib/([^/]+)/[^/]+\.so""")
+        var hasNativeLibraries = false
+        for (entry in archive.entries()) {
+            val match = nativeLibrary.matchEntire(entry.name) ?: continue
+            hasNativeLibraries = true
+            if (match.groupValues[1] in Build.SUPPORTED_ABIS) return@use true
+        }
+        !hasNativeLibraries
     }
 
     // Both strings come from an untrusted manifest. Remove line breaks and bidi controls.
@@ -196,6 +229,13 @@ internal class ApkStore(private val directory: File) {
         open: () -> InputStream,
         expectedPackage: String? = null,
         inspect: (File) -> Map<String, String>,
+    ) = submit(open, expectedPackage, { true }) { file, _ -> inspect(file) }
+
+    fun submit(
+        open: () -> InputStream,
+        expectedPackage: String?,
+        stillAllowed: () -> Boolean,
+        inspect: (File, String) -> Map<String, String>,
     ) = synchronized(importLock) {
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
         val active = list().filter { it["status"] !in terminal }
@@ -219,7 +259,7 @@ internal class ApkStore(private val directory: File) {
                     hash
                 }
             }
-            val metadata = inspect(file)
+            val metadata = inspect(file, digest)
             require(expectedPackage == null || metadata["packageName"] == expectedPackage) {
                 "Cet APK ne correspond pas à la fiche Google Play partagée."
             }
@@ -232,6 +272,7 @@ internal class ApkStore(private val directory: File) {
                 require(rows.none {
                     it["packageName"] == request["packageName"] && it["status"] !in terminal
                 }) { "Une demande est déjà en cours pour cette application." }
+                check(stillAllowed()) { "Les demandes d’installation ne sont plus autorisées." }
                 save(listOf(request) + rows)
             }
             id

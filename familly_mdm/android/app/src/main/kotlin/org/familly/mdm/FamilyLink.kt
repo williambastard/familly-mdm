@@ -320,6 +320,13 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val ordinary = runCatching { open("request", token) }.getOrNull()
         val request = ordinary ?: open("managed-play-request", token)
         require(request.has("delivery") == (ordinary == null)) { invalid }
+        if (request.has("apkOrigin")) {
+            require(request.opt("apkOrigin") == "fdroid" && !request.has("source") &&
+                !request.has("delivery") && PlayStore.validPackage(request.optString("packageName")) &&
+                targetDigest.matches(request.optString("sha256")) &&
+                targetDigest.matches(request.optString("signerSha256")) &&
+                request.optLong("size") in 1..200L * 1024 * 1024) { invalid }
+        }
         require(request.opt("status") == "pending") { invalid }
         managedPackage(request)?.let { name ->
             // Only listing metadata crosses into the inbox. Local publish state is private to this parent.

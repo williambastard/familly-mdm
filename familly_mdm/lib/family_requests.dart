@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 typedef _Request = Map<Object?, Object?>;
 typedef _Application = ({
   String source,
+  bool fdroid,
   String name,
   String digest,
   String signer,
@@ -73,6 +74,7 @@ _Application? _application(_Request row, String? platform) {
   }
   return (
     source: source,
+    fdroid: row['apkOrigin'] == 'fdroid',
     name: name,
     digest: digest,
     signer: signer,
@@ -122,7 +124,7 @@ List<List<Map<Object?, Object?>>> groupRequests(
 /// Devices with their own requests keep their own IDs. Only a verified store
 /// listing can give another device an approval without a local request.
 List<String> additionalApprovalChannels(
-  List<_Request> batch,
+  List<Map<Object?, Object?>> batch,
   Map<String, String> groupByChannel,
   Map<String, String> platformByChannel,
 ) {

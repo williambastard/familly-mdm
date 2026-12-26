@@ -387,8 +387,9 @@ class _EntryFormState extends State<EntryForm> {
                   parent: parent,
                   selected: widget.parentChoice == parent,
                   onTap: () {
-                    if (widget.parentChoice != parent)
+                    if (widget.parentChoice != parent) {
                       widget.onRoleChanged(parent);
+                    }
                   },
                 ),
               ),
