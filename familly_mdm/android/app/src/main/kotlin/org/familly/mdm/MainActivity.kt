@@ -777,7 +777,15 @@ class MainActivity : FlutterActivity() {
                 }
                 "request" -> return remote.request(string("id"))
                 "applyAnswer" -> return remote.receiveAnswer(string("token").trim())
-                "sync" -> return remote.syncChild()
+                "sync" -> {
+                    try {
+                        remote.syncChild()
+                    } finally {
+                        if (!call.hasArgument("channel") && policy.enabled)
+                            ArchiveSync.refreshAll(applicationContext)
+                    }
+                    return Unit
+                }
             }
         }
         // No Flutter state, caller-supplied role or Intent can grant an admin session.

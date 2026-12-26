@@ -364,7 +364,9 @@ class FamilyPolicy(private val context: Context) {
 
     private fun markPlayInstalled(id: String, name: String) {
         if (name in GoogleSupervision.packages) restoreGoogleSupervision(name)
-        else ApkQueue(context).transition(id, "approved", "installed", "Installée depuis Google Play.")
+        else if (ApkQueue(context).transition(id, "approved", "installed", "Installée depuis Google Play.")) {
+            ArchiveSync.changed(context, name)
+        }
     }
 
     internal fun closeApprovedPlay() = synchronized(FamilyPolicy::class.java) {

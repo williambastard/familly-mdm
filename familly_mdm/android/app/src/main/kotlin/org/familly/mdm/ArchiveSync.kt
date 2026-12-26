@@ -23,7 +23,7 @@ internal object ArchiveSync {
     private val callbacks = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var timer: ScheduledFuture<*>? = null
-    private val active = mutableSetOf<String>()
+    private val work = ArchiveWork()
     private const val INTERVAL = 15 * 60_000L
     private fun prefs(context: Context) = context.getSharedPreferences("apk_archives", Context.MODE_PRIVATE)
     private fun refresh() = main.post { MainActivity.foreground?.requestsChanged() }
@@ -65,7 +65,7 @@ internal object ArchiveSync {
             if (row["sha256"] != grant.optString("sha256") ||
                 row["signerSha256"] != grant.optString("archiveSigner") ||
                 (row["source"] == "play") != grant.optString("archiveSigner").isEmpty()) continue
-            // A group peer can read an archive but cannot seed it from its own existing app.
+            // Revalidate the exact approval and origin again before every transfer.
             check(p.edit().putString("token:$id", answer).putString("server:$id", relay.server)
                 .putString("app:$name", id).putLong("since:$id", System.currentTimeMillis()).commit())
             changed(context, name)
@@ -76,6 +76,7 @@ internal object ArchiveSync {
     fun start(context: Context) {
         if (timer != null) return
         val app = context.applicationContext
+        refreshAll(app)
         timer = worker.scheduleWithFixedDelay({
             runCatching {
                 val p = prefs(app)
@@ -85,7 +86,7 @@ internal object ArchiveSync {
                     if (now >= p.getLong("next:$id", 0L)) enqueue(app, key.removePrefix("app:"), id)
                 }
             }
-        }, 0, 15, TimeUnit.SECONDS)
+        }, 15, 15, TimeUnit.SECONDS)
     }
 
     @Synchronized
@@ -94,9 +95,20 @@ internal object ArchiveSync {
         timer = null
     }
 
+    // The mailbox may be unchanged when a new archive arrives. Check the
+    // archives themselves when the child synchronizes or the service restarts.
+    fun refreshAll(context: Context) {
+        val app = context.applicationContext
+        val p = prefs(app)
+        for (key in p.all.keys.filter { it.startsWith("app:") }) {
+            val id = p.getString(key, null) ?: continue
+            enqueue(app, key.removePrefix("app:"), id)
+        }
+    }
+
     fun changed(context: Context, name: String) {
         val id = prefs(context).getString("app:$name", null) ?: return
-        enqueue(context.applicationContext, name, id)
+        enqueue(context.applicationContext, name, id, changed = true)
     }
 
     fun removed(context: Context, name: String) {
@@ -135,8 +147,8 @@ internal object ArchiveSync {
         refresh()
     }
 
-    private fun enqueue(context: Context, name: String, id: String, auth: AdminAuth? = null) {
-        if (!synchronized(active) { active.add(id) }) {
+    private fun enqueue(context: Context, name: String, id: String, auth: AdminAuth? = null, changed: Boolean = false) {
+        if (!work.begin(id, changed)) {
             check(auth == null) { "Une synchronisation est déjà en cours." }
             return
         }
@@ -146,13 +158,18 @@ internal object ArchiveSync {
                 if (!p.contains("token:$id")) return@execute
                 p.edit().putLong("next:$id", System.currentTimeMillis() + INTERVAL).apply()
                 synchronize(context, name, id, auth)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 if (p.contains("token:$id")) {
-                    message(context, id, "Synchronisation impossible. Vérifie la connexion, la signature et la compatibilité.")
+                    message(context, id, when (error) {
+                        is ArchiveIssue -> error.explanation
+                        is java.io.IOException -> "Transfert interrompu. Vérifie la connexion au relais. Nouvelle tentative prévue."
+                        else -> "Android n’a pas pu vérifier cette application. Nouvelle tentative prévue."
+                    })
                     p.edit().putLong("next:$id", System.currentTimeMillis() + 120_000L).apply()
                 }
             } finally {
-                synchronized(active) { active.remove(id) }
+                if (work.finish(id) && p.getString("app:$name", null) == id)
+                    enqueue(context, name, id)
             }
         }
     }
@@ -177,38 +194,50 @@ internal object ArchiveSync {
         val server = remote.relay.server
         val token = p.getString("token:$id", null) ?: return
         val grant = link.archiveGrant(token, stored = true)
-        val peer = grant.has("groupStore")
+        val groupStore = grant.optString("groupStore")
         fun allowed() = p.getString("app:$name", null) == id && p.getString("server:$id", null) == server &&
             remote.linked && remote.local().channel == link.channel && remote.relay.configured &&
             remote.relay.server == server && policy.enabled && current(context, name, id) != null
         if (!allowed() || grant.getString("packageName") != name || grant.getString("id") != id) return
         val key = grant.getString("archiveKey").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val client = ApkArchiveClient(server, link, key)
+        val client = ApkArchiveClient(server, link, key, remote.relay)
         val installer = ArchiveInstaller(context)
-        val local = installer.installed(name)
+        val local = try {
+            installer.installed(name)
+        } catch (_: Exception) {
+            throw ArchiveIssue("Android empêche l’accès à cette application. Vérifie qu’elle est activée et autorisée.")
+        }
         val known = p.getLong("version:$id", 0L)
         val signer = p.getString("signer:$id", null) ?: grant.optString("archiveSigner")
         if (local != null) {
-            check(signer.isEmpty() || local.signer == signer)
+            if (signer.isNotEmpty() && local.signer != signer)
+                throw ArchiveIssue("La signature installée diffère de celle de l’application autorisée.")
             p.edit().putBoolean("seen:$id", true).apply()
         }
         val latest = client.latest()
         if (!allowed()) return
         if (latest != null) {
-            check(latest.name == name && latest.version >= known &&
-                (signer.isEmpty() || latest.signer == signer) && (local == null || local.signer == latest.signer))
+            if (latest.name != name || latest.version < known ||
+                signer.isNotEmpty() && latest.signer != signer || local != null && local.signer != latest.signer)
+                throw ArchiveIssue("Version ou signature de la sauvegarde incompatible avec cette application.")
             p.edit().putLong("version:$id", latest.version).putString("signer:$id", latest.signer).apply()
         }
         val now = System.currentTimeMillis()
-        if (local != null && local.version > (latest?.version ?: 0L) && (!peer || latest != null)) {
+        if (local != null && local.version > (latest?.version ?: 0L) &&
+            canSupplyArchive(groupStore, latest != null, local.installedAt, grant.getLong("issued"))) {
             // A Play approval never authorizes an arbitrary APK with the same package name.
             if (row["source"] == "play") {
-                check(StoreUpdateWindow(context).installedFromPlay(name) ||
-                    local.signer == signer && known > 0 && installedByFamilly(context, name))
+                if (!StoreUpdateWindow(context).installedFromPlay(name) &&
+                    !(local.signer == signer && known > 0 && installedByFamilly(context, name)))
+                    throw ArchiveIssue("La provenance Google Play de cette installation n’a pas pu être confirmée.")
             } else {
                 check(local.signer == row["signerSha256"] && row["status"] == "installed")
             }
-            check(local.version >= known && local.files.sumOf { it.length() } <= 512L * 1024 * 1024)
+            check(local.version >= known)
+            if (local.files.isEmpty() || local.files.any { !it.isFile || !it.canRead() || it.length() <= 0 })
+                throw ArchiveIssue("Android ne permet pas de lire tous les APK de cette application.")
+            if (local.files.size > 128 || local.files.sumOf { it.length() } > 512L * 1024 * 1024)
+                throw ArchiveIssue("La sauvegarde dépasse la limite de 512 Mio ou de 128 fichiers.")
             message(context, id, "Sauvegarde chiffrée en cours…")
             check(allowed())
             if (client.upload(local) { allowed() && installer.installed(name) == local }) {
@@ -221,9 +250,14 @@ internal object ArchiveSync {
             return
         }
         if (latest == null) {
-            if (now - p.getLong("since:$id", now) < 20 * 60_000L)
-                p.edit().putLong("next:$id", now + 15_000).apply()
-            message(context, id, if (peer) "En attente de la sauvegarde du premier appareil."
+            val age = now - p.getLong("since:$id", now)
+            val delay = when {
+                age < 20 * 60_000L -> 15_000L
+                age < 24 * 60 * 60_000L -> 60_000L
+                else -> INTERVAL
+            }
+            p.edit().putLong("next:$id", now + delay).apply()
+            message(context, id, if (groupStore.isNotEmpty()) "En attente de la sauvegarde du premier appareil."
                 else "La sauvegarde commencera après l’installation.")
             return
         }
@@ -243,12 +277,20 @@ internal object ArchiveSync {
                 message(context, id, if (update) "Mise à jour disponible." else "Sauvegarde disponible.")
             return
         }
-        if (!policy.enabled || !ScreenTimeService.monitoring || ScreenTimeService.configuring ||
-            ScreenTime.allowedDuringTimeout(context) != null || row["status"] == "installing") {
+        val waiting = when {
+            !policy.enabled || !ScreenTimeService.monitoring -> "Sauvegarde disponible. En attente du contrôle familial."
+            ScreenTimeService.configuring -> "Sauvegarde disponible. Installation après la configuration."
+            ScreenTime.allowedDuringTimeout(context) != null -> "Sauvegarde disponible. Installation au retour du temps d’écran."
+            row["status"] == "installing" -> "Une installation est déjà en cours."
+            else -> null
+        }
+        if (waiting != null) {
+            message(context, id, waiting)
             p.edit().putLong("next:$id", now + 30_000).apply()
             return
         }
-        check(context.cacheDir.usableSpace > 2 * latest.size + 32L * 1024 * 1024)
+        if (context.cacheDir.usableSpace <= 2 * latest.size + 32L * 1024 * 1024)
+            throw ArchiveIssue("Espace insuffisant pour télécharger et installer la sauvegarde sur cet appareil.")
         val temp = File(context.cacheDir, "restore-${UUID.randomUUID()}")
         try {
             message(context, id, "Téléchargement de la sauvegarde…")
@@ -297,8 +339,16 @@ internal object ArchiveSync {
                 } else {
                     if (status == PackageInstaller.STATUS_PENDING_USER_ACTION)
                         runCatching { context.packageManager.packageInstaller.abandonSession(session) }
-                    edit.putLong("failed:$id", p.getLong("installing:$id", 0L)).apply()
-                    message(context, id, "Installation refusée par Android. Vérifie la compatibilité ou utilise Google Play.")
+                    if (status == PackageInstaller.STATUS_FAILURE_STORAGE || status == PackageInstaller.STATUS_FAILURE_ABORTED ||
+                        status == PackageInstaller.STATUS_FAILURE) {
+                        edit.remove("failed:$id").putLong("next:$id", System.currentTimeMillis() + 120_000L).apply()
+                        message(context, id, if (status == PackageInstaller.STATUS_FAILURE_STORAGE)
+                            "Espace insuffisant sur cet appareil. Libère de la place pour la prochaine tentative."
+                            else "Installation interrompue par Android. Nouvelle tentative prévue.")
+                    } else {
+                        edit.putLong("failed:$id", p.getLong("installing:$id", 0L)).apply()
+                        message(context, id, "Installation refusée par Android. Vérifie la compatibilité ou utilise Google Play.")
+                    }
                 }
                 refresh()
             } catch (error: Exception) {

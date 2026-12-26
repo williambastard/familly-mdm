@@ -110,7 +110,9 @@ L’objet de publication contient exactement `version` (entier positif signé su
 | Transferts HTTP d’archives | 4 à la fois, lectures et écritures confondues |
 | Fichier SQLite des archives | 9 Gio au maximum, hors journaux et base principale |
 
-Les envois incomplets expirent 24 heures après le premier morceau. Le nettoyage s’exécute au démarrage puis à intervalles d’une minute. La version publiée reste disponible jusqu’à son remplacement. La suppression d’une association ne purge pas cette archive. Aucune route de suppression d’archive n’est exposée.
+Les envois incomplets expirent 24 heures après le premier morceau. Le nettoyage s’exécute au démarrage puis à intervalles d’une minute. Si les trois places d’un même emplacement sont occupées, une nouvelle tentative peut remplacer l’envoi incomplet le moins récemment actif après cinq minutes d’inactivité. Chaque morceau accepté, y compris la reprise à l’identique, relance ce délai de cinq minutes. Si les trois envois sont encore actifs, le relais renvoie 429.
+
+La version publiée reste disponible jusqu’à son remplacement par une version complète plus récente. La suppression d’une association ne purge pas cette archive. Aucune route de suppression d’archive n’est exposée.
 
 En cas de réponse **403**, vérifiez la preuve d’archive. Après un **409** ou la disparition d’un morceau en cours de lecture, relisez la version publiée avant de reprendre le transfert. Un **429** indique un plafond de transferts, d’envois, d’emplacements ou de versions. Un **507** indique un quota de stockage atteint ou un manque d’espace. Surveillez aussi l’espace libre du volume. Pour accepter un morceau, le relais réserve, en plus de sa taille, 128 Mio et deux fois la taille de la plus grande archive, en tenant compte de l’envoi en cours. Cette marge sert aux journaux et à la réorganisation de SQLite.
 

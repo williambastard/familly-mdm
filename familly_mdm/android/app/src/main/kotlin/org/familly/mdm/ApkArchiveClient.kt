@@ -25,6 +25,7 @@ internal data class ArchiveRelease(
     val version: Long,
     val signer: String,
     val files: List<File>,
+    val installedAt: Long = 0L,
 )
 
 internal data class ArchiveInfo(
@@ -37,7 +38,10 @@ internal data class ArchiveInfo(
 
 /** One random 32-byte secret per family and package. Only a separate derived
  * credential goes to the relay, along with public transfer metadata. */
-internal class ApkArchiveClient(val server: String, val link: FamilyLink, val secret: ByteArray) {
+internal class ApkArchiveClient(
+    private val server: String, private val link: FamilyLink, private val secret: ByteArray,
+    private val relay: FamilyRelay,
+) {
     private companion object {
         const val CHUNK = 4 * 1024 * 1024
         const val MAX_CHUNKS = 128
@@ -309,7 +313,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
             connection.connectTimeout = 10_000
             connection.readTimeout = 30_000
             connection.requestMethod = if (body == null) "GET" else "PUT"
-            connection.setRequestProperty("Authorization", "Familly ${link.relayCredential}")
+            connection.setRequestProperty("Authorization", relay.authorization(server, link.relayCredential))
             connection.setRequestProperty("X-Familly-Archive", archiveHeader)
             connection.setRequestProperty("Accept-Encoding", "identity")
             connection.setRequestProperty("Accept", type)
@@ -332,7 +336,7 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
                 if (status == 409) return null
                 if (status == 201 || status == 204) return ByteArray(0)
             } else if (path.isEmpty() && status == 404) return null
-            check(body == null && status == 200) { "Transfert d’application refusé (HTTP $status)." }
+            if (body != null || status != 200) throw archiveHttpIssue(status)
             val max = expected ?: MAX_ROOT
             val declared = connection.contentLengthLong
             check(connection.contentType?.substringBefore(';')?.trim() == type &&
@@ -354,6 +358,8 @@ internal class ApkArchiveClient(val server: String, val link: FamilyLink, val se
             check(used > 0 && (declared == -1L || declared == used.toLong()) &&
                 (expected == null || used == expected)) { INVALID }
             return if (used == max) result else result.copyOf(used)
+        } catch (e: ArchiveIssue) {
+            throw e
         } catch (e: InterruptedIOException) {
             throw e
         } catch (_: IOException) {

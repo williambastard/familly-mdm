@@ -40,6 +40,12 @@ class FamilyRelay internal constructor(
     val server: String get() = credentials()?.base ?: DEFAULT_ORIGIN
     val configured: Boolean get() = file.isFile && credentials() != null
 
+    internal fun authorization(server: String, auth: String): String {
+        val config = checkNotNull(credentials())
+        check(config.base == server)
+        return config.secret?.let { "Bearer $it" } ?: "Familly $auth"
+    }
+
     /** Enrolling on the default relay must also persist an explicit configuration. */
     internal fun configureFamily(server: String?, beforeSwitch: () -> Unit = {}): Boolean {
         val target = requireNotNull(baseUrl(server?.trim() ?: this.server)) {

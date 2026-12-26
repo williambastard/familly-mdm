@@ -60,12 +60,12 @@ internal class ArchiveInstaller(private val context: Context) {
         check(pm.getApplicationInfo(name, 0).sourceDir == app.sourceDir) {
             "L’application a changé pendant la vérification."
         }
-        val files = listOf(File(app.sourceDir)) + app.splitSourceDirs.orEmpty().map { File(it) }
-        check(files.size == 1 + info.splitNames.orEmpty().size &&
-            files.all { it.isFile && it.canRead() && it.length() > 0 }) {
-            "Les fichiers APK installés ne sont pas tous accessibles."
-        }
-        return ArchiveRelease(name, info.longVersionCode, info.signer(), files)
+        // Reading the installed files is necessary only on the sending device.
+        // Android can restrict reads while still permitting a signed update.
+        val splits = app.splitSourceDirs.orEmpty()
+        val files = if (app.sourceDir == null || splits.size != info.splitNames.orEmpty().size)
+            emptyList() else listOf(File(app.sourceDir)) + splits.map { File(it) }
+        return ArchiveRelease(name, info.longVersionCode, info.signer(), files, info.firstInstallTime)
     }
 
     @Suppress("DEPRECATION")

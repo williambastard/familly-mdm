@@ -31,6 +31,8 @@ MAX_INCOMPLETE = 64
 MAX_INCOMPLETE_PER_SLOT = 3
 MAX_VERSIONS_PER_SLOT = 4096
 TTL = 24 * 60 * 60
+# Allow a full 120-second chunk transfer and a retry before recycling a slot.
+IDLE_ON_SATURATION = 5 * 60
 
 
 def authorized(slot, headers):
@@ -77,7 +79,7 @@ class Archives:
             PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS uploads (
                 slot TEXT NOT NULL, upload TEXT NOT NULL, started REAL NOT NULL,
-                size INTEGER NOT NULL, version INTEGER, publication BLOB,
+                size INTEGER NOT NULL, version INTEGER, publication BLOB, last_activity REAL,
                 PRIMARY KEY(slot,upload)
             ) WITHOUT ROWID;
             CREATE UNIQUE INDEX IF NOT EXISTS current_release ON uploads(slot)
@@ -92,6 +94,13 @@ class Archives:
                 FOREIGN KEY(slot,upload) REFERENCES uploads(slot,upload) ON DELETE CASCADE
             );
         """)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not any(row[1] == "last_activity" for row in self.db.execute("PRAGMA table_info(uploads)")):
+                # The old schema recorded only the first chunk. Give transfers
+                # already in progress a full grace period during the upgrade.
+                self.db.execute("ALTER TABLE uploads ADD COLUMN last_activity REAL")
+                self.db.execute("UPDATE uploads SET last_activity=? WHERE version IS NULL", (self.clock(),))
         page = self.db.execute("PRAGMA page_size").fetchone()[0]
         self.db.execute(f"PRAGMA max_page_count={9 * 1024 * MIB // page}")
         self.stopping = threading.Event()
@@ -156,12 +165,27 @@ class Archives:
                     SELECT data=? FROM pieces WHERE slot=? AND upload=? AND idx=?
                 """, (body, slot, upload, index)).fetchone()
                 if prior:
-                    return 204 if prior[0] else 409
+                    if not prior[0]:
+                        return 409
+                    self.db.execute("UPDATE uploads SET last_activity=? WHERE slot=? AND upload=?",
+                                    (now, slot, upload))
+                    return 204
             count, used, local = self.db.execute("""
                 SELECT count(*),coalesce(sum(size),0),coalesce(sum(slot=?),0)
                 FROM uploads WHERE version IS NULL
             """, (slot,)).fetchone()
-            if not current and (count >= MAX_INCOMPLETE or local >= MAX_INCOMPLETE_PER_SLOT):
+            stale = None
+            if not current and local >= MAX_INCOMPLETE_PER_SLOT:
+                stale = self.db.execute("""
+                    SELECT upload,size FROM uploads
+                    WHERE slot=? AND version IS NULL AND coalesce(last_activity,started)<=?
+                    ORDER BY coalesce(last_activity,started),started,upload LIMIT 1
+                """, (slot, now - IDLE_ON_SATURATION)).fetchone()
+                if not stale:
+                    return 429
+                count -= 1
+                used -= stale[1]
+            if not current and count >= MAX_INCOMPLETE:
                 return 429
             if used + len(body) > MAX_TEMPORARY:
                 return 507
@@ -176,12 +200,17 @@ class Archives:
                 except OSError:
                     return 503
             if not current:
+                # Only discard the idle staging data if its replacement can
+                # actually be stored. Deleting its chunks is part of this commit.
+                if stale:
+                    self.db.execute("DELETE FROM uploads WHERE slot=? AND upload=? AND version IS NULL",
+                                    (slot, stale[0]))
                 self.db.execute("""
                     INSERT INTO uploads(slot,upload,started,size) VALUES(?,?,?,0)
                 """, (slot, upload, now))
             self.db.execute("INSERT INTO pieces VALUES(?,?,?,?)", (slot, upload, index, body))
-            self.db.execute("UPDATE uploads SET size=size+? WHERE slot=? AND upload=?",
-                            (len(body), slot, upload))
+            self.db.execute("UPDATE uploads SET size=size+?,last_activity=? WHERE slot=? AND upload=?",
+                            (len(body), now, slot, upload))
             return 201
 
     def publish(self, slot, data):
