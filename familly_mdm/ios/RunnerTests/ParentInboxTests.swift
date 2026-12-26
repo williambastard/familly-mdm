@@ -254,6 +254,26 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertTrue(inbox.requests.isEmpty)
   }
 
+  func testScreenInvitationAndReplyAreBoundToOneRequest() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    let key = Data(0..<16)
+    let request = try inbox.screenInvitation(channel: channel)
+    let next = try inbox.screenInvitation(channel: channel)
+    XCTAssertNotEqual(request.id, next.id)
+    let body = try ParentInbox.open(request.message, channel: channel, key: key, purpose: "screen-invite")
+    XCTAssertEqual(body["id"] as? String, request.id)
+    XCTAssertNotNil(body["issued"] as? Int64)
+    XCTAssertThrowsError(try inbox.screenInvitation(channel: "unknown"))
+    for accepted in [false, true] {
+      let reply = try ParentInbox.seal(["id": request.id, "accepted": accepted], channel: channel,
+        key: key, purpose: "screen-reply")
+      let messages = ["invalid", request.message, reply]
+      XCTAssertEqual(try inbox.screenReply(channel: channel, id: request.id, messages: messages), accepted)
+      XCTAssertNil(try inbox.screenReply(channel: channel, id: next.id, messages: messages))
+    }
+  }
+
   func testScreenFrameInteroperabilityAndExpiry() throws {
     // Independent AES-128-GCM vector. Test nonce 00...0b, key 00...0f, big-endian milliseconds.
     let envelope = try XCTUnwrap(Data(base64Encoded:

@@ -2,7 +2,17 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'kid_art.dart';
 import 'requests.dart';
+
+const _slate = Color(0xff52627b);
+const _title = TextStyle(
+  color: kidInk,
+  fontSize: 22,
+  height: 1.15,
+  fontWeight: FontWeight.w800,
+  letterSpacing: -.55,
+);
 
 class MessageComposer extends StatefulWidget {
   const MessageComposer({
@@ -71,10 +81,23 @@ class _MessageComposerState extends State<MessageComposer> {
     return PopScope(
       canPop: !sending,
       child: AlertDialog(
-        backgroundColor: paper,
+        backgroundColor: Colors.white,
         scrollable: true,
         insetPadding: const EdgeInsets.all(16),
-        title: const Text('Message à l’écran'),
+        titlePadding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        title: const Row(
+          children: [
+            CircleAvatar(
+              backgroundColor: kidLilac,
+              foregroundColor: kidIndigo,
+              child: Icon(Icons.mark_chat_unread_outlined, size: 21),
+            ),
+            SizedBox(width: 12),
+            Expanded(child: Text('Message à l’écran', style: _title)),
+          ],
+        ),
         content: SizedBox(
           width: 400,
           child: Column(
@@ -83,12 +106,20 @@ class _MessageComposerState extends State<MessageComposer> {
               if (widget.devices.length == 1)
                 Row(
                   children: [
-                    const Icon(Icons.smartphone_rounded, color: forest),
+                    const Icon(
+                      Icons.smartphone_rounded,
+                      color: _slate,
+                      size: 19,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         widget.devices.single['name'] as String,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                        style: const TextStyle(
+                          color: kidInk,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -98,7 +129,8 @@ class _MessageComposerState extends State<MessageComposer> {
                   initialValue: recipient,
                   isExpanded: true,
                   decoration: const InputDecoration(
-                    labelText: 'Téléphone destinataire',
+                    labelText: 'Destinataire',
+                    prefixIcon: Icon(Icons.smartphone_rounded, size: 20),
                   ),
                   items: [
                     for (final device in widget.devices)
@@ -114,12 +146,6 @@ class _MessageComposerState extends State<MessageComposer> {
                       ? null
                       : (value) => setState(() => recipient = value),
                 ),
-              const SizedBox(height: 10),
-              Text(
-                selected?['platform'] == 'ios'
-                    ? 'Le message apparaîtra dans Familly dès la prochaine synchronisation de l’iPhone.'
-                    : 'L’enfant verra le message dans Familly ou par-dessus l’application en cours si le téléphone le permet.',
-              ),
               space,
               TextField(
                 controller: input,
@@ -129,6 +155,7 @@ class _MessageComposerState extends State<MessageComposer> {
                 textCapitalization: TextCapitalization.sentences,
                 onChanged: (_) => setState(() => error = null),
                 decoration: InputDecoration(
+                  fillColor: const Color(0xfff8f9ff),
                   labelText: 'Votre message',
                   alignLabelWithHint: true,
                   hintText: 'Je viens te chercher à 17 h.',
@@ -136,7 +163,15 @@ class _MessageComposerState extends State<MessageComposer> {
                   errorText: length > 280 ? '280 caractères maximum' : null,
                 ),
               ),
-              if (input.text.isEmpty)
+              if (input.text.isEmpty) ...[
+                const Text(
+                  'Messages rapides',
+                  style: TextStyle(
+                    color: kidInk,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 Wrap(
                   spacing: 6,
                   children: [
@@ -147,6 +182,15 @@ class _MessageComposerState extends State<MessageComposer> {
                     ])
                       ActionChip(
                         label: Text(text),
+                        backgroundColor: kidLilac,
+                        labelStyle: const TextStyle(
+                          color: kidIndigo,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                        shape: const StadiumBorder(),
+                        side: BorderSide.none,
                         onPressed: sending
                             ? null
                             : () => setState(() {
@@ -160,20 +204,45 @@ class _MessageComposerState extends State<MessageComposer> {
                       ),
                   ],
                 ),
+              ],
               if (error != null)
-                Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                )
+              else if (selected != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    selected['platform'] == 'ios'
+                        ? 'Le message apparaîtra dans Familly à la prochaine synchronisation de l’iPhone. Les bannières dépendent des réglages iOS.'
+                        : 'Sur Android géré, le message s’affiche par-dessus les applications, même en plein jeu. En mode limité, autorisez cet affichage sur le téléphone de l’enfant.',
+                    style: const TextStyle(
+                      color: _slate,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
                 ),
             ],
           ),
         ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(foregroundColor: _slate),
             onPressed: sending ? null : () => Navigator.pop(context),
             child: const Text('Annuler'),
           ),
           FilledButton.icon(
+            style: FilledButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: kidIndigo,
+            ),
             onPressed:
                 selected == null ||
                     input.text.trim().isEmpty ||
@@ -213,100 +282,171 @@ class ChildNoticeDialog extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    backgroundColor: Colors.white,
-    insetPadding: const EdgeInsets.all(18),
-    scrollable: true,
-    title: Text(
-      history
-          ? 'Mes notifications'
-          : items.length > 1
-          ? '${items.length} nouvelles notifications'
-          : _noticeStyle(items.single).title,
-    ),
-    content: SizedBox(
-      width: 390,
+  Widget build(BuildContext context) {
+    final single = !history && items.length == 1;
+    final first = _noticeStyle(items.first);
+    return AlertDialog(
+      backgroundColor: kidPaper,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(18),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32)),
+      scrollable: true,
+      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      contentPadding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+      actionsPadding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+      title: Column(
+        children: [
+          if (single && items.single['kind'] == 'message')
+            const FoxMascot(size: 96)
+          else if (single)
+            CircleAvatar(
+              radius: 32,
+              backgroundColor: first.tint,
+              foregroundColor: first.ink,
+              child: Icon(first.icon, size: 36),
+            )
+          else
+            const Icon(Icons.notifications_rounded, color: kidIndigo, size: 34),
+          const SizedBox(height: 8),
+          Text(
+            history
+                ? 'Mes notifications'
+                : single
+                ? first.title
+                : '${items.length} nouvelles notifications',
+            textAlign: TextAlign.center,
+            style: _title,
+          ),
+          if (single) ...[
+            const SizedBox(height: 5),
+            Text(_date(items.first['issued'] as int), style: _dateStyle),
+          ],
+        ],
+      ),
+      content: SizedBox(
+        width: 390,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final item in items) ...[
+              if (item != items.first) const SizedBox(height: 10),
+              _notice(item, single: single),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        SizedBox(
+          width: 390,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: kidIndigo,
+              foregroundColor: Colors.white,
+              shape: const StadiumBorder(),
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            icon: Icon(history ? Icons.close_rounded : Icons.done_rounded),
+            label: Text(
+              history ? 'Fermer' : 'J’ai lu',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static const _dateStyle = TextStyle(
+    fontSize: 13,
+    color: _slate,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0,
+  );
+
+  Widget _notice(RowData item, {required bool single}) {
+    final style = _noticeStyle(item);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xffeee6da)),
+        borderRadius: BorderRadius.circular(20),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final item in items) ...[
-            if (item != items.first) space,
+          if (!single) ...[
             Row(
               children: [
                 CircleAvatar(
-                  backgroundColor: mint,
-                  foregroundColor: forest,
-                  child: Icon(_noticeStyle(item).icon),
+                  backgroundColor: style.tint,
+                  foregroundColor: style.ink,
+                  child: Icon(style.icon),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (history || items.length > 1)
-                        Text(
-                          _noticeStyle(item).title,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
                       Text(
-                        _date(item['issued'] as int),
-                        style: Theme.of(context).textTheme.bodySmall,
+                        style.title,
+                        style: const TextStyle(
+                          color: kidInk,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
+                      Text(_date(item['issued'] as int), style: _dateStyle),
                     ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: paper,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  item['text'] as String,
-                  style: TextStyle(
-                    fontSize: history ? 17 : 20,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-            ),
+            const SizedBox(height: 10),
           ],
+          Text(
+            item['text'] as String,
+            textAlign: single ? TextAlign.center : TextAlign.start,
+            style: TextStyle(
+              color: kidInk,
+              fontSize: single ? 20 : 17,
+              height: 1.35,
+              fontWeight: single ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
         ],
       ),
-    ),
-    actions: [
-      FilledButton(
-        onPressed: () => Navigator.pop(context, true),
-        child: Text(history ? 'Fermer' : 'J’ai lu'),
-      ),
-    ],
-  );
+    );
+  }
 }
 
-({String title, IconData icon}) _noticeStyle(RowData item) =>
-    switch (item['kind']) {
-      'approved' => (
-        title: 'Demande acceptée',
-        icon: Icons.check_circle_outline_rounded,
-      ),
-      'denied' => (
-        title: 'Demande refusée',
-        icon: Icons.do_not_disturb_alt_rounded,
-      ),
-      'failed' => (
-        title: 'Installation impossible',
-        icon: Icons.error_outline_rounded,
-      ),
-      _ => (
-        title: 'Message de ton parent',
-        icon: Icons.chat_bubble_outline_rounded,
-      ),
-    };
+({String title, IconData icon, Color tint, Color ink}) _noticeStyle(
+  RowData item,
+) => switch (item['kind']) {
+  'approved' => (
+    title: 'Demande acceptée',
+    icon: Icons.check_circle_rounded,
+    tint: const Color(0xffcef5de),
+    ink: const Color(0xff12694e),
+  ),
+  'denied' => (
+    title: 'Demande refusée',
+    icon: Icons.do_not_disturb_alt_rounded,
+    tint: const Color(0xffffe2d9),
+    ink: const Color(0xffa43f38),
+  ),
+  'failed' => (
+    title: 'Installation impossible',
+    icon: Icons.error_outline_rounded,
+    tint: const Color(0xffffe9b9),
+    ink: const Color(0xff87460e),
+  ),
+  _ => (
+    title: 'Message de ton parent',
+    icon: Icons.chat_bubble_rounded,
+    tint: kidLilac,
+    ink: kidIndigo,
+  ),
+};
 
 class ParentOverview extends StatelessWidget {
   const ParentOverview({
@@ -328,77 +468,173 @@ class ParentOverview extends StatelessWidget {
     final count = devices == 1
         ? '1 téléphone associé'
         : '$devices téléphones associés';
-    return DecoratedBox(
+    return Container(
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: forest,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 12, 14, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.family_restroom_rounded,
-                  color: mint,
-                  size: 32,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    count,
-                    style: const TextStyle(
-                      fontSize: 19,
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                if (online)
-                  IconButton(
-                    tooltip: notifications
-                        ? 'Réglages des notifications'
-                        : 'Activer les notifications des demandes',
-                    onPressed: onNotifications,
-                    color: mint,
-                    icon: Icon(
-                      notifications
-                          ? Icons.notifications_active_outlined
-                          : Icons.notifications_off_outlined,
-                    ),
-                  ),
-              ],
-            ),
-            if (!online)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  'Activez le relais familial pour envoyer des messages à distance.',
-                  style: TextStyle(color: Colors.white),
-                ),
-              ),
-            const SizedBox(height: 8),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: mint,
-                foregroundColor: forest,
-              ),
-              icon: Icon(
-                online
-                    ? Icons.chat_bubble_outline_rounded
-                    : Icons.cloud_outlined,
-                size: 20,
-              ),
-              label: Text(
-                online ? 'Envoyer un message' : 'Configurer le relais',
-              ),
-              onPressed: onMessage,
-            ),
-          ],
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [kidInk, Color(0xff333d8b), kidIndigo],
         ),
+        borderRadius: BorderRadius.circular(26),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x233d409a),
+            offset: Offset(0, 7),
+            blurRadius: 16,
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final scaled = MediaQuery.textScalerOf(context).scale(14);
+              final artWidth = (constraints.maxWidth - 58 - scaled * 10).clamp(
+                0.0,
+                116.0,
+              );
+              return Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Ma famille',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 23,
+                            height: 1.15,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -.55,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          count,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            height: 1.25,
+                            color: Color(0xffdee5ff),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (artWidth >= 64)
+                    CustomPaint(
+                      size: Size(artWidth, 56),
+                      painter: const _PaperPlane(),
+                    ),
+                  if (online) ...[
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      tooltip: notifications
+                          ? 'Réglages des notifications'
+                          : 'Activer les notifications des demandes',
+                      onPressed: onNotifications,
+                      style: IconButton.styleFrom(
+                        backgroundColor: const Color(0x22ffffff),
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0x45ffffff)),
+                      ),
+                      icon: Icon(
+                        notifications
+                            ? Icons.notifications_active_outlined
+                            : Icons.notifications_off_outlined,
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+          if (!online)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: Text(
+                'Activez le relais familial pour envoyer des messages à distance.',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: kidIndigo,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            ),
+            icon: Icon(
+              online ? Icons.chat_bubble_outline_rounded : Icons.cloud_outlined,
+              size: 20,
+            ),
+            label: Text(
+              online ? 'Envoyer un message' : 'Configurer le relais',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+            ),
+            onPressed: onMessage,
+          ),
+        ],
       ),
     );
   }
+}
+
+class _PaperPlane extends CustomPainter {
+  const _PaperPlane();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Keep the folds proportional as the available width changes.
+    final scale = size.width / 116;
+    canvas.save();
+    canvas.translate(0, (size.height - 56 * scale) / 2);
+    canvas.scale(scale);
+    final trail =
+        (Path()
+              ..moveTo(3, 35)
+              ..cubicTo(30, 59, 49, 18, 30, 23)
+              ..cubicTo(11, 28, 29, 68, 64, 34))
+            .computeMetrics()
+            .first;
+    final pen = Paint()
+      ..style = PaintingStyle.stroke
+      ..color = const Color(0xc9d2dcff)
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    for (double d = 0; d < trail.length; d += 7) {
+      canvas.drawPath(trail.extractPath(d, d + 2.5), pen);
+    }
+    final fill = Paint();
+    void fold(Offset a, Offset b, Color color) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(109, 4)
+          ..lineTo(a.dx, a.dy)
+          ..lineTo(b.dx, b.dy)
+          ..close(),
+        fill..color = color,
+      );
+    }
+
+    const top = Offset(47, 18);
+    const crease = Offset(66, 27);
+    const tail = Offset(67, 43);
+    const edge = Offset(73, 31);
+    const wing = Offset(90, 50);
+    fold(top, crease, Colors.white);
+    fold(crease, tail, const Color(0xff919bf8));
+    fold(tail, edge, const Color(0xffd9d4ff));
+    fold(edge, wing, const Color(0xffa4e7ff));
+    canvas.drawCircle(const Offset(35, 8), 2.8, fill..color = kidGold);
+    canvas.drawCircle(const Offset(107, 40), 2, fill..color = Colors.white);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PaperPlane oldDelegate) => false;
 }

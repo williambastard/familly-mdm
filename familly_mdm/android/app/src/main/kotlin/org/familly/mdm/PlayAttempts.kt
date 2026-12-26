@@ -6,10 +6,15 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
@@ -94,7 +99,8 @@ class PlaySyncJob : JobService() {
         // All queue and pairing operations use the same serial worker as the app.
         private fun canWatch(context: Context, remote: RemoteApprovals) =
             remote.linked && remote.relay.configured &&
-                (ScreenTime.managed(context) || MainActivity.foreground != null)
+                (ScreenTime.managed(context) || MainActivity.foreground != null ||
+                    Settings.canDrawOverlays(context) && ScreenTime.interactive(context))
 
         private fun pending(context: Context, remote: RemoteApprovals) =
             remote.linked && remote.relay.configured &&
@@ -103,7 +109,31 @@ class PlaySyncJob : JobService() {
 
         // A limited child has no screen-time service to listen while Familly is closed.
         private fun limitedAlerts(context: Context, remote: RemoteApprovals) =
-            remote.linked && remote.relay.configured && !ScreenTime.managed(context) && ChildAlerts.enabled(context)
+            remote.linked && remote.relay.configured && !ScreenTime.managed(context) &&
+                (Settings.canDrawOverlays(context) || ChildAlerts.enabled(context))
+
+        // A limited device has no ScreenTimeService. Resume the live listener while the
+        // process is available and leave the persisted job as a fallback if Android stops it.
+        private var unlockReceiver: BroadcastReceiver? = null
+
+        private fun listenForUnlock(context: Context, enabled: Boolean) {
+            val app = context.applicationContext
+            if (!enabled) {
+                unlockReceiver?.let { app.unregisterReceiver(it) }
+                unlockReceiver = null
+            } else if (unlockReceiver == null) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        ChildAlerts.resumePending(app)
+                        MainActivity.worker.execute { refresh(app) }
+                    }
+                }
+                val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+                if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+                else app.registerReceiver(receiver, filter)
+                unlockReceiver = receiver
+            }
+        }
 
         // Wait off the policy worker. A missed signal is recovered from the mailbox
         // version, which advances here only once all commands were processed.
@@ -169,7 +199,9 @@ class PlaySyncJob : JobService() {
             runCatching {
                 val scheduler = context.getSystemService(JobScheduler::class.java)
                 val scheduled = scheduler.getPendingJob(CHILD_ALERTS_JOB_ID) != null
-                if (!limitedAlerts(context, remote)) {
+                val limited = limitedAlerts(context, remote)
+                listenForUnlock(context, limited && Settings.canDrawOverlays(context))
+                if (!limited) {
                     if (scheduled) scheduler.cancel(CHILD_ALERTS_JOB_ID)
                 } else if (!scheduled) {
                     scheduler.schedule(JobInfo.Builder(CHILD_ALERTS_JOB_ID, ComponentName(context, PlaySyncJob::class.java))
@@ -204,8 +236,8 @@ class PlaySyncJob : JobService() {
             val remote = RemoteApprovals(context)
             val retry = if (params.jobId == CHILD_ALERTS_JOB_ID) {
                 runCatching {
+                    refresh(context)
                     if (limitedAlerts(context, remote)) remote.syncChild(requestsOnly = true)
-                    else context.getSystemService(JobScheduler::class.java).cancel(CHILD_ALERTS_JOB_ID)
                 }
                 false
             } else runCatching {

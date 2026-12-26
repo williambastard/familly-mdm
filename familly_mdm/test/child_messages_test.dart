@@ -58,6 +58,7 @@ void main() {
       'ios': ios,
       'childNotices': notices,
       'childNotifications': false,
+      'childMessageWindow': false,
       'children': [
         if (parent) {'channel': 'phone1', 'name': 'Léo', 'platform': 'android'},
         if (parent && !single)
@@ -91,6 +92,8 @@ void main() {
         case 'requestChildNotifications':
           state['childNotifications'] = true;
           return true;
+        case 'requestChildMessageWindow':
+          return null;
         case 'emergency':
         case 'sync':
           return null;
@@ -199,6 +202,28 @@ void main() {
     },
   );
 
+  testWidgets('Seul un Android enfant en mode limité demande la superposition', (
+    tester,
+  ) async {
+    const title = 'Afficher les messages pendant les jeux';
+    await start(tester);
+    expect(find.text(title), findsNothing);
+    state['owner'] = false;
+    state['guarded'] = false;
+    await changed(tester);
+    await tap(tester, title);
+    expect(calls.single.method, 'requestChildMessageWindow');
+    expect(find.text(title), findsOneWidget);
+    state['childMessageWindow'] = true;
+    await changed(tester);
+    expect(find.text(title), findsNothing);
+    expect(find.text('Activer les notifications'), findsOneWidget);
+    state['childMessageWindow'] = false;
+    state['ios'] = true;
+    await changed(tester);
+    expect(find.text(title), findsNothing);
+  });
+
   for (final ios in [true, false]) {
     testWidgets('Lecture, synchronisation et historique enfant (iOS=$ios)', (
       tester,
@@ -210,6 +235,9 @@ void main() {
       notices.add({...message});
       await changed(tester);
       expect(find.text('Message de ton parent'), findsOneWidget);
+      await tester.tapAt(const Offset(2, 2));
+      await tester.pumpAndSettle();
+      expect(find.text('J’ai lu'), findsOneWidget);
       await changed(tester);
       expect(find.byType(AlertDialog), findsOneWidget);
       notices.insert(0, {

@@ -35,9 +35,9 @@ ROUTE = re.compile(r"/v1/([0-9a-f]{32})/(requests|answers|push)(?:/([0-9a-f]{32}
 SUBSCRIBE = re.compile(r"/v1/([0-9a-f]{32})/pub/sub/(requests|answers)")
 ETAG = re.compile(r'"[0-9a-f]{64}"')
 INSTALLATION_ID = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
-# These fixed IDs carry inventory, settings and access receipts, never installation requests.
+# These fixed IDs carry inventory, settings, access and screen-sharing replies.
 REPORTS = {"00000000000000000000000000000001", "00000000000000000000000000000002",
-           "ac000000000000000000000000000001"}
+           "ac000000000000000000000000000001", "5c000000000000000000000000000001"}
 
 SCREEN_ROUTE = re.compile(r"/v1/([0-9a-f]{32})/screen(/viewer)?")
 SCREEN_TYPE = "application/octet-stream"

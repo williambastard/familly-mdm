@@ -48,6 +48,22 @@ class ChildNoticesTest {
         assertFalse(file.exists())
     }
 
+    @Test fun onlyUnreadParentMessagesAppearOverOtherAppsAndAfterUnlock() {
+        val file = folder.root.resolve("notices.bin")
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        fun open() = ChildNotices(FamilyStorage(file) { key })
+        val first = child.readChildMessage(parent.childMessage("À table").second)
+        val second = first.copy(id = "second", issued = first.issued + 1000, text = "On t’attend")
+        val decision = first.copy(id = "app", kind = "approved")
+        open().receive(listOf(first, decision, second, first))
+        assertEquals(listOf(second, first), open().unreadMessages())
+        assertEquals(listOf(second), open().unreadMessages(first.issued + ChildNotice.DAY + 1))
+        open().markRead(open().unreadMessages().map { it.id })
+        assertTrue(open().unreadMessages().isEmpty())
+        assertEquals(listOf(decision), open().list().filterNot { it.read })
+        assertTrue(open().receive(listOf(first, second)).isEmpty())
+    }
+
     @Test fun deferredAndUnknownDecisionsDoNotRaiseAlerts() {
         val row = mapOf("id" to "a", "label" to "Dessin")
         assertNull(ChildNotice.decision(row + ("status" to "pending")))

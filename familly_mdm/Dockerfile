@@ -26,6 +26,7 @@ COPY android/gradle/wrapper/gradle-wrapper.properties android/gradle/wrapper/
 COPY android/app/build.gradle.kts android/app/
 COPY android/app/src/ android/app/src/
 COPY lib/ lib/
+COPY assets/fonts/ assets/fonts/
 COPY test/ test/
 COPY relay/server.py relay/push.py relay/families.py relay/managed_play.py relay/android_management.py relay/
 COPY deploy/apk/build.sh deploy/apk/

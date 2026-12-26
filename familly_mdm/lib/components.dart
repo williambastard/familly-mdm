@@ -2,26 +2,52 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-const forest = Color(0xff143e37);
-const mint = Color(0xffc7f4ce);
-const paper = Color(0xfff4f6f2);
+const ink = Color(0xff192d54);
+const indigo = Color(0xff4c49ba);
+const lavender = Color(0xffe6e5ff);
+const forest = Color(0xff146558);
+const mint = Color(0xffcaf4e8);
+const paper = Color(0xfff5f6fc);
 const amber = Color(0xff92531a);
 const space = SizedBox(height: 16);
 
 ThemeData familyTheme() {
-  final scheme = ColorScheme.fromSeed(seedColor: forest).copyWith(
-    primary: forest,
+  final scheme = ColorScheme.fromSeed(seedColor: indigo).copyWith(
+    primary: indigo,
     onPrimary: Colors.white,
     surface: Colors.white,
-    onSurface: const Color(0xff192e2a),
-    secondaryContainer: mint,
-    onSecondaryContainer: forest,
+    onSurface: ink,
+    onSurfaceVariant: const Color(0xff52627b),
+    secondaryContainer: lavender,
+    onSecondaryContainer: indigo,
+    outline: const Color(0xff868da9),
+    outlineVariant: const Color(0xffe2e5f1),
   );
   return ThemeData(
+    fontFamily: 'Nunito',
+    textTheme: const TextTheme(
+      titleMedium: TextStyle(fontWeight: FontWeight.w800),
+      labelLarge: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+      bodyMedium: TextStyle(fontWeight: FontWeight.w600, height: 1.4),
+    ),
     colorScheme: scheme,
     scaffoldBackgroundColor: paper,
+    dialogTheme: DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+      titleTextStyle: const TextStyle(
+        fontFamily: 'Nunito',
+        fontSize: 22,
+        height: 1.2,
+        fontWeight: FontWeight.w800,
+        color: ink,
+      ),
+    ),
     appBarTheme: const AppBarTheme(
+      centerTitle: false,
       backgroundColor: paper,
+      foregroundColor: ink,
       scrolledUnderElevation: 0,
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -30,24 +56,30 @@ ThemeData familyTheme() {
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xffc4cfca)),
+        borderSide: const BorderSide(color: Color(0xffc8cde0)),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size(64, 50),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(64, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        side: const BorderSide(color: Color(0xffbdc1e3)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
       ),
     ),
     navigationBarTheme: const NavigationBarThemeData(
       backgroundColor: Colors.white,
-      indicatorColor: mint,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Color(0x33192d54),
+      elevation: 5,
+      indicatorColor: lavender,
       height: 74,
     ),
   );
@@ -73,7 +105,14 @@ class BannerPanel extends StatelessWidget {
       padding: const EdgeInsets.all(21),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
-        color: warning ? const Color(0xffffe8c9) : forest,
+        color: warning ? const Color(0xffffe8c9) : null,
+        gradient: warning
+            ? null
+            : const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [ink, Color(0xff343e8a), indigo],
+              ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -89,7 +128,7 @@ class BannerPanel extends StatelessWidget {
                     fontSize: 23,
                     letterSpacing: -.6,
                     height: 1.15,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
                 const SizedBox(height: 9),
@@ -97,14 +136,21 @@ class BannerPanel extends StatelessWidget {
                   subtitle,
                   style: TextStyle(
                     height: 1.4,
-                    color: warning ? fg : const Color(0xffddf2e6),
+                    color: warning ? fg : const Color(0xffe7edff),
                   ),
                 ),
               ],
             ),
           ),
           const SizedBox(width: 14),
-          Icon(icon, size: 37, color: warning ? amber : mint),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: warning ? Colors.white54 : Colors.white12,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Icon(icon, size: 28, color: warning ? amber : Colors.white),
+          ),
         ],
       ),
     );
@@ -119,10 +165,13 @@ class Panel extends StatelessWidget {
     padding: const EdgeInsets.only(bottom: 10),
     child: Material(
       color: Colors.white,
+      shadowColor: const Color(0x22192d54),
+      elevation: 2,
+      surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xffe0e6df)),
-        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xffe8ebf5)),
+        borderRadius: BorderRadius.circular(21),
       ),
       child: child,
     ),
@@ -139,7 +188,8 @@ class SectionTitle extends StatelessWidget {
       text,
       style: const TextStyle(
         fontSize: 19,
-        fontWeight: FontWeight.w700,
+        color: ink,
+        fontWeight: FontWeight.w900,
         letterSpacing: -.4,
       ),
     ),

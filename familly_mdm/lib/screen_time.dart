@@ -4,17 +4,23 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'kid_art.dart';
 import 'requests.dart';
 import 'updates.dart';
 
 const _grades = ['CE2', 'CM1', 'CM2', '6ᵉ', '5ᵉ', '4ᵉ'];
 
-String _renewal(RowData time) {
+String _renewal(RowData time, {bool forChild = false}) {
   final at = time['renewAt'] as int;
-  if (at == 0) return 'Le compteur démarrera à la première utilisation.';
+  if (at == 0) {
+    return forChild
+        ? 'Le compteur démarre quand tu utilises ton téléphone.'
+        : 'Le compteur démarrera à la première utilisation.';
+  }
   final date = DateTime.fromMillisecondsSinceEpoch(at);
   String two(int value) => value.toString().padLeft(2, '0');
-  return 'Renouvellement le ${two(date.day)}/${two(date.month)} '
+  final prefix = forChild ? 'Ton temps revient' : 'Renouvellement';
+  return '$prefix le ${two(date.day)}/${two(date.month)} '
       'à ${date.hour} h ${two(date.minute)}.';
 }
 
@@ -73,61 +79,81 @@ class _RemainingTimeState extends State<RemainingTime> {
     if (!widget.paused) {
       final total = ((time['minutes'] as int) + bonus) * 60;
       final low = seconds <= 300;
-      return Container(
-        decoration: BoxDecoration(
-          color: forest,
-          borderRadius: BorderRadius.circular(24),
-        ),
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(20),
-        child: DefaultTextStyle.merge(
-          style: const TextStyle(
-            fontSize: 14,
-            color: Colors.white,
-            height: 1.35,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: KidSky(
+          footer: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Icon(Icons.timer_outlined, color: mint, size: 22),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Ton temps restant',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                  Text(
+                    '${time['minutes']} min par jour',
+                    style: const TextStyle(
+                      color: kidInk,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
+                  if (bonus > 0)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0xffffefbb),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          'Bonus +$bonus min',
+                          style: const TextStyle(
+                            color: Color(0xff7d4806),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 3),
               Text(
-                '${seconds ~/ 60} min ${(seconds % 60).toString().padLeft(2, '0')} s',
-                style: const TextStyle(
-                  fontSize: 32,
+                _renewal(time, forChild: true),
+                style: const TextStyle(color: Color(0xff485c78), fontSize: 13),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Ton temps restant',
+                style: TextStyle(
+                  color: kidInk,
+                  fontSize: 16,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: -1,
-                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 10,
+                children: [
+                  _TimePart('${seconds ~/ 60}', 'min'),
+                  _TimePart((seconds % 60).toString().padLeft(2, '0'), 's'),
+                ],
+              ),
+              const SizedBox(height: 13),
               LinearProgressIndicator(
                 value: total > 0 ? (seconds / total).clamp(0, 1) : 0,
-                minHeight: 9,
+                minHeight: 12,
                 borderRadius: BorderRadius.circular(8),
-                backgroundColor: Colors.white24,
-                color: low ? const Color(0xffffce8c) : mint,
+                backgroundColor: Colors.white,
+                color: low ? const Color(0xffc95118) : kidIndigo,
                 semanticsLabel: 'Temps restant',
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '${time['minutes']} min par jour${bonus == 0 ? '' : ' + $bonus min gagnées'}',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              Text(
-                _renewal(time),
-                style: const TextStyle(color: Color(0xffddf2e6)),
               ),
             ],
           ),
@@ -152,6 +178,37 @@ class _RemainingTimeState extends State<RemainingTime> {
   }
 }
 
+// Keep the unit beside its number, even when large text puts seconds on a new line.
+class _TimePart extends StatelessWidget {
+  const _TimePart(this.number, this.unit);
+  final String number;
+  final String unit;
+
+  @override
+  Widget build(BuildContext context) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Text.rich(
+      TextSpan(
+        text: number,
+        children: [
+          TextSpan(
+            text: ' $unit',
+            style: const TextStyle(fontSize: 18, letterSpacing: 0),
+          ),
+        ],
+      ),
+      style: const TextStyle(
+        color: kidInk,
+        fontSize: 38,
+        height: 1.1,
+        fontWeight: FontWeight.w900,
+        letterSpacing: -1.6,
+        fontFeatures: [FontFeature.tabularFigures()],
+      ),
+    ),
+  );
+}
+
 class TimeOut extends StatelessWidget {
   const TimeOut(
     this.time, {
@@ -170,89 +227,219 @@ class TimeOut extends StatelessWidget {
     final blocked = time['accessBlocked'] == true;
     final exercise = blocked ? null : time['exercise'] as RowData?;
     final numbers = (time['numbers'] as List).cast<String>();
-    final done = time['successes'] as int;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        BannerPanel(
-          blocked ? 'Accès bloqué' : 'Time Out !',
-          blocked
-              ? 'Un parent a bloqué ce téléphone. Il peut rétablir l’accès à distance.'
-              : 'Ton temps d’écran est écoulé. ${_renewal(time)}',
-          icon: blocked ? Icons.lock_outline : Icons.hourglass_bottom_rounded,
+        KidSky(
+          sleepy: true,
+          footer: Text(
+            blocked
+                ? 'Ton parent peut te redonner accès à distance.'
+                : _renewal(time, forChild: true),
+            style: const TextStyle(color: kidInk, fontWeight: FontWeight.w600),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                blocked ? 'Accès bloqué' : 'Time Out !',
+                style: const TextStyle(
+                  color: kidInk,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -.7,
+                  height: 1.15,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                blocked
+                    ? 'Ton parent a mis le téléphone en pause.'
+                    : 'C’est l’heure de faire une pause.',
+                style: const TextStyle(
+                  color: kidInk,
+                  fontSize: 16,
+                  height: 1.3,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
         const SectionTitle('Appels'),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xffa02e37),
+            backgroundColor: const Color(0xfffff1ef),
+            side: const BorderSide(color: Color(0xffffbeb9)),
+          ),
+          onPressed: onEmergency,
+          icon: const Icon(Icons.emergency_rounded),
+          label: const Text('Appel d’urgence'),
+        ),
         if (time['filter'] == true)
           for (final number in numbers)
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(top: 8),
               child: FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: kidIndigo),
                 onPressed: () => onCall(number),
-                icon: const Icon(Icons.phone_outlined),
+                icon: const Icon(Icons.phone_in_talk_rounded),
                 label: Text(number),
               ),
             )
         else if (numbers.isNotEmpty)
-          const Text('Ton parent doit activer les appels autorisés.'),
-        OutlinedButton.icon(
-          onPressed: onEmergency,
-          icon: const Icon(Icons.emergency_outlined),
-          label: const Text('Appel d’urgence'),
-        ),
-        if (exercise != null) ...[
-          const SizedBox(height: 8),
-          SectionTitle('Gagne ${time['bonus']} min'),
-          Panel(
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('Ton parent doit activer les appels autorisés.'),
+          ),
+        space,
+        if (exercise != null)
+          _QuizCard(time: time, exercise: exercise, onAnswer: onAnswer)
+        else if (!blocked && time['earned'] != 0)
+          const Text('Tu as déjà utilisé ton bonus pour cette journée.'),
+      ],
+    );
+  }
+}
+
+class _QuizCard extends StatelessWidget {
+  const _QuizCard({
+    required this.time,
+    required this.exercise,
+    required this.onAnswer,
+  });
+
+  final RowData time;
+  final RowData exercise;
+  final void Function(String, int)? onAnswer;
+
+  @override
+  Widget build(BuildContext context) {
+    final done = time['successes'] as int;
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(
+            color: kidLilac,
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('$done / 5 bonnes réponses'),
-                  const SizedBox(height: 8),
-                  LinearProgressIndicator(
-                    value: done / 5,
-                    color: forest,
-                    backgroundColor: mint,
-                    minHeight: 8,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  space,
                   Text(
-                    '${exercise['subject']}  ·  ${_grades[time['level'] as int]}',
+                    'Gagne ${time['bonus']} min',
                     style: const TextStyle(
-                      color: forest,
-                      fontWeight: FontWeight.w700,
+                      color: kidInk,
+                      fontSize: 21,
+                      fontWeight: FontWeight.w900,
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Text(
-                    exercise['question'] as String,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  for (final (i, label)
-                      in (exercise['choices'] as List).indexed)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 9),
-                      child: OutlinedButton(
-                        key: ValueKey((exercise['id'], i)),
-                        onPressed: onAnswer == null
-                            ? null
-                            : () => onAnswer!(exercise['id'] as String, i),
-                        child: Text(
-                          label as String,
-                          textAlign: TextAlign.center,
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < 5; i++)
+                            AnimatedSwitcher(
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 200),
+                              child: Icon(
+                                i < done
+                                    ? Icons.star_rounded
+                                    : Icons.star_border_rounded,
+                                key: ValueKey(i < done),
+                                size: 26,
+                                color: i < done
+                                    ? kidGold
+                                    : const Color(0xff7169ae),
+                              ),
+                            ),
+                        ],
+                      ),
+                      Text(
+                        '$done / 5 bonnes réponses',
+                        style: const TextStyle(
+                          color: kidIndigo,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    ),
+                    ],
+                  ),
                 ],
               ),
             ),
           ),
-        ] else if (!blocked && time['earned'] != 0) ...[
-          space,
-          const Text('Tu as déjà utilisé ton bonus pour cette journée.'),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '${exercise['subject']}  ·  ${_grades[time['level'] as int]}',
+                  style: const TextStyle(
+                    color: kidIndigo,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  exercise['question'] as String,
+                  style: const TextStyle(
+                    color: kidInk,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                LayoutBuilder(builder: _answers),
+              ],
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _answers(BuildContext context, BoxConstraints constraints) {
+    final choices = (exercise['choices'] as List).cast<String>();
+    final paired =
+        choices.length == 4 &&
+        choices.every((text) => text.length <= 6) &&
+        constraints.maxWidth >= 240 &&
+        MediaQuery.textScalerOf(context).scale(16) <= 20;
+    final width = paired
+        ? (constraints.maxWidth - 10) / 2
+        : constraints.maxWidth;
+    final style = OutlinedButton.styleFrom(
+      foregroundColor: kidIndigo,
+      backgroundColor: const Color(0xfff8f7ff),
+      side: const BorderSide(color: Color(0xffcac4f7), width: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+      textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+    );
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: [
+        for (final (index, label) in choices.indexed)
+          SizedBox(
+            width: width,
+            child: OutlinedButton(
+              key: ValueKey((exercise['id'], index)),
+              onPressed: onAnswer == null
+                  ? null
+                  : () => onAnswer!(exercise['id'] as String, index),
+              style: style,
+              child: Text(label, textAlign: TextAlign.center),
+            ),
+          ),
       ],
     );
   }

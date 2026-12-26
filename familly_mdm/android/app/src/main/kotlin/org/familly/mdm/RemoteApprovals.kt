@@ -122,6 +122,39 @@ internal class RemoteApprovals(private val context: Context) {
         return phone.readScreenFrame(frame)
     }
 
+    fun inviteScreen(channel: String): String {
+        check(relay.configured && !prefs.getBoolean("ios:$channel", false)) { "Partage indisponible." }
+        val phone = peer(channel)
+        val (id, invitation) = phone.screenInvitation()
+        relay.put(phone.channel, "answers", ScreenInvitation.SLOT, invitation, phone.relayCredential)
+        return id
+    }
+
+    fun screenReply(channel: String, id: String): Boolean? {
+        val phone = peer(channel)
+        val messages = relay.get(phone.channel, "requests", phone.relayCredential)
+        return phone.screenReplyFor(messages, id)
+    }
+
+    private val invitations by lazy { ScreenInvitations(context) }
+
+    fun pendingScreenInvite() = if (linked && relay.configured) invitations.pending(local(), relay.server) else null
+
+    fun answerScreenInvite(id: String, accepted: Boolean) {
+        val link = local()
+        val server = relay.server
+        invitations.consume(link, server, id)
+        // Never block the Android consent callback on a network round trip.
+        MainActivity.worker.execute {
+            runCatching {
+                if (linked && local().channel == link.channel && relay.configured && relay.server == server) {
+                    relay.put(link.channel, "requests", ScreenInvitation.SLOT,
+                        link.screenReply(id, accepted), link.relayCredential)
+                }
+            }
+        }
+    }
+
     fun pairCode(): String {
         if (linked) return local().code
         val link = FamilyLink.generate()
@@ -148,6 +181,7 @@ internal class RemoteApprovals(private val context: Context) {
             if (parent) push.disconnect()
         }
         if (changed) {
+            if (!parent) invitations.clear()
             requestTags.clear()
             if (enabled) push.enable()
         }
@@ -188,6 +222,7 @@ internal class RemoteApprovals(private val context: Context) {
         }
         check(editor.commit())
         if (channel == "local") {
+            invitations.clear()
             ChildAlerts.clear(context)
             ChildNotices(context).clear()
         }
@@ -459,6 +494,7 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(requestsOnly: Boolean = false, received: List<String>? = null) {
         val link = local()
         val answers = received ?: relay.get(link.channel, "answers", link.relayCredential)
+        runCatching { invitations.receive(link, relay.server, answers) }
         // Independent of the install queue, access state and successful policy reports.
         val notices = answers.mapNotNull { runCatching { link.readChildMessage(it) }.getOrNull() }
         val receivedNotices = runCatching { ChildAlerts.receive(context, notices) }

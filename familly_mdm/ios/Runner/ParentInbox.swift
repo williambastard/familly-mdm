@@ -438,6 +438,24 @@ struct ParentInbox: Codable {
     return (phone.settingsVersion, id, message)
   }
 
+  func screenInvitation(channel: String) throws -> (id: String, message: String) {
+    guard let phone = phones[channel], phone.platform != "ios" else { throw Self.invalid }
+    let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+    let message = try Self.seal(["id": id, "issued": Int64(Date().timeIntervalSince1970 * 1000)],
+      channel: channel, key: phone.key, purpose: "screen-invite")
+    return (id, message)
+  }
+
+  func screenReply(channel: String, id: String, messages: [String]) throws -> Bool? {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    for token in messages {
+      guard let body = try? Self.open(token, channel: channel, key: phone.key, purpose: "screen-reply"),
+        body["id"] as? String == id, let accepted = body["accepted"] as? Bool else { continue }
+      return accepted
+    }
+    return nil
+  }
+
   func childMessage(channel: String, text: String) throws -> (id: String, message: String) {
     guard let phone = phones[channel] else { throw Self.invalid }
     // Keep this outside the relay's UUIDv4 installation-decision namespace.

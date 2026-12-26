@@ -217,6 +217,31 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         return id to name
     }
 
+    fun screenInvitation(now: Long = System.currentTimeMillis()): Pair<String, String> {
+        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        return id to seal("screen-invite", JSONObject().put("id", id).put("issued", now))
+    }
+
+    fun readScreenInvitation(token: String, now: Long = System.currentTimeMillis()): ScreenInvitation {
+        val body = open("screen-invite", token)
+        val issued = body.get("issued")
+        require(issued is Long || issued is Int)
+        val invite = ScreenInvitation(body.get("id") as String, (issued as Number).toLong())
+        require(invite.valid(now))
+        return invite
+    }
+
+    fun screenReply(id: String, accepted: Boolean): String =
+        seal("screen-reply", JSONObject().put("id", id).put("accepted", accepted))
+
+    fun screenReplyFor(messages: List<String>, id: String): Boolean? = messages.firstNotNullOfOrNull { token ->
+        runCatching {
+            val reply = open("screen-reply", token)
+            require(reply.get("id") == id)
+            reply.get("accepted") as Boolean
+        }.getOrNull()
+    }
+
     // CryptoKit's combined representation. The capture time is authenticated with the image.
     fun screenFrame(jpeg: ByteArray, now: Long = System.currentTimeMillis()): ByteArray {
         require(validJpeg(jpeg)) { "Image de partage invalide." }

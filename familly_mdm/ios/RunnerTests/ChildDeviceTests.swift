@@ -1,10 +1,31 @@
 import Foundation
+import UserNotifications
 import XCTest
 @testable import Runner
 
 final class ChildDeviceTests: XCTestCase {
   private let link = "https://apps.apple.com/fr/app/dessin-facile/id12345678?mt=8"
   private let password = "mot de passe de test"
+
+  @MainActor
+  func testChildBannersOnlyPreviewNewMessagesWhenHiddenOnLockScreen() {
+    let notices = [
+      ChildDevice.Notice(id: "app", issued: 4, text: "Dessin", kind: "approved"),
+      ChildDevice.Notice(id: "read", issued: 3, text: "Déjà lu", kind: "message", read: true),
+      ChildDevice.Notice(id: "old", issued: 2, text: "Hier", kind: "message"),
+      ChildDevice.Notice(id: "new", issued: 1, text: "À table !", kind: "message"),
+    ]
+    let banner = ParentController.childAlertContent(notices, previous: ["old"], previews: .whenAuthenticated)
+    XCTAssertEqual(banner.title, "Message de ton parent")
+    XCTAssertEqual(banner.body, "À table !")
+    for mode in [UNShowPreviewsSetting.always, .never] {
+      let hidden = ParentController.childAlertContent(notices, previous: ["old"], previews: mode)
+      XCTAssertFalse(hidden.body.contains("À table"))
+    }
+    let decision = ParentController.childAlertContent(notices, previous: ["old", "new"], previews: .whenAuthenticated)
+    XCTAssertEqual(decision.title, "Familly MDM")
+    XCTAssertFalse(decision.body.contains("Dessin"))
+  }
 
   func testChildMessagesAreBoundToOnePhoneAndRememberedAcrossRestarts() throws {
     var child = ChildDevice()

@@ -93,9 +93,9 @@ class PushQueueTest(unittest.TestCase):
         notifier = Mock()
         self.boxes.notifier = notifier
         self.boxes.register(CHANNEL, "android", "redis:poll", {})
-        for message_id in ("0" * 31 + "1", "0" * 31 + "2", "ac" + "0" * 29 + "1"):
+        for message_id in ("0" * 31 + "1", "0" * 31 + "2", "ac" + "0" * 29 + "1", "5c" + "0" * 29 + "1"):
             self.boxes.put(REQUESTS, message_id, "encrypted")
-        self.assertEqual(notifier.publish.call_count, 3)
+        self.assertEqual(notifier.publish.call_count, 4)
         notifier.rpush.assert_not_called()
         self.assertFalse(self.boxes.deliver_one(self.providers))
 

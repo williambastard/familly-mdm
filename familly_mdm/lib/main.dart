@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +13,7 @@ import 'device_access.dart';
 import 'family.dart';
 import 'family_dialogs.dart';
 import 'family_requests.dart';
+import 'kid_art.dart';
 import 'pairing.dart';
 import 'play_listing.dart';
 import 'requests.dart';
@@ -20,7 +23,13 @@ import 'updates.dart';
 
 part 'family_home.dart';
 
-void main() => runApp(const FamilyApp());
+void main() {
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString('assets/fonts/Nunito-OFL.txt');
+    yield LicenseEntryWithLineBreaks(['Nunito'], license);
+  });
+  runApp(const FamilyApp());
+}
 
 typedef _ChildSettings = ({RowData time, bool protected});
 
@@ -99,6 +108,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
   bool get sharing => !parent && state?['screenSharing'] == true;
+  String? get screenInvite {
+    final id = state?['screenInvite'];
+    if (!childHome || ios || sharing || !online) return null;
+    return id is String && id.isNotEmpty ? id : null;
+  }
+
   String get pushStatus {
     final message = state?['pushStatus'];
     if (message is String && message.isNotEmpty) return message;
@@ -549,7 +564,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (!mounted || epoch != started) return;
       listenForRequests();
       refresh?.cancel();
-      if (sharing &&
+      if ((sharing || screenInvite != null) &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         refresh = Timer(const Duration(seconds: 1), load);
       } else if (requests.any((r) => r['status'] == 'installing')) {
@@ -1438,6 +1453,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       return;
     }
     final started = epoch;
+    final inviteId = screenInvite;
     final duration = await showDialog<ShareDuration>(
       context: context,
       builder: (_) => const ScreenShareDialog(),
@@ -1449,8 +1465,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         !admin &&
         !sharing &&
         !parent) {
+      if (inviteId != screenInvite) {
+        notify('La demande de partage a changé ou a expiré.');
+        return;
+      }
       await execute('startScreenShare', {
         'untilLock': duration == ShareDuration.untilLock,
+        if (inviteId != null) 'inviteId': inviteId,
       });
     }
   }
@@ -1469,6 +1490,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         reverseTransitionDuration: Duration.zero,
         pageBuilder: (_, _, _) => SharedScreen(
           name: child['name'] as String,
+          invite: () async => (await channel.invokeMethod<String>(
+            'inviteScreen',
+            {'channel': child['channel']},
+          ))!,
+          readReply: (id) => channel.invokeMethod<bool>('screenReply', {
+            'channel': child['channel'],
+            'id': id,
+          }),
           readFrame: () => channel.invokeMapMethod<Object?, Object?>(
             'screenFrame',
             {'channel': child['channel']},
@@ -1611,6 +1640,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     try {
       final read = await showDialog<bool>(
         context: context,
+        barrierDismissible:
+            history || !items.any((item) => item['kind'] == 'message'),
         builder: (_) => ChildNoticeDialog(items, history: history),
       );
       if (read == true &&
@@ -1660,6 +1691,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     );
     final history = requests.where((r) => r['status'] != 'pending');
     return [
+      if (screenInvite case final String id)
+        ScreenInvitationCard(
+          onAccept: shareScreen,
+          onDecline: () => execute('declineScreenInvite', {'id': id}),
+        ),
       if (parent && children.isNotEmpty)
         ParentOverview(
           devices: children.length,
@@ -1676,6 +1712,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           'Associez le téléphone de votre enfant pour recevoir ses demandes et lui envoyer un message.',
           icon: Icons.family_restroom_rounded,
         )
+      else if (childHome && time == null)
+        KidWelcome(ios: ios, managedPlay: managedPlay, online: online)
       else if (childHome && managedPlay)
         BannerPanel(
           'Managed Google Play',
@@ -1685,14 +1723,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           icon: Icons.shop_outlined,
           warning: !online,
         )
-      else if (childHome && time == null)
-        BannerPanel(
-          'Mode limité',
-          ios
-              ? 'Demande une application et retrouve les réponses de ton parent ici.'
-              : 'Tu peux demander une application. Les installations restent possibles sans accord.',
-          icon: Icons.face_outlined,
-        )
       else if (admin && !locked)
         status,
       if (!locked && (admin || time == null)) space,
@@ -1701,7 +1731,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (time != null) RemainingTime(time!, paused: admin),
       if (childHome && time != null)
         Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(left: 5, bottom: 14),
           child: Row(
             children: [
               Icon(
@@ -1713,21 +1743,38 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               Expanded(
                 child: Text(
                   guarded ? 'Accord parental requis' : 'Contrôle désactivé',
-                  style: TextStyle(color: guarded ? forest : amber),
+                  style: TextStyle(
+                    color: guarded ? forest : amber,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ],
           ),
         ),
       if (childHome && notices.isNotEmpty) noticeHistory,
+      if (childHome &&
+          linked &&
+          !ios &&
+          !owner &&
+          state?['childMessageWindow'] == false)
+        KidTile(
+          title: 'Afficher les messages pendant les jeux',
+          color: KidTileColor.violet,
+          icon: Icons.picture_in_picture_alt_rounded,
+          onTap: () => execute('requestChildMessageWindow'),
+          detail: 'Choisis Familly MDM avec ton parent pour activer les fenêtres de message.',
+        ),
       if (childHome && linked && state?['childNotifications'] == false)
-        option(
-          'Activer les notifications',
-          Icons.notifications_active_outlined,
-          enableChildAlerts,
-          ios
-              ? 'Reçois une alerte quand ton iPhone actualise les messages en arrière-plan.'
-              : 'Vois les messages et les réponses de ton parent dès leur arrivée.',
+        KidTile(
+          title: 'Activer les notifications',
+          icon: Icons.notifications_active_rounded,
+          color: KidTileColor.honey,
+          onTap: enableChildAlerts,
+          detail: ios
+              ? 'Ton iPhone te prévient quand il reçoit un message.'
+              : 'Ton téléphone te prévient quand ton parent te répond.',
         ),
       if (locked) ...[
         if (time!['accessBlocked'] == true) ...[
@@ -1836,35 +1883,37 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ),
             )
           else
-            childAction(
-              'Demander sur Google Play',
-              Icons.shop_outlined,
-              requestPlay,
-              'Colle le lien ou partage la fiche du Play Store.',
+            KidTile(
+              title: 'Demander sur Google Play',
+              icon: Icons.shop_rounded,
+              color: KidTileColor.lagoon,
+              onTap: requestPlay,
+              detail: 'Colle le lien ou partage la fiche du jeu ou de l’appli.',
             ),
         ],
         if (!managedPlay)
-          childAction(
-            'Demander une application',
-            ios ? Icons.apps_rounded : Icons.file_open_outlined,
-            ios ? requestAppStore : () => execute('pick'),
-            ios
-                ? 'Colle le lien de la fiche App Store.'
+          KidTile(
+            title: 'Demander une application',
+            icon: Icons.extension_rounded,
+            color: KidTileColor.violet,
+            onTap: ios ? requestAppStore : () => execute('pick'),
+            detail: ios
+                ? 'Colle le lien de l’appli depuis l’App Store.'
                 : guarded && state?['autoUpdates'] != false
-                ? 'Choisis un fichier APK. Les mises à jour signées par le même éditeur peuvent être automatiques.'
+                ? 'Choisis un fichier APK. Les mises à jour du même éditeur peuvent être automatiques.'
                 : 'Choisis un fichier APK sur ton téléphone.',
           ),
-        if (!ios && !sharing) ...[
-          childAction(
-            'Partager mon écran',
-            Icons.screen_share_outlined,
-            shareScreen,
-            'Montre ton écran à ton parent avec ton accord.',
+        if (!ios && !sharing && screenInvite == null) ...[
+          KidTile(
+            title: 'Partager mon écran',
+            icon: Icons.screen_share_rounded,
+            color: KidTileColor.peach,
+            onTap: shareScreen,
+            detail: 'Tu choisis quand montrer ton écran à ton parent.',
           ),
           if (state?['screenFailure'] case final String message
               when message.isNotEmpty)
             Text(message, style: const TextStyle(color: amber)),
-          space,
         ],
       ],
       if ((parent && children.isNotEmpty) ||
@@ -1922,48 +1971,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     ];
   }
 
-  Widget childAction(
-    String title,
-    IconData icon,
-    VoidCallback action,
-    String detail,
-  ) => Panel(
-    child: ListTile(
-      leading: CircleAvatar(
-        backgroundColor: mint,
-        foregroundColor: forest,
-        child: Icon(icon, size: 21),
-      ),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-      subtitle: Text(
-        detail,
-        style: const TextStyle(fontSize: 13, height: 1.35),
-      ),
-      trailing: const Icon(Icons.chevron_right_rounded, color: forest),
-      horizontalTitleGap: 12,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      onTap: action,
-    ),
-  );
-
-  Widget get noticeHistory => Panel(
-    child: ListTile(
-      leading: Badge(
-        isLabelVisible: notices.any((item) => item['read'] != true),
-        child: const Icon(Icons.notifications_outlined, color: forest),
-      ),
-      title: const Text(
-        'Mes notifications',
-        style: TextStyle(fontWeight: FontWeight.w700),
-      ),
-      subtitle: Text(
-        noticePreview(notices.first),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: () => showNotices(history: true),
-    ),
+  Widget get noticeHistory => KidTile(
+    title: 'Mes notifications',
+    detail: noticePreview(notices.first),
+    color: KidTileColor.honey,
+    icon: Icons.mark_email_unread_rounded,
+    unread: notices.where((item) => item['read'] != true).length,
+    onTap: () => showNotices(history: true),
   );
 
   Widget pendingCard(List<RowData> batch) {
@@ -2527,24 +2541,49 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (!popped && (admin || unlocking)) lock();
       },
       child: Scaffold(
+        backgroundColor: childHome ? kidPaper : paper,
         appBar: AppBar(
-          titleSpacing: 20,
-          title: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.shield_rounded, color: forest),
-              SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  'Familly MDM',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 20,
-                    color: forest,
+          backgroundColor: childHome ? kidPaper : paper,
+          titleSpacing: 16,
+          toolbarHeight: 62,
+          title: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (childHome)
+                  const Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 29,
+                    color: Color(0xffed9222),
+                  )
+                else
+                  const Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Icon(Icons.shield_rounded, size: 34, color: indigo),
+                      Padding(
+                        padding: EdgeInsets.only(bottom: 3),
+                        child: Icon(
+                          Icons.favorite_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                const SizedBox(width: 7),
+                Text(
+                  childHome ? 'Mon espace' : 'Familly MDM',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -.6,
+                    fontSize: 22,
+                    color: ink,
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             if (admin && parent && family?.approved == true && !familyMissing)
@@ -2554,16 +2593,42 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 icon: const Icon(Icons.qr_code_rounded),
               ),
             if (admin)
-              IconButton(
+              IconButton.filledTonal(
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: indigo,
+                ),
                 onPressed: lock,
                 tooltip: 'Verrouiller',
                 icon: const Icon(Icons.lock_outline),
               ),
             if (configured && !login && !admin)
-              TextButton.icon(
-                onPressed: () => setState(() => unlocking = true),
-                icon: const Icon(Icons.lock_outline, size: 17),
-                label: const Text('Espace parent'),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * .53,
+                ),
+                child: TextButton.icon(
+                  onPressed: () => setState(() => unlocking = true),
+                  style: TextButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: kidInk,
+                    side: const BorderSide(color: Color(0xffeae3db)),
+                    textStyle: const TextStyle(
+                      fontFamily: 'Nunito',
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                  ),
+                  icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('Espace parent'),
+                  ),
+                ),
               ),
             const SizedBox(width: 8),
           ],
@@ -2600,7 +2665,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     ? const Center(child: CircularProgressIndicator())
                     : ListView(
                         key: ValueKey((tab, admin, login, timedOut)),
-                        padding: const EdgeInsets.fromLTRB(19, 12, 19, 32),
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                         children: page,
                       ),
               ),

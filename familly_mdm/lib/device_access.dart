@@ -3,6 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 import 'requests.dart';
 
+ButtonStyle _blockStyle() => FilledButton.styleFrom(
+  foregroundColor: const Color(0xff942f48),
+  backgroundColor: const Color(0xffffebef),
+  side: const BorderSide(color: Color(0xfff7ced8)),
+);
+
 String accessLabel(RowData device) {
   final blocked = device['accessBlocked'] == true;
   if (device['accessPending'] == true) {
@@ -110,6 +116,7 @@ class PhoneAccessButton extends StatelessWidget {
             ),
           ),
         FilledButton.icon(
+          style: blocked ? null : _blockStyle(),
           onPressed: () => onChange(!blocked),
           icon: Icon(
             blocked ? Icons.lock_open_rounded : Icons.phonelink_lock_rounded,
@@ -145,6 +152,7 @@ class AccessActions extends StatelessWidget {
         )
       else ...[
         FilledButton.icon(
+          style: _blockStyle(),
           onPressed: () => onChange(true),
           icon: const Icon(Icons.phonelink_lock_rounded),
           label: const Text('Bloquer l’accès'),

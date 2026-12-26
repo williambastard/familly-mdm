@@ -73,7 +73,7 @@ class MainActivity : FlutterActivity() {
 
     private var picker: MethodChannel.Result? = null
     private var expectedPackage: String? = null
-    private class ShareRequest(val result: MethodChannel.Result, val untilLock: Boolean)
+    private class ShareRequest(val result: MethodChannel.Result, val untilLock: Boolean, val inviteId: String?)
     private var shareRequest: ShareRequest? = null
     private var awaitingConsent = false
     @Volatile private var sharedPackage = ""
@@ -230,22 +230,27 @@ class MainActivity : FlutterActivity() {
                     auth.parentRemaining(call.method == "parentActivity" && foreground === this)
                 )
                 "pick" -> pick(result, call.argument<String>("packageName"))
-                "startScreenShare" -> requestScreenShare(result, call.argument<Boolean>("untilLock") == true)
+                "startScreenShare" -> requestScreenShare(result, call.argument<Boolean>("untilLock") == true,
+                    call.argument<String>("inviteId"))
                 "stopScreenShare" -> {
                     ScreenShareService.stop(this)
                     result.success(null)
                 }
-                "subscribe", "screenFrame" -> {
+                "subscribe", "screenFrame", "screenReply" -> {
                     val started = generation
                     val subscribe = call.method == "subscribe"
-                    run(result, if (subscribe) subscriptionWorker else viewerWorker) {
+                    run(result, if (call.method == "screenFrame") viewerWorker else subscriptionWorker) {
                         fun verifyViewer() {
                             check(foreground === this && started == generation && parent) { "Session interrompue." }
                             auth.requireUnlocked()
                         }
                         verifyViewer()
                         val channel = requireNotNull(call.argument<String>("channel"))
-                        val response = if (subscribe) remote.subscribe(channel) else remote.screenFrame(channel)
+                        val response = when {
+                            subscribe -> remote.subscribe(channel)
+                            call.method == "screenReply" -> remote.screenReply(channel, requireNotNull(call.argument<String>("id")))
+                            else -> remote.screenFrame(channel)
+                        }
                         verifyViewer()
                         response
                     }
@@ -334,13 +339,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestScreenShare(result: MethodChannel.Result, untilLock: Boolean) {
+    private fun requestScreenShare(result: MethodChannel.Result, untilLock: Boolean, inviteId: String?) {
         if (foreground !== this || shareRequest != null || ScreenShareService.active ||
             parent || auth.unlocked || !ScreenPublisher.eligible(this)) {
             result.error("mdm", "Partage indisponible. Vérifiez l’association et le relais familial.", null)
             return
         }
-        shareRequest = ShareRequest(result, untilLock)
+        if (inviteId != null && remote.pendingScreenInvite()?.id != inviteId) {
+            result.error("mdm", "Cette demande de partage a expiré ou a été remplacée.", null)
+            return
+        }
+        shareRequest = ShareRequest(result, untilLock, inviteId)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             try {
@@ -355,6 +364,7 @@ class MainActivity : FlutterActivity() {
 
     private fun failScreenShare(message: String) {
         awaitingConsent = false
+        shareRequest?.inviteId?.let { runCatching { remote.answerScreenInvite(it, false) } }
         shareRequest?.result?.error("mdm", message, null)
         shareRequest = null
     }
@@ -562,14 +572,20 @@ class MainActivity : FlutterActivity() {
             val result = request.result
             shareRequest = null
             if (resultCode != RESULT_OK || data == null) {
+                request.inviteId?.let { runCatching { remote.answerScreenInvite(it, false) } }
                 result.success(false)
                 return
             }
             try {
                 check(!parent && !auth.unlocked && ScreenPublisher.eligible(this)) { "Partage indisponible." }
+                check(request.inviteId == null || request.inviteId == remote.pendingScreenInvite()?.id) {
+                    "Cette demande de partage a expiré ou a été remplacée."
+                }
                 ScreenShareService.start(this, resultCode, data, request.untilLock)
+                request.inviteId?.let { runCatching { remote.answerScreenInvite(it, true) } }
                 result.success(true)
             } catch (e: RuntimeException) {
+                request.inviteId?.let { runCatching { remote.answerScreenInvite(it, false) } }
                 val message = (e as? IllegalStateException)?.message
                 result.error("mdm", message ?: "Android a refusé le partage d’écran.", null)
             }
@@ -617,6 +633,8 @@ class MainActivity : FlutterActivity() {
             } else emptyList(),
             "syncSeconds" to remote.syncSeconds,
             "screenSharing" to ScreenShareService.active,
+            "screenInvite" to if (!admin && !parent && !ScreenShareService.active)
+                remote.pendingScreenInvite()?.id.orEmpty() else "",
             "screenUntilLock" to ScreenShareService.untilLock,
             "screenFailure" to ScreenShareService.failure.orEmpty(),
             "server" to if (admin) remote.relay.server else "",
@@ -674,6 +692,11 @@ class MainActivity : FlutterActivity() {
         }
         check(auth.configured) { "Créez un compte administrateur." }
         if (!parent) {
+            if (call.method == "declineScreenInvite") {
+                check(foreground === this && !auth.unlocked && shareRequest == null)
+                remote.answerScreenInvite(string("id"), false)
+                return Unit
+            }
             if (call.method == "readChildNotices") {
                 check(foreground === this && !auth.unlocked)
                 val notices = ChildNotices(this)
@@ -802,6 +825,7 @@ class MainActivity : FlutterActivity() {
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
                 "managedPlayStatus" -> remote.managedPlayStatus(string("channel"), string("id"))
                 "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
+                "inviteScreen" -> remote.inviteScreen(string("channel"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
                 "setChildUpdates" -> remote.setChildUpdates(string("channel"), bool("allowed"))
                 "setChildAccess" -> remote.setChildAccess(

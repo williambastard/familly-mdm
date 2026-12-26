@@ -140,6 +140,21 @@ final class ParentController {
     return child?.linked == true && child?.alertsEnabled == true
   }
 
+  // Only include family text when iOS hides it until the device is unlocked.
+  static func childAlertContent(_ notices: [ChildDevice.Notice], previous: Set<String>,
+      previews: UNShowPreviewsSetting) -> UNMutableNotificationContent {
+    let content = UNMutableNotificationContent()
+    content.sound = .default
+    content.title = "Familly MDM"
+    content.body = "Ouvre Familly pour lire les nouvelles de ton parent."
+    let messages = notices.filter { $0.kind == "message" && !$0.read && !previous.contains($0.id) }
+    if let latest = messages.first {
+      content.title = messages.count == 1 ? "Message de ton parent" : "Messages de ton parent"
+      if previews == .whenAuthenticated { content.body = latest.text }
+    }
+    return content
+  }
+
   // Use only the child's device-bound mailbox. Never open an administrator session
   // or write back an old snapshot if the app returns to the foreground mid-read.
   func refreshChildAlerts() async -> Bool {
@@ -150,17 +165,16 @@ final class ParentController {
       let started = generation
       let (channel, auth) = try device.pairing()
       let answers = try await device.relay.get(channel: channel, direction: "answers", auth: auth, session: network)
+      let settings = await UNUserNotificationCenter.current().notificationSettings()
       try Task.checkCancellation()
       guard started == generation, UIApplication.shared.applicationState == .background,
         operation == nil, var next = child, next.alertsEnabled == true,
         try next.pairing().channel == channel else { return false }
+      let previous = Set(next.recent.map(\.id))
       guard next.receiveBatch(answers) else { return true }
       try store.saveChild(next)
       child = next
-      let content = UNMutableNotificationContent()
-      content.title = "Familly MDM"
-      content.body = "Ouvre Familly pour lire les nouvelles de ton parent."
-      content.sound = .default
+      let content = Self.childAlertContent(next.recent, previous: previous, previews: settings.showPreviewsSetting)
       let request = UNNotificationRequest(identifier: "child_notice", content: content, trigger: nil)
       try await UNUserNotificationCenter.current().add(request)
       return true
@@ -341,6 +355,20 @@ final class ParentController {
         else { throw ParentError("Un autre parent a déjà répondu à cette demande.") }
       }
       return managed == nil ? answer : nil
+    case "inviteScreen", "screenReply":
+      let channel = try string("channel")
+      guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      let auth = try next.data.inbox.relayCredential(channel: channel)
+      if method == "screenReply" {
+        let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
+        let inbox = try requireSession(started).data.inbox
+        return try inbox.screenReply(channel: channel, id: string("id"), messages: messages)
+      }
+      let invitation = try next.data.inbox.screenInvitation(channel: channel)
+      try await relay.put(channel: channel, id: "5c000000000000000000000000000001",
+        message: invitation.message, auth: auth, session: network)
+      _ = try requireSession(started)
+      return invitation.id
     case "sendChildMessage":
       let channel = try string("channel")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }

@@ -5,6 +5,10 @@
 !analysis_options.yaml
 !lib/
 !lib/**
+!assets/
+!assets/fonts/
+!assets/fonts/Nunito.ttf
+!assets/fonts/Nunito-OFL.txt
 !test/
 !test/**
 !android/
