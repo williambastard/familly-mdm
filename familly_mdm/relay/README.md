@@ -20,11 +20,11 @@ python3 -B server.py
 
 Le serveur écoute sur `127.0.0.1:8080`. Sans `FAMILLY_RELAY_TOKEN`, il accepte l’authentification par canal fournie automatiquement par les applications associées. Un jeton global reste disponible pour la compatibilité avec les anciens clients et doit contenir au moins 32 caractères ASCII visibles sans espace.
 
-Sans `FAMILLY_RELAY_DB`, les familles, les demandes d’association, les messages, les inscriptions et la file de notifications restent en mémoire. Un redémarrage les efface. Avant de créer une famille durable, indiquez le chemin d’un fichier SQLite dans un répertoire privé accessible en écriture et sauvegardez ce volume. Utilisez une seule instance du relais.
+En local, `server.py` conserve sa base dans `~/.local/share/familly-mdm/push.sqlite3`. Pour choisir un autre fichier, définissez `FAMILLY_RELAY_DB`. Les images Docker utilisent `/var/lib/sqlite/push.sqlite3` et vérifient le montage avant de démarrer. Les archives utilisent la base SQLite voisine `push.sqlite3.archives`. Utilisez une seule instance et sauvegardez le volume complet.
 
 ## Synchronisation Pub/Sub
 
-Chaque écriture dans `requests` ou `answers` publie un signal `changed` sur le canal Redis `familly:sync:{channel}/{direction}`, y compris quand un identifiant existant est remplacé. Seul le relais communique avec Redis. Le signal ne contient aucune donnée du message. Les rapports d’inventaire, les réglages et les confirmations de blocage réveillent les abonnés sans déclencher d’alerte d’installation.
+Si Redis est configuré, chaque écriture dans `requests` ou `answers` publie un signal `changed` sur le canal Redis `familly:sync:{channel}/{direction}`, y compris quand un identifiant existant est remplacé. Seul le relais communique avec Redis. Le signal ne contient aucune donnée du message. Les rapports d’inventaire, les réglages et les confirmations de blocage réveillent les abonnés sans déclencher d’alerte d’installation.
 
 Le parent écoute `requests` pour chaque enfant et l’enfant écoute `answers`. Après avoir lu une boîte, le téléphone présente son `ETag` à `/v1/{channel}/pub/sub/{direction}`. Le relais vérifie le contenu de SQLite à l’ouverture de l’abonnement, à chaque signal et à l’expiration du délai. Une reconnexion avec une ancienne version détecte donc aussi les changements manqués. Sans Redis, le relais unique utilise les notifications locales du processus.
 
@@ -32,39 +32,38 @@ Quand un parent répond à une demande d’installation, les autres parents reç
 
 Les téléphones renouvellent l’écoute après 5 secondes par défaut. Le réglage **Vérification du relais** permet de choisir 2, 5, 10, 20 ou 30 secondes. Autorisez au moins 30 secondes d’attente sur le proxy et transmettez les en-têtes `Prefer`, `If-None-Match` et `ETag`. Le proxy fourni achemine déjà ces routes. Les anciens clients restent compatibles. Si le serveur renvoie 404 ou 429 à un abonnement, les applications passent à des lectures périodiques.
 
-## Alertes avec Redis et APNs
+## Alertes avec SQLite et APNs
 
-Android ne dépend plus de Firebase. Le relais utilise Redis comme file durable d’alertes. Le parent Android relève sa file lors de la synchronisation et par un travail système périodique d’au moins 15 minutes. Android peut retarder ce travail. Redis ne réveille pas un téléphone en veille. L’inscription Android renvoie 503 si Redis n’est pas joignable.
+Le relais inscrit l’alerte et la demande chiffrée dans une même transaction SQLite. Le téléphone parent relève ses alertes à la synchronisation et lors des passages périodiques du système. Android peut retarder le travail périodique, dont l’intervalle minimal est de 15 minutes. L’inscription et la relève fonctionnent aussi lorsque Redis est absent.
 
 | Variable du relais | Utilisation |
 | --- | --- |
-| `FAMILLY_RELAY_REDIS_URL` | URL Redis privée, par exemple `redis://:mot-de-passe@familly-redis:6379/0`. Active Pub/Sub et les files d’alertes Android et iPhone. |
+| `FAMILLY_RELAY_REDIS_URL` | URL Redis privée facultative pour les signaux Pub/Sub uniquement. |
 | `FAMILLY_APNS_TEAM_ID` | Identifiant de l’équipe Apple qui signe Familly MDM en mode Parent. |
 | `FAMILLY_APNS_SANDBOX_KEY_FILE` et `FAMILLY_APNS_SANDBOX_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de développement, pour un profil Apple Development. |
 | `FAMILLY_APNS_KEY_FILE` et `FAMILLY_APNS_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de production. |
 
-Par défaut, Familly MDM en mode Parent utilise une file Redis par appareil et par canal. Le trousseau de l’iPhone conserve sur ce seul appareil l’adresse du relais, les identifiants de file et les justificatifs d’accès aux canaux pour relever les alertes après le premier déverrouillage. Les clés d’association et le mot de passe restent hors de cette tâche. Avec un ancien jeton global, les alertes locales sont limitées à l’app ouverte.
+Par défaut, Familly MDM en mode Parent utilise une file SQLite par appareil et par canal. Le trousseau de l’iPhone conserve sur ce seul appareil l’adresse du relais, les identifiants de file et les justificatifs d’accès aux canaux pour relever les alertes après le premier déverrouillage. Les clés d’association et le mot de passe restent hors de cette tâche. Avec un ancien jeton global, les alertes locales sont limitées à l’app ouverte.
 
 Pour utiliser APNs sur iPhone, activez les notifications pour `org.familly.mdm.parent` et créez une [clé APNs](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns) correspondant à l’environnement du profil. Le relais envoie les [alertes Apple par HTTPS et HTTP/2](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns). L’environnement dépend de la signature de l’application.
 
-Redis doit être privé, protégé par mot de passe et configuré avec persistance AOF ou RDB. Les clés de file contiennent seulement des identifiants de canal et le signal générique `request`. Les messages d’installation demeurent dans SQLite et chiffrés de bout en bout entre les téléphones. Montez les clés Apple en lecture seule et gardez-les hors du dépôt, de l’image et des applications mobiles.
+Les files SQLite contiennent uniquement le nombre d’alertes restant à relever et leur échéance. Chaque appareil reçoit le signal générique `request`. Les messages d’installation restent chiffrés de bout en bout entre les téléphones. Montez les clés Apple en lecture seule et gardez-les hors du dépôt, de l’image et des applications mobiles.
 
 ## Hébergement privé avec Docker ou Coolify
 
-Pour [Coolify avec une seule application et Redis](../docs/coolify.md#relais-et-notifications), le Dockerfile principal démarre le relais sur `127.0.0.1:8081` derrière Caddy. Laissez `FAMILLY_RELAY_UPSTREAM` vide et configurez `FAMILLY_RELAY_REDIS_URL` sur l’application. Montez un volume privé inscriptible par l’UID 65534 dans `/data`.
+Pour [Coolify avec une seule application](../docs/coolify.md#relais-et-notifications), laissez `FAMILLY_RELAY_UPSTREAM` vide. Montez le volume SQLite persistant dans `/var/lib/sqlite`, inscriptible par l’UID 65534. Si vous utilisiez `/data`, [copiez d’abord les anciennes bases](../docs/coolify.md#préserver-les-données-de-lancienne-image).
 
-Depuis le dossier `familly_mdm`, `docker compose up -d --build` démarre le site, le relais et Redis dans trois conteneurs sur le même réseau privé. La construction du site demande `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD`. Le site achemine `/v1/*` vers le service `familly-relay` et le relais garde les notifications Android dans Redis. N’exposez publiquement ni le port 8080 du relais ni Redis.
+Depuis le dossier `familly_mdm`, `docker compose up -d --build` démarre le site et le relais. Le volume nommé `relay-data` est réutilisé au nouveau chemin. Gardez le même projet Compose et évitez `down -v`. La construction demande `FAMILLY_KEYSTORE_B64` et `FAMILLY_STORE_PASSWORD`. Le profil facultatif `--profile redis` active le service Redis pour Pub/Sub si vous définissez aussi `FAMILLY_RELAY_REDIS_URL=redis://familly-redis:6379/0`. Gardez le relais et Redis sur le réseau privé.
 
 ```sh
 docker build -t familly-relay .
 docker run --rm --name familly-relay --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges -p 127.0.0.1:8080:8080 \
-  -e FAMILLY_RELAY_TOKEN -e FAMILLY_RELAY_DB=/data/push.sqlite3 \
-  -e FAMILLY_RELAY_REDIS_URL \
-  -v familly-relay-data:/data familly-relay
+  -e FAMILLY_RELAY_TOKEN \
+  -v familly-relay-data:/var/lib/sqlite familly-relay
 ```
 
-Cette commande attend un service Redis accessible par le nom d’hôte de `FAMILLY_RELAY_REDIS_URL`. Pour la variante avec push Apple, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
+Pour la variante avec push Apple, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
 
 - Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
 - Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets et accepte jusqu’à 262 144 octets pour les envois d’images et les écritures du registre familial.
@@ -81,9 +80,9 @@ Les écritures exigent un objet JSON UTF-8, le type `application/json` et un `Co
 
 | Méthode et chemin relatif à la famille | Accès | Comportement |
 | --- | --- | --- |
-| `PUT` à l’adresse de la famille | Parent | Crée la famille avec `joinToken`, `publicKey`, `publicKeyTag` et `roster`. Renvoie 201 ou 409 si la famille existe. |
+| `PUT` à l’adresse de la famille | Parent | Crée la famille avec `joinToken`, `publicKey`, `publicKeyTag` et `roster`. Pour restaurer sa copie chiffrée, le parent peut aussi fournir sa `version` d’origine. Renvoie 201 ou 409 si la famille existe. |
 | `GET` à l’adresse de la famille | Association | Renvoie uniquement `publicKey` et `publicKeyTag`. |
-| `GET` à l’adresse de la famille | Parent | Renvoie aussi `roster`, `version` (1 à la création) et `pending`, une liste d’objets avec `id` et `payload`. |
+| `GET` à l’adresse de la famille | Parent | Renvoie aussi `roster`, `version` (1 par défaut à la création) et `pending`, une liste d’objets avec `id` et `payload`. |
 | `PUT /joins/{id}` | Association | Dépose `payload`. Une nouvelle écriture identique renvoie 204, une modification renvoie 409. |
 | `GET /joins/{id}` | Association | Renvoie `reply` avec la valeur `null` pendant l’attente, puis une enveloppe chiffrée ou `denied`. Une demande absente ou expirée renvoie 404. |
 | `PUT /roster` | Parent | Fournit la dernière `version` lue, le nouveau `roster` et `decisions`, une liste éventuellement vide d’objets avec `id` et `reply`. Le relais applique l’ensemble, incrémente la version et renvoie 204. |
@@ -124,6 +123,6 @@ L’identifiant `device` est aléatoire et stable sur le téléphone du parent. 
 
 Dans `answers`, la première décision reçue pour un UUIDv4 sans tirets fait foi tant qu’elle reste dans la file. Un nouvel envoi strictement identique renvoie 204 sans prolonger la conservation. Une autre enveloppe renvoie 409 et le parent doit relire la décision enregistrée. Pour les autres messages, la réécriture du même identifiant dans le même canal et le même sens remplace le contenu et relance son délai de sept jours. La file conserve les 32 dernières écritures distinctes par canal et par sens, avec une limite de 2 048 messages sur l’ensemble du serveur. Quand une limite est atteinte, le message le plus ancien est évincé.
 
-Une nouvelle demande dépose un signal dans la file Redis de chaque appareil inscrit avec `redis:poll`. Pour les appareils inscrits avec APNs, elle déclenche un envoi APNs en arrière-plan. Les synchronisations répétées de la même demande n’ajoutent aucune alerte tant que la demande est conservée. Une réponse annule les envois encore en attente. En cas d’erreur temporaire, le relais réessaie à intervalles croissants, jusqu’à six tentatives dans l’heure. Les jetons déclarés invalides sont supprimés. Les fournisseurs peuvent regrouper ou perdre une alerte. Un arrêt après l’envoi et avant l’enregistrement du succès peut entraîner un doublon.
+Une nouvelle demande ajoute une alerte à la file SQLite de chaque appareil inscrit avec `redis:poll`. Ce libellé est conservé pour les clients existants. La file contient au plus 32 alertes et expire sept jours après le dernier ajout. Pour les appareils inscrits avec APNs, elle déclenche un envoi APNs en arrière-plan. Les synchronisations répétées de la même demande n’ajoutent aucune alerte tant que la demande est conservée. Une réponse annule les envois encore en attente. En cas d’erreur temporaire, le relais réessaie à intervalles croissants, jusqu’à six tentatives dans l’heure. Les jetons déclarés invalides sont supprimés. Les fournisseurs peuvent regrouper ou perdre une alerte. Un arrêt après l’envoi et avant l’enregistrement du succès peut entraîner un doublon.
 
 Un jeton de relais absent ou incorrect donne le statut 401. Un chemin invalide donne 404. Pour un envoi refusé, les statuts 400, 411, 413 et 415 indiquent respectivement un corps ou un en-tête invalide, une longueur manquante, un message trop volumineux et un type de contenu incorrect. Le statut 429 signale une limite d’inscriptions, de canaux de partage ou de transferts simultanés. Le statut 503 indique un fournisseur désactivé.

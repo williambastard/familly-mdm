@@ -155,7 +155,9 @@ class FamilyTest(unittest.TestCase):
         for body in [b"{}", b"null", b"[1]", b"\xff", b'{"a":1,"a":2}',
                      dict(CREATE, joinToken=PARENT_TOKEN), dict(CREATE, publicKey="a" * 42),
                      dict(CREATE, publicKeyTag="g" * 64), dict(CREATE, roster="x" * 65537),
-                     dict(CREATE, roster="x="), dict(CREATE, extra=5), dict(CREATE, roster="")]:
+                     dict(CREATE, roster="x="), dict(CREATE, extra=5), dict(CREATE, roster=""),
+                     dict(CREATE, version=True), dict(CREATE, version=0),
+                     dict(CREATE, version=2**63), dict(CREATE, version=1.5)]:
             self.assertEqual(self.request("PUT", data=body)[0], 400)
         # The relay rejects the declared length before reading any bytes.
         # Sending a large body races the server closing the connection.
