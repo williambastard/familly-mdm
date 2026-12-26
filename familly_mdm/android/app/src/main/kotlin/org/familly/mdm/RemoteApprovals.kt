@@ -231,7 +231,7 @@ internal class RemoteApprovals(private val context: Context) {
         lastUpdatesReport = updates
     }
 
-    fun applyUpdates(link: FamilyLink, answers: List<String>, report: Boolean = true) {
+    private fun applyUpdates(link: FamilyLink, answers: List<String>, report: Boolean) {
         val command = link.latestUpdates(answers) ?: return
         if (!ScreenTime.managed(context)) return
         val policy = FamilyPolicy(context)
@@ -246,8 +246,8 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(requestsOnly: Boolean = false, received: List<String>? = null) {
         val link = local()
         val answers = received ?: relay.get(link.channel, "answers", link.relayCredential)
-        applyAccess(link, answers)
         applyUpdates(link, answers, report = requestsOnly)
+        applyAccess(link, answers)
         if (!requestsOnly) {
             val familyPolicy = FamilyPolicy(context)
             if (familyPolicy.owner) {
@@ -294,9 +294,10 @@ internal class RemoteApprovals(private val context: Context) {
             handledUninstalls.edit().putBoolean(id, true).apply()
         }
         if (familyPolicy.owner) {
+            // Confirm settings even if the application inventory exceeds the relay limit.
+            reportSettings(link, familyPolicy)
             val inventory = familyPolicy.apps()
             relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
-            reportSettings(link, familyPolicy)
         }
     }
 

@@ -52,9 +52,12 @@ class AutomaticUpdatesTile extends StatelessWidget {
           'Configurez le relais familial.'
         else if (!protected)
           'Activez le contrôle des installations pour appliquer ce choix.'
+        else if (!allowed)
+          'Les mises à jour automatiques seront bloquées, y compris pour les applications Google et Familly MDM. '
+              'Celles déjà lancées peuvent se terminer.'
         else
-          'Applications déjà installées, y compris les applications Google et Familly MDM. '
-              'Les boutiques peuvent les mettre à jour pendant la charge, écran éteint.',
+          'Les boutiques peuvent mettre à jour les applications installées pendant la charge, écran éteint. '
+              'Ce choix inclut les applications Google et Familly MDM.',
       ].join('\n'),
     ),
     value: allowed,

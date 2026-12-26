@@ -55,8 +55,9 @@ class FamilyPolicy(private val context: Context) {
     private val playInstall = context.getSharedPreferences("play_install", Context.MODE_PRIVATE)
     private val storeUpdates = StoreUpdateWindow(context)
 
-    internal val automaticUpdates get() = AutomaticUpdates(
-        settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true))
+    internal val automaticUpdates get() = synchronized(FamilyPolicy::class.java) {
+        AutomaticUpdates(settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true))
+    }
 
     internal fun setAutomaticUpdates(rule: AutomaticUpdates) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
@@ -132,21 +133,24 @@ class FamilyPolicy(private val context: Context) {
 
     @Suppress("DEPRECATION")
     private fun protectPhotoApp(name: String) {
+        val cleanup = InitialCleanup(context)
         try {
-            val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-            val cleanup = InitialCleanup(context)
+            // A hidden app can be invisible even to a package query on some phones.
             if (cleanup.wasHidden(name) && dpm.isApplicationHidden(admin, name)) {
                 check(dpm.setApplicationHidden(admin, name, false))
-            } else if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
+            }
+            val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
                 // QR provisioning can leave an OEM gallery on the system image only.
                 if (app.flags and ApplicationInfo.FLAG_SYSTEM == 0) return
-                if (guarded) withInstallPermission { dpm.enableSystemApp(admin, name) }
+                if (enabled) withInstallPermission { dpm.enableSystemApp(admin, name) }
                 else dpm.enableSystemApp(admin, name)
             }
             if (!dpm.isUninstallBlocked(admin, name)) dpm.setUninstallBlocked(admin, name, true)
             if (pm.isPackageSuspended(name)) {
                 check(dpm.setPackagesSuspended(admin, arrayOf(name), false).isEmpty())
             }
+            check(dpm.isUninstallBlocked(admin, name) && pm.getApplicationInfo(name, 0).enabled)
             cleanup.markRestored(name)
         } catch (_: PackageManager.NameNotFoundException) {
             // Only protect apps that exist on this model. Never download an APK here.
@@ -316,8 +320,7 @@ class FamilyPolicy(private val context: Context) {
         return pm.queryIntentActivities(launcher, 0)
             .map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }
-            .filter { it.packageName != context.packageName && it.packageName !in photoPackages &&
-                it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+            .filter { canManageApp(it.packageName, it.flags, context.packageName) }
             .sortedBy { it.loadLabel(pm).toString().lowercase() }
             .map {
                 mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),

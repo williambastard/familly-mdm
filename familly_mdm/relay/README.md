@@ -20,13 +20,21 @@ Le serveur écoute sur `127.0.0.1:8080`. Sans `FAMILLY_RELAY_TOKEN`, il accepte 
 
 Sans `FAMILLY_RELAY_DB`, les messages, les inscriptions et la file de notifications restent en mémoire. Un redémarrage les efface. Les deux téléphones doivent alors se synchroniser de nouveau, en commençant par le parent. Pour conserver les données, indiquez le chemin d’un fichier SQLite dans un répertoire privé accessible en écriture. Utilisez une seule instance du relais.
 
+## Synchronisation Pub/Sub
+
+Chaque écriture dans `requests` ou `answers` publie un signal `changed` sur le canal Redis `familly:sync:{channel}/{direction}`, y compris quand un identifiant existant est remplacé. Seul le relais communique avec Redis. Le signal ne contient aucune donnée du message. Les rapports d’inventaire, les réglages et les confirmations de blocage réveillent les abonnés sans déclencher d’alerte d’installation.
+
+Le parent écoute `requests` pour chaque enfant et l’enfant écoute `answers`. Après avoir lu une boîte, le téléphone présente son `ETag` à `/v1/{channel}/pub/sub/{direction}`. Le relais vérifie le contenu de SQLite à l’ouverture de l’abonnement, à chaque signal et à l’expiration du délai. En cas de changement, le téléphone relit uniquement la boîte concernée puis traite les messages chiffrés. Une reconnexion avec une ancienne version détecte donc aussi les changements manqués. Sans Redis, le relais unique utilise les notifications locales du processus.
+
+Les téléphones renouvellent l’écoute après 5 secondes par défaut. Le réglage **Vérification du relais** permet de choisir 2, 5, 10, 20 ou 30 secondes. Autorisez au moins 30 secondes d’attente sur le proxy et transmettez les en-têtes `Prefer`, `If-None-Match` et `ETag`. Le proxy fourni achemine déjà ces routes. Les anciens clients restent compatibles. Si le serveur renvoie 404 ou 429 à un abonnement, les applications passent à des lectures périodiques.
+
 ## Alertes avec Redis et APNs
 
 Android ne dépend plus de Firebase. Le relais utilise Redis comme file durable d’alertes. Le parent Android relève sa file lors de la synchronisation et par un travail système périodique d’au moins 15 minutes. Android peut retarder ce travail. Redis ne réveille pas un téléphone en veille. L’inscription Android renvoie 503 si Redis n’est pas joignable.
 
 | Variable du relais | Utilisation |
 | --- | --- |
-| `FAMILLY_RELAY_REDIS_URL` | URL Redis privée, par exemple `redis://:mot-de-passe@familly-redis:6379/0`. Active les files Android. |
+| `FAMILLY_RELAY_REDIS_URL` | URL Redis privée, par exemple `redis://:mot-de-passe@familly-redis:6379/0`. Active Pub/Sub et les files Android. |
 | `FAMILLY_APNS_TEAM_ID` | Identifiant de l’équipe Apple qui signe Familly Parent. |
 | `FAMILLY_APNS_SANDBOX_KEY_FILE` et `FAMILLY_APNS_SANDBOX_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de développement, pour un profil Apple Development. |
 | `FAMILLY_APNS_KEY_FILE` et `FAMILLY_APNS_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de production. |
@@ -64,7 +72,8 @@ Chaque appel comporte `Authorization: Familly <preuve-du-canal>`; les anciens cl
 | Méthode et chemin | Résultat |
 | --- | --- |
 | `PUT /v1/{channel}/{direction}/{id}` | Écrit ou remplace un message et renvoie le statut 204. |
-| `GET /v1/{channel}/{direction}` | Renvoie le statut 200 et un tableau JSON de chaînes, de la dernière écriture à la plus ancienne. Une file vide renvoie `[]`. La lecture conserve les messages. |
+| `GET /v1/{channel}/{direction}` | Renvoie le statut 200, un `ETag` et un tableau JSON de chaînes, de la dernière écriture à la plus ancienne. Une file vide renvoie `[]`. La lecture conserve les messages. |
+| `GET /v1/{channel}/pub/sub/{direction}` | Avec `If-None-Match`, attend un changement pendant `Prefer: wait=N` secondes (1 à 30, 5 par défaut). Renvoie 204 et l’`ETag` courant en cas de changement ou sans version initiale, 304 si le contenu reste identique. Aucun corps. Limite de 32 attentes simultanées partagée avec les anciens clients, puis 429. |
 | `GET /v1/{channel}/answers` avec `Prefer: wait=20` | Renvoie un tableau et son `ETag`. Avec `If-None-Match` et le même contenu, attend jusqu’à 20 secondes une modification sur ce canal. Le statut 304 indique que le contenu reste identique. Le relais accepte 32 lectures de ce type simultanées et renvoie 429 au-delà. |
 | `PUT /v1/{channel}/push/{device}` | Inscrit ou actualise un appareil avec `redis:poll`, `apns:<jeton hexadécimal>` ou `apns-sandbox:<jeton hexadécimal>`. Le corps `off` désinscrit cet appareil. Renvoie le statut 204. |
 | `PUT /v1/{channel}/screen` | Remplace l’image du canal par une enveloppe chiffrée `application/octet-stream` de 37 à 262 144 octets. Renvoie le statut 204. |

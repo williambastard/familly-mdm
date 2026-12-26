@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +16,7 @@ void main() {
     bool iphone = false,
     bool relay = true,
     int count = 3,
+    Future<bool>? signal,
   }) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1;
@@ -33,7 +36,17 @@ void main() {
           'parentOnly': iphone,
           'children': devices,
           'relay': relay,
+          if (signal != null) 'syncSeconds': 5,
         };
+      }
+      if (call.method == 'subscribe' && signal != null) {
+        final response = signal;
+        signal = Completer<bool>().future;
+        return response;
+      }
+      if (call.method == 'sync') {
+        commands.add(call);
+        return null;
       }
       if (call.method == 'setChildAccess') {
         commands.add(call);
@@ -103,6 +116,25 @@ void main() {
       'channels': ['device-9'],
       'blocked': true,
     });
+  });
+
+  testWidgets('La synchronisation attend la confirmation du blocage', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final signal = Completer<bool>();
+    await start(tester, count: 1, signal: signal.future);
+    await tap(tester, 'Bloquer l’accès');
+    await tap(tester, 'Téléphone 0');
+    signal.complete(true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(commands, isEmpty);
+    await tap(tester, 'Bloquer');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(commands.map((c) => c.method), ['setChildAccess', 'sync']);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Annuler ou quitter la session ne transmet aucune commande', (

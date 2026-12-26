@@ -17,6 +17,9 @@ void main() {
     bool relay = true,
   }) async {
     calls = [];
+    tester.view.physicalSize = const Size(440, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final child = <String, Object>{'channel': 'alice', 'name': 'Alice'};
     final state = <String, Object>{
       'admin': admin,
@@ -26,6 +29,7 @@ void main() {
       'parent': parent,
       'parentOnly': ios,
       'relay': relay,
+      'server': 'https://example.org',
       'children': [
         child,
         {'channel': 'bob', 'name': 'Bob', 'autoUpdates': false},

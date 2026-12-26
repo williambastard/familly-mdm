@@ -45,7 +45,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   int epoch = 0;
   Timer? refresh;
   Timer? session;
-  Timer? sync;
+  Timer? recovery;
+  final subscriptions = <String, Timer>{};
+  int get syncSeconds => state?['syncSeconds'] as int? ?? 5;
   bool get parentOnly => state?['parentOnly'] == true;
   bool get parent => parentOnly || state?['parent'] == true;
   bool get admin => state?['admin'] == true;
@@ -106,7 +108,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
     });
     load();
-    sync = Timer.periodic(const Duration(minutes: 1), (_) {
+    // Reconcile unsent local changes even if the remote mailbox never changes.
+    recovery = Timer.periodic(const Duration(minutes: 1), (_) {
       if (online &&
           !busy &&
           ModalRoute.isCurrentOf(context) == true &&
@@ -122,12 +125,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     channel.setMethodCallHandler(null);
     refresh?.cancel();
     session?.cancel();
-    sync?.cancel();
+    recovery?.cancel();
+    stopSubscriptions();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState status) {
+    if (status != AppLifecycleState.resumed) stopSubscriptions();
     if (status == AppLifecycleState.paused ||
         status == AppLifecycleState.hidden) {
       conceal();
@@ -139,6 +144,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   void conceal() {
     if (!mounted) return;
     epoch++;
+    stopSubscriptions();
     session?.cancel();
     refresh?.cancel();
     Navigator.of(context).popUntil((route) => route.isFirst);
@@ -169,6 +175,69 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     });
   }
 
+  void stopSubscriptions() {
+    for (final timer in subscriptions.values) {
+      timer.cancel();
+    }
+    subscriptions.clear();
+  }
+
+  // Managed Android children listen in their service, even in lock task mode.
+  // Parent reads run concurrently, but only one sync can change the inbox at a time.
+  void listenForRequests() {
+    if (!mounted || !parent || !online || state?['syncSeconds'] == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      stopSubscriptions();
+      return;
+    }
+    final active = children.map((item) => item['channel']).whereType<String>().toSet();
+    for (final id in subscriptions.keys.toSet().difference(active)) {
+      subscriptions.remove(id)?.cancel();
+    }
+    if (busy) return;
+    for (final id in active.difference(subscriptions.keys.toSet())) {
+      scheduleSubscription(id, Duration.zero);
+    }
+  }
+
+  void scheduleSubscription(String id, Duration delay, {bool pending = false}) {
+    late final Timer timer;
+    bool current() => mounted && subscriptions[id] == timer && online && parent &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    timer = Timer(delay, () async {
+      if (!current()) return;
+      final retry = Duration(seconds: syncSeconds);
+      var next = const Duration(milliseconds: 100);
+      try {
+        final changed = pending ? true : await channel.invokeMethod<bool>(
+          'subscribe', {'channel': id},
+        );
+        if (!current()) return;
+        // A legacy or saturated relay cannot wait. Space out ordinary reads.
+        if (changed == null) next = retry;
+        if (changed != false) {
+          // A sync must not take the worker while the parent confirms a selection.
+          if (busy || ModalRoute.isCurrentOf(context) != true) {
+            scheduleSubscription(id, const Duration(milliseconds: 250), pending: true);
+            return;
+          }
+          setState(() => busy = true);
+          try {
+            await channel.invokeMethod<void>('sync', {'channel': id});
+          } finally {
+            if (current()) await load();
+            if (mounted) setState(() => busy = false);
+          }
+        }
+      } on PlatformException {
+        // A failed sync does not advance the tag. Retry without repeated snackbars.
+        next = retry;
+      }
+      if (current()) scheduleSubscription(id, next);
+    });
+    subscriptions[id] = timer;
+  }
+
   Future<void> lock() async {
     conceal();
     await channel.invokeMethod<void>('lock');
@@ -188,6 +257,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
+      listenForRequests();
       refresh?.cancel();
       if (sharing &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -228,6 +298,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     try {
       final result = await channel.invokeMethod<Object?>(method, args);
       if (!current()) return;
+      if (method == 'relay' || method == 'setSyncSeconds') stopSubscriptions();
       if (['create', 'unlock', 'change'].contains(method)) {
         session?.cancel();
         session = Timer(const Duration(minutes: 2), lock);
@@ -274,6 +345,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             'relay',
             'addChild',
             'requestPlay',
+            'autoUpdates',
+            'protection',
+            'setTime',
+            'suspend',
             'setChildApp',
             'uninstallChildApp',
             'setChildSettings',
@@ -286,7 +361,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (current()) error = e.message ?? 'Opération impossible.';
     } finally {
       if (current()) await load();
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        listenForRequests();
+      }
     }
     if (!mounted || !current()) return;
     if (error != null) notify(error);
@@ -543,6 +621,37 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     );
     if (values != null) {
       await execute('relay', {'server': values[0], 'token': ''});
+    }
+  }
+
+  Future<void> configureSync() async {
+    final started = epoch;
+    final seconds = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Vérification du relais'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Text(
+              'Les changements arrivent dès leur publication. Ce délai règle la fréquence des vérifications sur ce téléphone. Un délai court consomme plus de batterie.',
+            ),
+          ),
+          for (final value in [2, 5, 10, 20, 30])
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, value),
+              child: Row(
+                children: [
+                  Expanded(child: Text('Toutes les $value secondes')),
+                  if (value == syncSeconds) const Icon(Icons.check, color: forest),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (seconds != null && seconds != syncSeconds && mounted && admin && started == epoch) {
+      await execute('setSyncSeconds', {'seconds': seconds});
     }
   }
 
@@ -1184,6 +1293,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ? state!['server'] as String
           : 'Configuration automatique au premier démarrage',
     ),
+    if (state?['relay'] == true && state?['syncSeconds'] != null)
+      option(
+        'Vérification du relais',
+        Icons.sync,
+        configureSync,
+        'Toutes les $syncSeconds secondes sur ce téléphone',
+      ),
     if (parent)
       Panel(
         child: SwitchListTile(

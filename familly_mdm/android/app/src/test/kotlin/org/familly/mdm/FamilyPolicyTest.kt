@@ -3,9 +3,20 @@ package org.familly.mdm
 import android.os.UserManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FamilyPolicyTest {
+    @Test fun downloadedPhotoAppsCannotBeSuspendedOrUninstalledRemotely() {
+        val manager = "org.familly.mdm"
+        assertFalse(canManageApp(manager, 0, manager))
+        assertFalse(canManageApp("com.google.android.apps.photos", 0, manager))
+        assertFalse(canManageApp("com.sec.android.gallery3d", 0, manager))
+        assertFalse(canManageApp("com.google.android.GoogleCamera", 0, manager))
+        assertTrue(canManageApp("org.example.editor", 0, manager))
+        assertTrue(canManageApp("com.google.android.apps.photos.fake", 0, manager))
+    }
+
     @Test fun resetAndNetworkRestrictionsAreIndependentOfInstallationControl() {
         val permanent = setOf(
             UserManager.DISALLOW_FACTORY_RESET, UserManager.DISALLOW_NETWORK_RESET,

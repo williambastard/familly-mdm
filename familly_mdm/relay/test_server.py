@@ -5,7 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from http.client import HTTPConnection
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 from server import MAX_BYTES, MAX_PER_BOX, MAX_TOTAL, TTL, Mailboxes, Relay
 
@@ -16,6 +16,7 @@ REQUESTS = "/v1/" + "a" * 32 + "/requests"
 ANSWERS = "/v1/" + "a" * 32 + "/answers"
 FIRST = "/" + "0" * 32
 SECOND = "/" + "1" * 32
+PUBSUB = "/v1/" + "a" * 32 + "/pub/sub/"
 
 
 class RelayTest(unittest.TestCase):
@@ -79,16 +80,98 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.get(REQUESTS), ["edited", "two"])
 
     def wait_answers(self, tag=None):
-        headers = {**AUTH, "Prefer": "wait=20"}
+        return self.read_tag(ANSWERS, tag, 20)
+
+    def read_tag(self, path, tag=None, seconds=2):
+        headers = {**AUTH, "Prefer": f"wait={seconds}"}
         if tag is not None:
             headers["If-None-Match"] = tag
         connection = HTTPConnection(*self.server.server_address, timeout=3)
         try:
-            connection.request("GET", ANSWERS, headers=headers)
+            connection.request("GET", path, headers=headers)
             response = connection.getresponse()
             return response.status, response.read(), response.getheader("ETag")
         finally:
             connection.close()
+
+    def test_subscriptions_only_signal_the_selected_channel_and_direction(self):
+        for box, other in [(REQUESTS, ANSWERS), (ANSWERS, REQUESTS)]:
+            path = PUBSUB + box.split("/")[-1]
+            _, _, tag = self.read_tag(box)
+            self.assertRegex(tag, '^"[a-f0-9]{64}"$')
+            self.assertEqual(self.read_tag(path), (204, b"", tag))
+            changed = self.server.boxes.changed
+            wait = changed.wait
+            started = threading.Event()
+
+            def notified(timeout):
+                started.set()
+                return wait(timeout)
+
+            with patch.object(changed, "wait", notified), ThreadPoolExecutor() as pool:
+                waiting = pool.submit(self.read_tag, path, tag)
+                self.assertTrue(started.wait(1))
+                self.call("PUT", other + SECOND, b"other direction")
+                self.call("PUT", box.replace("a" * 32, "b" * 32) + FIRST, b"other family")
+                self.assertFalse(waiting.done())
+                self.assertEqual(self.call("PUT", box + FIRST, b"encrypted")[0], 204)
+                status, body, current = waiting.result(timeout=1)
+                self.assertEqual((status, body), (204, b""))
+                self.assertNotEqual(current, tag)
+                self.assertEqual(current, self.read_tag(box)[2])
+            # A replacement while disconnected must be visible on reconnect.
+            self.call("PUT", box + FIRST, b"replacement")
+            newest = self.read_tag(box)[2]
+            self.assertNotEqual(newest, current)
+            self.assertEqual(self.read_tag(path, current), (204, b"", newest))
+
+    def test_subscription_validation_timeout_and_capacity(self):
+        path = PUBSUB + "answers"
+        self.assertEqual(self.call("GET", path, headers={})[0], 401)
+        self.assertEqual(self.call("GET", PUBSUB + "push")[0], 404)
+        self.assertEqual(self.call("PUT", path, b"x")[0], 404)
+        self.assertEqual(self.call("GET", path, b"x")[0], 400)
+        for value in ("wait=0", "wait=31", "wait=5.0", "wait=-1", "wait=3,wait=4"):
+            self.assertEqual(self.call("GET", path, headers={**AUTH, "Prefer": value})[0], 400)
+        self.assertEqual(self.read_tag(path, "invalid")[0], 400)
+        _, _, tag = self.read_tag(path)
+        self.assertEqual(self.read_tag(path, tag, 1), (304, b"", tag))
+        with patch.object(self.server.boxes, "wait_slots", threading.BoundedSemaphore(0)):
+            self.assertEqual(self.read_tag(path, tag), (429, b"", None))
+            self.assertEqual(self.get(ANSWERS), [])
+
+    def test_redis_publish_and_subscribe_recheck_sqlite_after_ack(self):
+        notifier = MagicMock()
+        self.server.boxes.notifier = notifier
+        subscriber = notifier.pubsub.return_value.__enter__.return_value
+        _, _, tag = self.read_tag(REQUESTS)
+
+        def acknowledge(timeout):
+            self.call("PUT", REQUESTS + FIRST, b"encrypted")
+            return {"type": "subscribe"}
+
+        subscriber.get_message.side_effect = acknowledge
+        status, body, current = self.read_tag(PUBSUB + "requests", tag)
+        self.assertEqual((status, body), (204, b""))
+        self.assertNotEqual(current, tag)
+        topic = "familly:sync:" + "a" * 32 + "/requests"
+        subscriber.subscribe.assert_called_once_with(topic)
+        notifier.publish.assert_called_once_with(topic, "changed")
+        self.call("PUT", REQUESTS + FIRST, b"updated")
+        self.assertEqual(notifier.publish.call_count, 2)
+        self.assertEqual(self.get(REQUESTS), ["updated"])
+
+    def test_redis_failure_keeps_local_subscriptions_and_messages(self):
+        notifier = Mock()
+        notifier.pubsub.side_effect = OSError("private")
+        notifier.publish.side_effect = OSError("private")
+        self.server.boxes.notifier = notifier
+        _, _, tag = self.read_tag(ANSWERS)
+        with redirect_stderr(io.StringIO()) as logs:
+            self.assertEqual(self.call("PUT", ANSWERS + FIRST, b"encrypted")[0], 204)
+            self.assertEqual(self.read_tag(PUBSUB + "answers", tag)[0], 204)
+        self.assertNotIn("private", logs.getvalue())
+        self.assertEqual(self.get(ANSWERS), ["encrypted"])
 
     def test_wait_answers_wakes_on_new_decision_or_replacement(self):
         status, body, tag = self.wait_answers()

@@ -89,6 +89,16 @@ class PushQueueTest(unittest.TestCase):
         self.apple.send.assert_called_once_with(APPLE)
         self.assertEqual(self.boxes.get(REQUESTS), ["v3"])
 
+    def test_status_reports_wake_subscriptions_without_install_alerts(self):
+        notifier = Mock()
+        self.boxes.notifier = notifier
+        self.boxes.register(CHANNEL, "android", "redis:poll", {})
+        for message_id in ("0" * 31 + "1", "0" * 31 + "2", "ac" + "0" * 29 + "1"):
+            self.boxes.put(REQUESTS, message_id, "encrypted")
+        self.assertEqual(notifier.publish.call_count, 3)
+        notifier.rpush.assert_not_called()
+        self.assertFalse(self.boxes.deliver_one(self.providers))
+
     def test_mixed_devices_refresh_reinstallation_and_unregister(self):
         self.boxes.register(CHANNEL, "other", SUBSCRIPTION, self.providers)
         sandbox = Mock()

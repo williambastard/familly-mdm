@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.provider.MediaStore
 
@@ -14,6 +15,11 @@ internal val photoPackages = setOf(
     "com.android.camera", "com.android.camera2", "com.google.android.GoogleCamera",
     "com.sec.android.app.camera",
 )
+
+// Shared by the local switches, the remote inventory and previously queued commands.
+internal fun canManageApp(name: String, flags: Int, manager: String): Boolean =
+    name != manager && name !in photoPackages &&
+        flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
 
 // A downloaded editor, browser or messenger that can open images is not a system gallery.
 @Suppress("DEPRECATION")

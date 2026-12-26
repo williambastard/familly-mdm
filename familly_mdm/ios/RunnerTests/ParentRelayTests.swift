@@ -9,6 +9,8 @@ private let relayToken = String(repeating: "x", count: 32)
 private let relayBase = "https://relay.example:8443/family"
 private let pairedChannel = "be45cb2605bf36bebde684841a28f0fd"
 private let screenStarted = Notification.Name("StubRelay.screenStarted")
+private let subscriptionStarted = Notification.Name("StubRelay.subscriptionStarted")
+private let versionTag = "\"" + String(repeating: "e", count: 64) + "\""
 
 final class ParentRelayTests: XCTestCase {
   private let session: URLSession = {
@@ -54,6 +56,49 @@ final class ParentRelayTests: XCTestCase {
     } catch let error as ParentError {
       XCTAssertTrue(error.localizedDescription.contains("indisponibles"))
     }
+  }
+
+  func testSubscriptionUsesBoundedConditionalRead() async throws {
+    let client = try relay()
+    let first = try await client.subscribe(channel: channel, auth: "", tag: nil, seconds: 5, session: session)
+    XCTAssertEqual(first, versionTag)
+    let idle = try await client.subscribe(channel: channel, auth: "", tag: first, seconds: 5, session: session)
+    XCTAssertEqual(idle, first)
+    for (tag, seconds) in [(versionTag + "\n", 5), (versionTag, 0), (versionTag, 31)] {
+      do {
+        _ = try await client.subscribe(channel: channel, auth: "", tag: tag, seconds: seconds, session: session)
+        XCTFail("Invalid subscription")
+      } catch is ParentError {}
+    }
+    let fallback = try await relay(relayBase + "/legacy").subscribe(
+      channel: channel, auth: "", tag: nil, seconds: 5, session: session)
+    XCTAssertNil(fallback)
+  }
+
+  @MainActor
+  func testLockCancelsSubscriptionWithoutBlockingDecisions() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice(), network: session)
+    let password = "un mot de passe"
+    var data = ParentData()
+    data.relay = try relay()
+    try data.inbox.addChild(name: "École", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+    try store.save(await store.newSession(password: password, data: data))
+    _ = try await control.handle("unlock", ["password": password])
+    XCTAssertEqual(control.state()["syncSeconds"] as? Int, 5)
+    _ = try await control.handle("setSyncSeconds", ["seconds": 20])
+    let started = expectation(forNotification: subscriptionStarted, object: nil)
+    let pending = Task { try await control.handle("subscribe", ["channel": pairedChannel]) }
+    await fulfillment(of: [started], timeout: 2)
+    _ = try await control.handle("setChildAccess", ["channels": [pairedChannel], "blocked": true])
+    control.lock()
+    let late = try? await pending.value
+    XCTAssertNil(late)
+    let saved = try await store.unlock(password)
+    XCTAssertEqual(saved.data.syncSeconds, 20)
+    XCTAssertEqual(saved.data.inbox.children.first?["accessPending"] as? Bool, true)
   }
 
   @MainActor
@@ -302,6 +347,22 @@ private final class StubRelay: URLProtocol {
       headers["Content-Type"] = "application/octet-stream"
     }
     switch url.path {
+    case "/family/v1/\(channel)/pub/sub/requests":
+      XCTAssertEqual(request.httpMethod, "GET")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Prefer"), "wait=5")
+      if let tag = request.value(forHTTPHeaderField: "If-None-Match") {
+        XCTAssertEqual(tag, versionTag)
+        status = 304
+      } else {
+        headers["ETag"] = versionTag
+        status = 204
+      }
+    case "/family/legacy/v1/\(channel)/pub/sub/requests": status = 404
+    case "/family/v1/\(pairedChannel)/pub/sub/requests":
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Prefer"), "wait=20")
+      XCTAssertGreaterThan(request.timeoutInterval, 20)
+      NotificationCenter.default.post(name: subscriptionStarted, object: nil)
+      return
     case "/family/v1/\(pairedChannel)/answers/ac000000000000000000000000000001":
       XCTAssertEqual(request.httpMethod, "PUT")
       NotificationCenter.default.post(name: accessSent, object: nil)

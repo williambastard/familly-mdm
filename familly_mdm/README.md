@@ -139,6 +139,14 @@ Le [Dockerfile principal sur Coolify](docs/coolify.md#relais-et-notifications) l
 
 Le fichier APK reste sur le téléphone de l’enfant. Les métadonnées et décisions sont chiffrées et authentifiées par AES-GCM. Chaque décision est liée à l’identifiant aléatoire de la demande et au SHA-256 du fichier ou, pour une fiche Google Play, de `play:` suivi du nom de paquet. Elle expire après sept jours. Les deux appareils doivent être à l’heure. Une décision s’applique une seule fois à une demande encore en attente. En cas de perte du message, le parent peut retransmettre le même texte. Une décision locale déjà appliquée est définitive pour cette demande, même si l’autre téléphone la présente encore comme en attente.
 
+## Synchronisation en temps réel
+
+Enregistrez le même relais sur les deux appareils. Dans **Réglages → Vérification du relais**, choisissez **2, 5, 10, 20 ou 30 secondes** sur chaque téléphone. Le délai par défaut est de **5 secondes**. Dès qu’une demande, une commande ou une confirmation arrive, le relais avertit le téléphone concerné. Sans changement, le téléphone renouvelle son écoute à la fin du délai sans télécharger de nouveau les messages. Un intervalle court augmente le trafic réseau et la consommation de batterie.
+
+L’Android entièrement géré écoute aussi en arrière-plan, même sans demande d’installation. En mode limité, gardez l’application ouverte. Sur Android et iPhone, le parent reçoit les changements tant que son espace reste ouvert et déverrouillé. Les notifications en arrière-plan restent indépendantes de ce réglage. La veille et une perte de réseau peuvent retarder les échanges. Le contrôle reprend à la reconnexion.
+
+Mettez à jour le [relais familial](relay/README.md#synchronisation-pubsub) et les applications. Sur un ancien relais, la vérification périodique prend le relais de l’écoute en temps réel. **Synchroniser maintenant** reste disponible.
+
 ## Demandes Google Play et notifications
 
 1. **Sur les deux téléphones**, installez les versions compatibles, associez les appareils et gardez l’adresse `https://mdm.corevault.fr` dans **Réglages → Relais familial**. L’association remplit automatiquement l’authentification du canal; aucun jeton partagé n’est à saisir. Il faut d’abord [déployer le relais Redis (et APNs pour iPhone)](docs/coolify.md#relais-et-notifications).
