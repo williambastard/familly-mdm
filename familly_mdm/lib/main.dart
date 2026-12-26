@@ -74,7 +74,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool familyReading = false;
   bool familyLoaded = false;
   bool familyRefreshing = false;
-  String? familyError;
+  FamilyError? familyError;
   void familySetState(VoidCallback change) => setState(change);
   final subscriptions = <String, Timer>{};
   int get syncSeconds => state?['syncSeconds'] as int? ?? 5;
@@ -971,16 +971,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     });
   }
 
+  // On iOS the scanner requests access when the preview opens.
+  Future<bool> Function()? get requestCamera => ios
+      ? null
+      : () async =>
+            await channel.invokeMethod<bool>('requestPairCamera') == true;
+
   Future<void> addChild() async {
     final started = epoch;
     final values = await showDialog<({String name, String code})>(
       context: context,
-      builder: (_) => PairChildDialog(
-        requestCamera: ios
-            ? null
-            : () async =>
-                  await channel.invokeMethod<bool>('requestPairCamera') == true,
-      ),
+      builder: (_) => PairChildDialog(requestCamera: requestCamera),
     );
     if (values != null && mounted && admin && started == epoch) {
       await execute('addChild', {'name': values.name, 'code': values.code});
@@ -1295,8 +1296,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           if (time!['remaining'] == 0) ...[
             const SizedBox(height: 8),
             const Text(
-              'Le temps est aussi écoulé. Pour en ajouter, '
-              'touchez ensuite « Modifier le temps d’écran ».',
+              'Le temps est aussi écoulé. Touchez ensuite '
+              '« Modifier le temps d’écran ».',
             ),
           ],
           space,
@@ -1328,18 +1329,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               : 'Appareils à valider · ${family!.pending.length}',
           Icons.family_restroom_rounded,
           () => setState(() => tab = 1),
-          familyError ??
+          familyError?.message ??
               (family!.pending.isEmpty
                   ? 'Afficher le code Famille et créer un groupe enfant.'
                   : 'Vérifiez les nouveaux téléphones.'),
         ),
       if (parent && admin && familyLoaded && family == null)
-        option(
-          'Créer ou rejoindre une famille',
-          Icons.family_restroom_rounded,
-          setupFamily,
-          'Partagez un code entre les parents et regroupez les appareils par enfant.',
-        )
+        ...familySetupOptions
       else if (parent && children.isEmpty && family == null)
         FilledButton.icon(
           onPressed: addChild,
@@ -1638,7 +1634,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       ),
-    if (family == null || family!.approved)
+    if (family == null || family!.approved && !familyMissing)
       FilledButton.icon(
         onPressed: family?.approved == true ? showFamilyCode : addChild,
         icon: const Icon(Icons.add),
@@ -1914,7 +1910,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           parentChoice: setupParent,
           onRoleChanged: (value) => setState(() => setupParent = value),
           familySetup: !configured && supportsFamily,
-          onSubmit: (password, parent, cleanup) {
+          onSubmit: (password, parent, cleanup, {required createFamily}) {
             final args = <String, Object?>{
               'password': password,
               if (!configured) 'parent': parent,
@@ -1922,7 +1918,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               if (!configured && owner && supportsFamily) 'deferFinish': true,
             };
             if (!configured && supportsFamily) {
-              setupFamily(creation: args);
+              setupFamily(creation: args, create: createFamily);
             } else {
               execute(configured ? 'unlock' : 'create', args);
             }
@@ -1983,6 +1979,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             ],
           ),
           actions: [
+            if (admin && parent && family?.approved == true && !familyMissing)
+              IconButton(
+                onPressed: busy ? null : showFamilyCode,
+                tooltip: 'Afficher le QR code Famille',
+                icon: const Icon(Icons.qr_code_rounded),
+              ),
             if (admin)
               IconButton(
                 onPressed: lock,

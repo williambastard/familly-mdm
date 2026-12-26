@@ -46,6 +46,8 @@ MAX_SCREENS = 32
 MAX_SCREEN_TRANSFERS = 8
 FRAME_TTL = 5
 VIEWER_TTL = 4
+# Both phone clients have a three-second read timeout. Leave room for the network.
+SCREEN_WAIT = 1.5
 
 MAX_DEVICES = 8
 MAX_SUBSCRIPTIONS = 1024
@@ -61,6 +63,8 @@ class ScreenFrames:
         self.frames = {}
         self.uploads = {}
         self.viewers = {}
+        self.waiting_publishers = {}
+        self.waiting_readers = {}
         self.transfers = threading.BoundedSemaphore(MAX_SCREEN_TRANSFERS)
 
     def _expire(self, now):
@@ -74,6 +78,18 @@ class ScreenFrames:
     def expire(self):
         with self.lock:
             self._expire(self.clock())
+
+    def _wait(self, pending, channel):
+        # Called under the same lock as the check and notification. A DELETE
+        # removes this particular wait, even if a new share starts immediately.
+        changed = threading.Condition(self.lock)
+        pending[channel] = changed
+        try:
+            changed.wait(timeout=SCREEN_WAIT)
+            return pending.get(channel) is changed
+        finally:
+            if pending.get(channel) is changed:
+                del pending[channel]
 
     def receive(self, channel, stream, size):
         # A DELETE or a newer upload invalidates a slow PUT without blocking other clients.
@@ -92,6 +108,9 @@ class ScreenFrames:
                 if channel not in self.frames and len(self.frames) >= MAX_SCREENS:
                     return 429
                 self.frames[channel] = (now + FRAME_TTL, body)
+                reader = self.waiting_readers.get(channel)
+                if reader is not None:
+                    reader.notify()
                 return 204
         finally:
             with self.lock:
@@ -106,12 +125,27 @@ class ScreenFrames:
             if channel not in self.viewers and len(self.viewers) >= MAX_SCREENS:
                 return None
             self.viewers[channel] = now + VIEWER_TTL
+            publisher = self.waiting_publishers.get(channel)
+            if publisher is not None:
+                publisher.notify()
+                # Only wait for a first frame when a sharing phone is already
+                # listening. Keep at least half the transfer slots free for PUTs.
+                if (channel not in self.frames and channel not in self.waiting_readers and
+                        len(self.waiting_readers) < MAX_SCREEN_TRANSFERS // 2):
+                    if not self._wait(self.waiting_readers, channel):
+                        return b""
+                    self._expire(self.clock())
             frame = self.frames.get(channel)
             return frame[1] if frame else b""
 
     def has_viewer(self, channel):
         with self.lock:
             self._expire(self.clock())
+            if (channel not in self.viewers and channel not in self.waiting_publishers and
+                    len(self.waiting_publishers) < MAX_SCREENS):
+                if not self._wait(self.waiting_publishers, channel):
+                    return False
+                self._expire(self.clock())
             return channel in self.viewers
 
     def delete(self, channel):
@@ -119,6 +153,10 @@ class ScreenFrames:
             self.uploads.pop(channel, None)
             self.frames.pop(channel, None)
             self.viewers.pop(channel, None)
+            for pending in (self.waiting_publishers, self.waiting_readers):
+                changed = pending.pop(channel, None)
+                if changed is not None:
+                    changed.notify()
 
 
 class Mailboxes:

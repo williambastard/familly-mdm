@@ -1,59 +1,12 @@
-import 'dart:async';
-
 import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+
+import 'fake_camera.dart';
 
 const _code = '0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45';
 const _channel = MethodChannel('org.familly.mdm/control');
-
-class _Camera extends MobileScannerPlatform {
-  final captures = StreamController<BarcodeCapture>.broadcast();
-  bool denied = false;
-  bool running = false;
-
-  @override
-  Stream<BarcodeCapture?> get barcodesStream => captures.stream;
-  @override
-  Stream<TorchState> get torchStateStream => const Stream.empty();
-  @override
-  Stream<double> get zoomScaleStateStream => const Stream.empty();
-  @override
-  Widget buildCameraView() => const SizedBox.expand();
-
-  @override
-  Future<MobileScannerViewAttributes> start(StartOptions startOptions) async {
-    if (denied) {
-      throw const MobileScannerException(
-        errorCode: MobileScannerErrorCode.permissionDenied,
-      );
-    }
-    running = true;
-    return const MobileScannerViewAttributes(
-      cameraDirection: CameraFacing.back,
-      currentTorchMode: TorchState.off,
-      size: Size(480, 640),
-    );
-  }
-
-  @override
-  Future<void> stop() async {
-    running = false;
-  }
-
-  @override
-  Future<void> dispose() async {
-    running = false;
-  }
-
-  void read(String data) => captures.add(
-    BarcodeCapture(
-      barcodes: [Barcode(format: BarcodeFormat.qrCode, rawValue: data)],
-    ),
-  );
-}
 
 Future<void> _tap(WidgetTester tester, String label) async {
   final target = find.text(label);
@@ -63,7 +16,7 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
-  late _Camera camera;
+  late FakeCamera camera;
   late List<MethodCall> calls;
   bool admin = true;
 
@@ -75,9 +28,7 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final original = MobileScannerPlatform.instance;
-    MobileScannerController.resetPlatformSessionOwner();
-    MobileScannerPlatform.instance = camera = _Camera();
+    camera = useFakeCamera();
     calls = [];
     admin = true;
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -96,11 +47,7 @@ void main() {
       if (call.method == 'addChild') return null;
       fail('Action inattendue ${call.method}');
     });
-    addTearDown(() async {
-      messenger.setMockMethodCallHandler(_channel, null);
-      MobileScannerPlatform.instance = original;
-      await camera.captures.close();
-    });
+    addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
     await tester.pumpWidget(const FamilyApp());
     await tester.pumpAndSettle();
     await _tap(tester, 'Associer un téléphone');
@@ -159,10 +106,10 @@ void main() {
       await toggle(tester);
       await toggle(tester);
       await _tap(tester, 'Associer');
-      expect(
-        calls.singleWhere((call) => call.method == 'addChild').arguments,
-        {'name': 'Léo', 'code': _code},
-      );
+      expect(calls.singleWhere((call) => call.method == 'addChild').arguments, {
+        'name': 'Léo',
+        'code': _code,
+      });
     },
   );
 

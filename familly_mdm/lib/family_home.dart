@@ -3,6 +3,8 @@ part of 'main.dart';
 extension _FamilyManagement on _FamilyHomeState {
   bool get supportsFamily => state?['familySupported'] == true;
   FamilyRoster? get roster => family?.roster;
+  bool get familyMissing =>
+      parent && family?.approved == true && familyError?.status == 404;
   bool active(int started) => mounted && started == epoch;
 
   FamilyApi _api(FamilyAccount account) => FamilyApi(
@@ -33,10 +35,13 @@ extension _FamilyManagement on _FamilyHomeState {
     final previous = family;
     final updated = next?.roster;
     final changed =
-        updated != null && previous?.roster?.version != updated.version;
+        updated != null &&
+        (first || previous?.roster?.version != updated.version);
     if (changed) {
       final devices = updated.devices;
-      final old = previous?.roster?.devices.keys ?? const <String>[];
+      final old = first
+          ? const <String>[]
+          : previous?.roster?.devices.keys ?? const <String>[];
       final removals = old.where((id) => !devices.containsKey(id)).toList();
       _checkFamilyCapacity(devices.keys, removals);
       if (devices.isNotEmpty || removals.isNotEmpty) {
@@ -98,7 +103,7 @@ extension _FamilyManagement on _FamilyHomeState {
       if (account != null) unawaited(refreshFamily());
     } catch (error) {
       if (active(started)) {
-        familySetState(() => familyError = _familyMessage(error));
+        familySetState(() => familyError = FamilyError(_familyMessage(error)));
       }
     } finally {
       if (active(started)) familyReading = false;
@@ -144,48 +149,102 @@ extension _FamilyManagement on _FamilyHomeState {
       }
     } catch (error) {
       if (active(started)) {
-        final message = _familyMessage(error);
-        familySetState(() => familyError = message);
-        if (manual) notify(message);
+        final issue = error is FamilyError
+            ? error
+            : FamilyError(_familyMessage(error));
+        familySetState(() => familyError = issue);
+        if (manual) notify(issue.message);
       }
     } finally {
       if (active(started)) familySetState(() => familyRefreshing = false);
     }
   }
 
-  Future<void> setupFamily({Map<String, Object?>? creation}) async {
-    if (busy || familyRefreshing || family != null) return;
+  Future<void> setupFamily({
+    Map<String, Object?>? creation,
+    bool create = false,
+  }) async {
+    if (busy || familyRefreshing) return;
+    final previous = family;
+    if (previous != null && (!admin || !familyMissing || creation != null)) {
+      return;
+    }
     final started = epoch;
     var offerPlay = false;
     final isParent = creation == null ? parent : creation['parent'] == true;
-    final server = state?['server'];
+    final server = previous?.server ?? state?['server'];
+    late FamilyApi api;
+    FamilyAccount? created;
+    String? pub;
+
+    // Keep the form open until the relay accepts the creation or invitation.
+    // A failed lookup must never configure the phone or trigger cleanup.
+    Future<String?> prepare(FamilySetupInput input) async {
+      final creating = input.code.isEmpty;
+      if (creating && !isParent) return 'Code Famille obligatoire.';
+      // Recheck the original relay. A temporary outage or a recovered
+      // registry must not replace an approved parent's local credentials.
+      if (previous != null) {
+        try {
+          await _api(previous).refresh(previous);
+          return 'La famille est de nouveau disponible. Annulez puis actualisez la famille.';
+        } catch (error) {
+          if (error is! FamilyError || error.status != 404) {
+            return _familyMessage(error);
+          }
+        }
+        if (!active(started) || family != previous) {
+          return 'Session verrouillée.';
+        }
+      }
+      try {
+        api = FamilyApi(
+          input.server,
+          creating ? FamilyApi.generateCode() : input.code,
+          transport: widget.familyTransport,
+        );
+        if (creating) {
+          final existing = creation == null
+              ? await _familyDevices()
+              : <RowData>[];
+          if (!active(started)) return 'Session verrouillée.';
+          created = await api.create(
+            input.name,
+            existing,
+            previousRoster: previous?.roster,
+          );
+        } else {
+          pub = await api.verifyInvitation();
+        }
+        return null;
+      } catch (error) {
+        if (creating && error is FamilyError) {
+          if (error.status == 404 || error.status == 405) {
+            return 'Ce relais ne permet pas de créer une famille. Vérifiez son adresse et sa version.';
+          }
+          if (error.status == 409) {
+            return 'Ce code existe déjà. Générez un autre code.';
+          }
+        }
+        return _familyMessage(error);
+      }
+    }
+
     final input = await familySetupDialog(
       context,
       parent: isParent,
+      create: create,
+      prepare: prepare,
+      requestCamera: requestCamera,
+      previousName: previous?.name,
       existingChildren: children.length,
       server: server is String && server.isNotEmpty
           ? server
           : defaultFamilyServer,
     );
-    if (input == null || !active(started)) return;
+    if (input == null || !active(started) || family != previous) return;
     familySetState(() => busy = true);
     try {
-      final creating = input.code.isEmpty;
-      if (creating && !isParent) {
-        throw const FamilyError('Code Famille obligatoire.');
-      }
-      final api = FamilyApi(
-        input.server,
-        creating ? FamilyApi.generateCode() : input.code,
-        transport: widget.familyTransport,
-      );
-      final existing = creation == null && creating
-          ? await _familyDevices()
-          : <RowData>[];
-      if (!active(started)) return;
-      final created = creating ? await api.create(input.name, existing) : null;
-      final pub = creating ? null : await api.verifyInvitation();
-      if (!active(started)) return;
       if (creation != null) {
         await _FamilyHomeState.channel.invokeMethod<void>('create', creation);
         if (!active(started)) return;
@@ -198,7 +257,7 @@ extension _FamilyManagement on _FamilyHomeState {
       // Persist the identical encrypted request for idempotent retry.
       await _saveFamily(account, started, first: true);
       if (!active(started)) return;
-      if (creating) {
+      if (created != null) {
         familySetState(() => busy = false);
         await showFamilyCode();
       } else {
@@ -311,32 +370,41 @@ extension _FamilyManagement on _FamilyHomeState {
   Future<void> showFamilyCode() async {
     final account = family;
     if (!admin || !parent || account == null || !account.approved) return;
+    final missing = familyMissing;
     await showDialog<void>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('Code Famille'),
+        title: Text(missing ? 'Ancien code Famille' : 'Code Famille'),
+        insetPadding: const EdgeInsets.all(16),
         scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Saisissez ce code sur chaque téléphone parent ou enfant, puis validez son arrivée depuis un téléphone parent déjà associé.',
-            ),
-            space,
+            if (missing) ...[
+              const Text(
+                'Le relais ne reconnaît plus ce code. Actualisez la famille. Si elle reste introuvable, choisissez « Créer un code Famille » dans Téléphones.',
+                style: TextStyle(color: amber),
+              ),
+              space,
+            ] else
+              PairingQrCode(account.displayCode, label: 'QR code Famille'),
             SelectableText(
               account.displayCode,
+              textAlign: TextAlign.center,
               style: const TextStyle(
-                fontSize: 21,
+                fontFamily: 'monospace',
+                fontSize: 19,
                 fontWeight: FontWeight.bold,
-                letterSpacing: 1,
+                color: forest,
               ),
             ),
+            const SizedBox(height: 8),
+            Text(account.server, textAlign: TextAlign.center),
             space,
-            Text(account.server),
-            const Text(
-              'Gardez ce code dans la famille. Chaque téléphone conserve son propre mot de passe administrateur.',
-            ),
+            if (!missing)
+              const Text(
+                'Sur l’autre téléphone, touchez « Scanner le QR code » ou saisissez ce code. Vérifiez le numéro de la demande avant de la valider ici.',
+              ),
           ],
         ),
         actions: [
@@ -483,6 +551,22 @@ extension _FamilyManagement on _FamilyHomeState {
     );
   }
 
+  List<Widget> get familySetupOptions => [
+    if (parent)
+      option(
+        'Créer un code Famille',
+        Icons.add_circle_outline,
+        () => setupFamily(create: true),
+        'Générez un QR code à partager avec les autres appareils.',
+      ),
+    option(
+      'Rejoindre une famille',
+      Icons.qr_code_scanner,
+      setupFamily,
+      'Scannez ou saisissez le code d’un téléphone parent.',
+    ),
+  ];
+
   List<Widget> get familyPanels {
     if (!supportsFamily || !admin) return [];
     final account = family;
@@ -493,7 +577,7 @@ extension _FamilyManagement on _FamilyHomeState {
         Panel(
           child: ListTile(
             leading: const Icon(Icons.cloud_off_outlined),
-            title: Text(familyError!),
+            title: Text(familyError!.message),
             trailing: IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Réessayer',
@@ -503,13 +587,8 @@ extension _FamilyManagement on _FamilyHomeState {
           ),
         ),
       if (!familyLoaded && familyError == null) const LinearProgressIndicator(),
-      if (familyLoaded && account == null)
-        option(
-          parent ? 'Créer ou rejoindre une famille' : 'Rejoindre une famille',
-          Icons.family_restroom_rounded,
-          setupFamily,
-          'Utilisez le même code Famille sur tous vos appareils.',
-        ),
+      if (familyLoaded && (account == null || familyMissing))
+        ...familySetupOptions,
       if (account != null && account.waiting) ...[
         BannerPanel(
           account.submitted ? 'Validation en attente' : 'Envoi en attente',
@@ -552,8 +631,11 @@ extension _FamilyManagement on _FamilyHomeState {
       if (account != null && account.approved && parent) ...[
         Panel(
           child: ListTile(
-            leading: const Icon(Icons.family_restroom_rounded, color: forest),
-            title: const Text('Code Famille'),
+            leading: Icon(
+              familyMissing ? Icons.history : Icons.qr_code_rounded,
+              color: forest,
+            ),
+            title: Text(familyMissing ? 'Ancien code Famille' : 'Code Famille'),
             subtitle: Text(
               r == null
                   ? 'Chargement des appareils…'

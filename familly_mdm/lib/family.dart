@@ -50,8 +50,8 @@ Future<FamilyJson> familyHttp(
     if ((status == 204 || status == 201) && body != null) return {};
     throw FamilyError(switch (status) {
       401 || 403 => 'Accès à la famille refusé. Vérifiez le code.',
-      404 ||
-      405 => 'Famille introuvable. Vérifiez le code et la version du relais.',
+      404 => 'Famille introuvable. Vérifiez le code et l’adresse du relais.',
+      405 => 'Opération indisponible. Vérifiez la version du relais.',
       409 => 'Un autre parent a modifié la famille. Actualisez puis réessayez.',
       429 => 'Trop de demandes en attente. Réessayez plus tard.',
       _ => 'Connexion au relais familial impossible (HTTP $status).',
@@ -236,8 +236,7 @@ class FamilyAccount {
   String get server => _data['server'];
   String get name => _data['name'];
   String get code => _data['code'];
-  String get displayCode =>
-      [for (var i = 0; i < 20; i += 4) code.substring(i, i + 4)].join('-');
+  String get displayCode => FamilyApi.displayCode(code);
   bool get parent => _data['parent'];
   String get id => _data['id'];
   bool get waiting => _data.containsKey('seed');
@@ -311,8 +310,15 @@ class FamilyApi {
     return server;
   }
 
+  static String _compactCode(String input) =>
+      input.toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
+
+  static String displayCode(String input) =>
+      _compactCode(input)
+          .replaceAllMapped(RegExp(r'.{4}(?=.)'), (m) => '${m[0]}-');
+
   static String checkedCode(String input) {
-    final code = input.toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
+    final code = _compactCode(input);
     if (code.length != 20 || !code.split('').every(_alphabet.contains)) {
       throw const FamilyError('Le code Famille doit contenir 20 caractères.');
     }
@@ -386,12 +392,25 @@ class FamilyApi {
     return _encoded(sealed);
   }
 
-  Future<FamilyAccount> create(String name, List<Map> devices) async {
+  Future<FamilyAccount> create(
+    String name,
+    List<Map> devices, {
+    FamilyRoster? previousRoster,
+  }) async {
     final master = _encoded(_bytes(32));
     final id = _id();
     final roster = FamilyRoster._(1, {id: familyName(name)}, {}, {}, {});
     for (final d in devices) {
       roster.addDevice(d);
+    }
+    // Keep local child groups when rebuilding a missing registry. Other
+    // parents must request access to the new family with its new code.
+    if (previousRoster != null) {
+      roster.groups.addAll(previousRoster.groups);
+      for (final channel in roster.devices.keys) {
+        final group = previousRoster.assignments[channel];
+        if (group != null) roster.assignments[channel] = group;
+      }
     }
     final pub = _encoded(
       (await (await _keys(master)).extractPublicKey()).bytes,

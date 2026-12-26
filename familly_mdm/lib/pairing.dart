@@ -5,6 +5,40 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'components.dart';
+import 'family.dart';
+
+enum PairingCode { child, family }
+
+Future<({String? value, String? error})> scanPairingCode(
+  BuildContext context,
+  PairingCode kind, {
+  Future<bool> Function()? requestCamera,
+}) async {
+  FocusScope.of(context).unfocus();
+  try {
+    if (await requestCamera?.call() == false) {
+      return (
+        value: null,
+        error: 'Accès à la caméra refusé. Vous pouvez saisir le code.',
+      );
+    }
+    if (!context.mounted || ModalRoute.isCurrentOf(context) != true) {
+      return (value: null, error: null);
+    }
+    final value = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _PairScanner(kind),
+      ),
+    );
+    return (value: value, error: null);
+  } on PlatformException {
+    return (
+      value: null,
+      error: 'Caméra indisponible. Vous pouvez saisir le code.',
+    );
+  }
+}
 
 class PairChildDialog extends StatefulWidget {
   const PairChildDialog({super.key, this.requestCamera});
@@ -33,32 +67,25 @@ class _PairChildDialogState extends State<PairChildDialog> {
   }
 
   Future<void> scan() async {
-    FocusScope.of(context).unfocus();
     setState(() {
       scanning = true;
       error = null;
     });
-    try {
-      if (await widget.requestCamera?.call() == false) {
-        error = 'Accès à la caméra refusé. Vous pouvez saisir le code.';
-        return;
+    final result = await scanPairingCode(
+      context,
+      PairingCode.child,
+      requestCamera: widget.requestCamera,
+    );
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    setState(() {
+      scanning = false;
+      error = result.error;
+      if (result.value case final value?) {
+        code.text = value;
+        scanned = true;
+        showCode = false;
       }
-      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
-      final value = await Navigator.of(context).push<String>(
-        MaterialPageRoute(
-          fullscreenDialog: true,
-          builder: (_) => const _PairScanner(),
-        ),
-      );
-      if (!mounted || value == null) return;
-      code.text = value;
-      scanned = true;
-      showCode = false;
-    } on PlatformException {
-      error = 'Caméra indisponible. Vous pouvez saisir le code.';
-    } finally {
-      if (mounted) setState(() => scanning = false);
-    }
+    });
   }
 
   void submit() {
@@ -153,7 +180,8 @@ class _PairChildDialogState extends State<PairChildDialog> {
 }
 
 class _PairScanner extends StatefulWidget {
-  const _PairScanner();
+  const _PairScanner(this.kind);
+  final PairingCode kind;
 
   @override
   State<_PairScanner> createState() => _PairScannerState();
@@ -162,6 +190,7 @@ class _PairScanner extends StatefulWidget {
 class _PairScannerState extends State<_PairScanner>
     with WidgetsBindingObserver {
   final camera = MobileScannerController(formats: const [BarcodeFormat.qrCode]);
+  bool get family => widget.kind == PairingCode.family;
   // Only accept the printed association format. The native addChild handler
   // checks its checksum and the current parent session before saving it.
   static final _format = RegExp(r'^(?:[0-9a-fA-F]{4}-){8}[0-9a-fA-F]{4}$');
@@ -194,16 +223,31 @@ class _PairScannerState extends State<_PairScanner>
     super.dispose();
   }
 
+  String? readCode(String? raw) {
+    if (raw == null) return null;
+    if (!family) return _format.hasMatch(raw) ? raw : null;
+    // A family QR carries only the invitation, never a URL or device key.
+    if (raw.length != 20 && raw.length != 24) return null;
+    try {
+      final code = FamilyApi.checkedCode(raw);
+      final formatted = FamilyApi.displayCode(code);
+      final value = raw.toUpperCase();
+      return value == code || value == formatted ? formatted : null;
+    } on FamilyError {
+      return null;
+    }
+  }
+
   void detect(BarcodeCapture capture) {
     if (finished || !mounted || ModalRoute.isCurrentOf(context) != true) return;
     if (capture.barcodes.isEmpty) return;
     final barcode = capture.barcodes.length == 1
         ? capture.barcodes.single
         : null;
-    final value = barcode?.rawValue;
-    if (barcode?.format != BarcodeFormat.qrCode ||
-        value == null ||
-        !_format.hasMatch(value)) {
+    final value = barcode?.format == BarcodeFormat.qrCode
+        ? readCode(barcode?.rawValue)
+        : null;
+    if (value == null) {
       if (!invalid) setState(() => invalid = true);
       return;
     }
@@ -214,7 +258,9 @@ class _PairScannerState extends State<_PairScanner>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Scanner le QR code')),
+    appBar: AppBar(
+      title: Text(family ? 'Scanner le code Famille' : 'Scanner le QR code'),
+    ),
     body: SafeArea(
       minimum: const EdgeInsets.all(16),
       child: Column(
@@ -244,7 +290,11 @@ class _PairScannerState extends State<_PairScanner>
           ),
           space,
           Text(
-            invalid
+            family
+                ? invalid
+                      ? 'QR code non reconnu. Cadrez uniquement le code Famille du parent.'
+                      : 'Sur le téléphone parent, ouvrez Téléphones → Code Famille et cadrez le QR code.'
+                : invalid
                 ? 'QR code non reconnu. Cadrez uniquement le code d’association Familly MDM.'
                 : 'Cadrez le QR code affiché sur le téléphone de l’enfant.',
             textAlign: TextAlign.center,

@@ -6,10 +6,18 @@ import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'fake_camera.dart';
 
 const _channel = MethodChannel('org.familly.mdm/control');
 const _password = 'un mot de passe de test';
 const _code = 'ABCD-EFGH-JKLM-NPQR-STUV';
+const _device = {
+  'code': '0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45',
+  'channel': 'be45cb2605bf36bebde684841a28f0fd',
+  'platform': 'android',
+};
 
 // Keep the real invitation, encrypted join request and grant in the widget flow.
 class _Relay {
@@ -21,14 +29,21 @@ class _Relay {
   var version = 1;
   final submissions = <String>[];
   bool offline = false;
+  bool supportsCreation = true;
+  bool unavailable = false;
 
   Future<FamilyJson> transport(Uri uri, String auth, FamilyJson? body) async {
     calls.add(uri);
+    if (unavailable) throw const FamilyError('Pas de réseau.');
     final id = uri.pathSegments[2];
     final path = uri.pathSegments.skip(3).toList();
     if (path.isEmpty && body != null && family == null) {
+      if (!supportsCreation) {
+        throw const FamilyError('Famille introuvable.', 404);
+      }
       family = body;
       familyId = id;
+      version = 1;
       return {};
     }
     if (family == null || familyId != id) {
@@ -60,7 +75,9 @@ class _Relay {
       }
       if (path.single == 'roster' && body != null) {
         data['roster'] = body['roster'];
-        reply = body['decisions'].single['reply'];
+        if (body['decisions'].isNotEmpty) {
+          reply = body['decisions'].single['reply'];
+        }
         proposal = null;
         version++;
         return {};
@@ -75,12 +92,15 @@ class _Phone {
   bool cleanup = false;
   bool created = false;
   bool managedSetup = false;
+  bool cameraAllowed = true;
   String? saved;
+  List<Map<String, String>> devices = [];
 
   Future<void> start(
     WidgetTester tester,
     _Relay relay, {
     required bool parent,
+    bool createFamily = false,
   }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -99,11 +119,14 @@ class _Phone {
           'owner': !parent,
           'parent': parent,
           'ios': parent,
+          'children': devices,
           'server': created ? defaultFamilyServer : '',
         };
       }
       calls.add(call.method);
       switch (call.method) {
+        case 'requestPairCamera':
+          return cameraAllowed;
         case 'create':
           cleanup = call.arguments['cleanup'] == true;
           created = true;
@@ -112,14 +135,11 @@ class _Phone {
           expect(call.arguments['password'], _password);
           return null;
         case 'familyDevices':
-          expect(parent, isFalse);
-          return [
-            {
-              'code': '0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45',
-              'channel': 'be45cb2605bf36bebde684841a28f0fd',
-              'platform': 'android',
-            },
-          ];
+          return parent ? devices : [_device];
+        case 'familyApply':
+          expect(call.arguments['removeChannels'], isEmpty);
+          expect(call.arguments['devices'], devices);
+          return null;
         case 'familySetupComplete':
           expect(managedSetup, isTrue);
           expect(relay.proposal, isNotNull);
@@ -142,11 +162,19 @@ class _Phone {
       ),
     );
     await tester.pumpAndSettle();
+    if (created) return;
     if (parent) await _tap(tester, 'Parent');
     final fields = find.byType(TextField);
     await tester.enterText(fields.first, _password);
     await tester.enterText(fields.last, _password);
-    await _tap(tester, 'Continuer vers le code Famille');
+    await _tap(
+      tester,
+      !parent
+          ? 'Continuer vers le code Famille'
+          : createFamily
+          ? 'Créer un code Famille'
+          : 'J’ai déjà un code',
+    );
     expect(calls, isEmpty);
     await tester.enterText(_dialogFields.first, parent ? 'Camille' : 'École');
   }
@@ -158,7 +186,7 @@ Finder get _dialogFields => find.descendant(
 );
 
 Future<void> _tap(WidgetTester tester, String label) async {
-  final target = find.text(label);
+  final target = find.text(label).last;
   await tester.ensureVisible(target);
   await tester.pumpAndSettle();
   await tester.tap(target);
@@ -166,6 +194,86 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'Après redémarrage, le QR du parent préremplit la demande de l’enfant sans l’envoyer',
+    (tester) async {
+      final camera = useFakeCamera();
+      final relay = _Relay();
+      final first = _Phone();
+      await first.start(tester, relay, parent: true, createFamily: true);
+      await _tap(tester, 'Générer le code');
+      final stored = FamilyAccount.read(first.saved!);
+      final qr = find.byType(PairingQrCode);
+      expect(tester.widget<PairingQrCode>(qr).code, stored.displayCode);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await first.start(tester, relay, parent: true);
+      await _tap(tester, 'Téléphones');
+      await _tap(tester, 'Code Famille');
+      tester.view.physicalSize = const Size(320, 568);
+      await tester.pumpAndSettle();
+      final data = tester.widget<PairingQrCode>(qr).code;
+      expect(data, stored.displayCode);
+      expect(find.text(data), findsOneWidget);
+      expect(tester.getSize(find.byType(QrImageView)).aspectRatio, 1);
+      expect(tester.getCenter(find.byType(QrImageView)).dx, 160);
+      expect(first.calls.where((v) => v == 'familyWrite'), hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      final child = _Phone();
+      await child.start(tester, relay, parent: false);
+      final before = relay.calls.length;
+      await _tap(tester, 'Scanner le QR code');
+      expect(camera.running, isTrue);
+      for (final invalid in [
+        _device['code']!,
+        'https://example.org/',
+        '0' * 20,
+      ]) {
+        camera.read(invalid);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('QR code non reconnu'), findsOneWidget);
+      }
+      camera.read(data);
+      camera.read(data);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(camera.running, isFalse);
+      expect(child.calls, ['requestPairCamera']);
+      expect(relay.calls, hasLength(before));
+      expect(child.saved, isNull);
+      final field = tester.widget<TextField>(_dialogFields.last);
+      expect(field.controller!.text, data);
+      expect(field.obscureText, isTrue);
+      expect(find.text(defaultFamilyServer), findsOneWidget);
+      await _tap(tester, 'Rejoindre');
+      expect(FamilyAccount.read(child.saved!).code, stored.code);
+      expect(relay.submissions, hasLength(1));
+      expect(find.text('Validation en attente'), findsOneWidget);
+      expect(qr, findsNothing);
+    },
+  );
+
+  testWidgets('Après un refus de caméra, le code reste saisissable', (
+    tester,
+  ) async {
+    final relay = _Relay();
+    final api = FamilyApi(
+      defaultFamilyServer,
+      _code,
+      transport: relay.transport,
+    );
+    await api.create('Zoé', []);
+    final phone = _Phone()..cameraAllowed = false;
+    await phone.start(tester, relay, parent: false);
+    await _tap(tester, 'Scanner le QR code');
+    expect(find.textContaining('Accès à la caméra refusé'), findsOneWidget);
+    expect(phone.calls, ['requestPairCamera']);
+    await tester.enterText(_dialogFields.last, _code);
+    await _tap(tester, 'Rejoindre');
+    expect(find.text('Validation en attente'), findsOneWidget);
+  });
+
   testWidgets(
     'Un code absent ou inconnu ne déclenche ni création ni nettoyage',
     (tester) async {
@@ -183,6 +291,12 @@ void main() {
       await tester.enterText(_dialogFields.last, _code);
       await _tap(tester, 'Rejoindre');
       expect(find.text('Famille introuvable.'), findsOneWidget);
+      expect(find.text('Créer un code Famille'), findsNothing);
+      expect(find.text('Générer le code'), findsNothing);
+      expect(
+        tester.widget<TextField>(_dialogFields.last).controller!.text,
+        _code,
+      );
       expect(relay.calls, hasLength(1));
       expect(phone.calls, isEmpty);
       expect(phone.created, isFalse);
@@ -195,9 +309,9 @@ void main() {
     (tester) async {
       final relay = _Relay();
       final phone = _Phone();
-      await phone.start(tester, relay, parent: true);
-      await _tap(tester, 'Créer une famille');
-      await _tap(tester, 'Créer');
+      await phone.start(tester, relay, parent: true, createFamily: true);
+      expect(_dialogFields, findsOneWidget);
+      await _tap(tester, 'Générer le code');
       expect(phone.calls, ['create', 'familyWrite']);
       final stored = FamilyAccount.read(phone.saved!);
       expect(stored.approved, isTrue);
@@ -207,6 +321,214 @@ void main() {
       await tester.tap(find.text('Fermer'));
       await tester.pumpAndSettle();
       expect(find.text(stored.displayCode), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Après un code inconnu, le parent peut générer un autre code sans tout ressaisir',
+    (tester) async {
+      final relay = _Relay();
+      final phone = _Phone();
+      await phone.start(tester, relay, parent: true);
+      await tester.enterText(_dialogFields.last, _code);
+      await _tap(tester, 'Options avancées');
+      await tester.enterText(_dialogFields.last, 'https://famille.example');
+      await _tap(tester, 'Rejoindre');
+      expect(find.text('Famille introuvable.'), findsOneWidget);
+      expect(phone.calls, isEmpty);
+      expect(relay.family, isNull);
+      await _tap(tester, 'Créer un code Famille');
+      expect(find.text('Famille introuvable.'), findsNothing);
+      expect(relay.calls, hasLength(1));
+      expect(phone.calls, isEmpty);
+      await _tap(tester, 'Générer le code');
+      final stored = FamilyAccount.read(phone.saved!);
+      expect(stored.name, 'Camille');
+      expect(stored.server, 'https://famille.example');
+      expect(stored.displayCode, isNot(_code));
+      expect(find.text(stored.displayCode), findsOneWidget);
+      expect(relay.calls, hasLength(2));
+      expect(relay.calls.first.path, isNot(relay.calls.last.path));
+      expect(phone.calls, ['create', 'familyWrite']);
+    },
+  );
+
+  testWidgets(
+    'Un parent déjà configuré peut créer un code et réessayer si le relais refuse',
+    (tester) async {
+      final relay = _Relay()..supportsCreation = false;
+      final phone = _Phone()..created = true;
+      await phone.start(tester, relay, parent: true);
+      expect(find.text('Créer un code Famille'), findsOneWidget);
+      await _tap(tester, 'Téléphones');
+      await _tap(tester, 'Créer un code Famille');
+      await tester.enterText(_dialogFields, 'Papa');
+      await _tap(tester, 'Générer le code');
+      expect(find.textContaining('Ce relais ne permet pas'), findsOneWidget);
+      expect(phone.saved, isNull);
+      expect(phone.calls, ['familyRead', 'familyDevices']);
+      relay.supportsCreation = true;
+      await _tap(tester, 'Générer le code');
+      final stored = FamilyAccount.read(phone.saved!);
+      expect(stored.name, 'Papa');
+      expect(phone.calls, [
+        'familyRead',
+        'familyDevices',
+        'familyDevices',
+        'familyWrite',
+      ]);
+      expect(find.text(stored.displayCode), findsOneWidget);
+      await _tap(tester, 'Fermer');
+      expect(find.text('Créer un code Famille'), findsNothing);
+      await _tap(tester, 'Code Famille');
+      expect(find.text(stored.displayCode), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Le parent confirme le remplacement d’une famille disparue sans perdre ses groupes',
+    (tester) async {
+      final relay = _Relay();
+      final api = FamilyApi(
+        defaultFamilyServer,
+        _code,
+        transport: relay.transport,
+      );
+      final phone = _Phone()
+        ..created = true
+        ..devices = [
+          {..._device, 'name': 'Maison'},
+        ];
+      final first = await api.create('Camille', phone.devices);
+      final grouped = await api.edit(
+        first,
+        (r) => r.editGroup(null, 'Lou', {_device['channel']!}),
+      );
+      phone.saved = grouped.save();
+      relay.family = null;
+      await phone.start(tester, relay, parent: true);
+      await _tap(tester, 'Téléphones');
+      expect(find.text('Ancien code Famille'), findsOneWidget);
+      await _tap(tester, 'Ancien code Famille');
+      expect(find.byType(QrImageView), findsNothing);
+      expect(find.text(grouped.displayCode), findsOneWidget);
+      await _tap(tester, 'Fermer');
+      await _tap(tester, 'Créer un code Famille');
+      expect(
+        tester.widget<TextField>(_dialogFields).controller!.text,
+        'Camille',
+      );
+      await _tap(tester, 'Générer le code');
+      expect(relay.family, isNull);
+      expect(phone.saved, grouped.save());
+      await _tap(tester, 'Remplacer la famille sur ce téléphone');
+      relay.supportsCreation = false;
+      await _tap(tester, 'Générer le code');
+      expect(phone.saved, grouped.save());
+      expect(phone.calls, isNot(contains('familyWrite')));
+      relay.supportsCreation = true;
+      await _tap(tester, 'Générer le code');
+      final stored = FamilyAccount.read(phone.saved!);
+      expect(stored.displayCode, isNot(_code));
+      expect(find.text(stored.displayCode), findsOneWidget);
+      expect(
+        tester.widget<PairingQrCode>(find.byType(PairingQrCode)).code,
+        stored.displayCode,
+      );
+      expect(stored.roster!.childOf(_device['channel']!), 'Lou');
+      expect(stored.roster!.devices.values, phone.devices);
+      expect(stored.roster!.parents, {stored.id: 'Camille'});
+      final other = FamilyApi(
+        stored.server,
+        stored.code,
+        transport: relay.transport,
+      );
+      expect(await other.verifyInvitation(), isNotEmpty);
+    },
+  );
+
+  testWidgets(
+    'Un autre parent peut rejoindre la famille recréée après confirmation',
+    (tester) async {
+      final relay = _Relay();
+      final original = FamilyApi(
+        defaultFamilyServer,
+        _code,
+        transport: relay.transport,
+      );
+      final old = await original.create('Camille', []);
+      final phone = _Phone()
+        ..created = true
+        ..saved = old.save();
+      relay.family = null;
+      final replacement = FamilyApi(
+        defaultFamilyServer,
+        FamilyApi.generateCode(),
+        transport: relay.transport,
+      );
+      final parent = await replacement.create('Lou', []);
+      await phone.start(tester, relay, parent: true);
+      await _tap(tester, 'Téléphones');
+      await _tap(tester, 'Créer un code Famille');
+      await _tap(tester, 'Remplacer la famille sur ce téléphone');
+      await _tap(tester, 'J’ai déjà un code');
+      final camera = useFakeCamera();
+      await _tap(tester, 'Scanner le QR code');
+      camera.read(parent.code.toLowerCase());
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(_dialogFields.last).controller!.text,
+        parent.displayCode,
+      );
+      expect(phone.calls, isNot(contains('requestPairCamera')));
+      await _tap(tester, 'Rejoindre');
+      expect(phone.saved, old.save());
+      expect(relay.proposal, isNull);
+      await _tap(tester, 'Remplacer la famille sur ce téléphone');
+      await _tap(tester, 'Rejoindre');
+      final pending = FamilyAccount.read(phone.saved!);
+      expect(pending.waiting, isTrue);
+      expect(pending.code, parent.code);
+      expect(pending.name, 'Camille');
+      expect((await replacement.refresh(parent)).pending.single.id, pending.id);
+    },
+  );
+
+  testWidgets(
+    'Une coupure ou une famille qui réapparaît ne remplace pas le code du parent',
+    (tester) async {
+      final relay = _Relay();
+      final api = FamilyApi(
+        defaultFamilyServer,
+        _code,
+        transport: relay.transport,
+      );
+      final first = await api.create('Camille', []);
+      final phone = _Phone()
+        ..created = true
+        ..saved = first.save();
+      relay.unavailable = true;
+      await phone.start(tester, relay, parent: true);
+      await _tap(tester, 'Téléphones');
+      expect(find.text('Pas de réseau.'), findsOneWidget);
+      expect(find.text('Créer un code Famille'), findsNothing);
+      final saved = relay.family;
+      relay.unavailable = false;
+      relay.family = null;
+      await tester.tap(find.byTooltip('Actualiser la famille'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Créer un code Famille');
+      await _tap(tester, 'Remplacer la famille sur ce téléphone');
+      relay.family = saved;
+      await _tap(tester, 'Générer le code');
+      expect(find.textContaining('de nouveau disponible'), findsOneWidget);
+      expect(phone.calls, ['familyRead']);
+      expect(phone.saved, first.save());
+      await _tap(tester, 'Annuler');
+      await tester.tap(find.byTooltip('Actualiser la famille'));
+      await tester.pumpAndSettle();
+      expect(find.text('Créer un code Famille'), findsNothing);
     },
   );
 

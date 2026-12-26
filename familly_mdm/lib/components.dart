@@ -161,7 +161,13 @@ class EntryForm extends StatefulWidget {
   final bool? parentChoice;
   final bool familySetup;
   final ValueChanged<bool> onRoleChanged;
-  final void Function(String password, bool parent, bool cleanup) onSubmit;
+  final void Function(
+    String password,
+    bool parent,
+    bool cleanup, {
+    required bool createFamily,
+  })
+  onSubmit;
   @override
   State<EntryForm> createState() => _EntryFormState();
 }
@@ -171,6 +177,8 @@ class _EntryFormState extends State<EntryForm> {
   final confirm = TextEditingController();
   bool get chooseRole => widget.create && !widget.owner;
   bool get needsRole => chooseRole && widget.parentChoice == null;
+  bool get canCreateFamily =>
+      widget.familySetup && chooseRole && widget.parentChoice == true;
   bool cleanup = true;
   bool obscure = true;
   String? error;
@@ -182,7 +190,7 @@ class _EntryFormState extends State<EntryForm> {
     super.dispose();
   }
 
-  void submit() {
+  void submit({bool createFamily = false}) {
     if (needsRole) return;
     if (widget.create &&
         (password.text.trim().isEmpty ||
@@ -206,6 +214,7 @@ class _EntryFormState extends State<EntryForm> {
         value,
         chooseRole && widget.parentChoice == true,
         cleanup,
+        createFamily: createFamily,
       );
     }
   }
@@ -258,9 +267,9 @@ class _EntryFormState extends State<EntryForm> {
       if (widget.familySetup && !needsRole) ...[
         space,
         Text(
-          widget.parentChoice == true
-              ? 'À l’étape suivante, saisissez le code Famille ou créez la famille sur le premier téléphone parent.'
-              : 'Un parent doit choisir le mot de passe de cet appareil, puis saisir le code Famille du téléphone parental.',
+          canCreateFamily
+              ? 'Premier parent ? Créez un code Famille à partager avec les autres appareils.'
+              : 'Sur le téléphone parent, créez un code Famille ou retrouvez-le dans Téléphones → Code Famille.',
         ),
       ],
       if (widget.create && widget.owner) ...[
@@ -315,7 +324,7 @@ class _EntryFormState extends State<EntryForm> {
             decoration: const InputDecoration(
               labelText: 'Confirmer le mot de passe',
             ),
-            onSubmitted: (_) => submit(),
+            onSubmitted: (_) => submit(createFamily: canCreateFamily),
           ),
         ],
         if (error != null) ...[
@@ -326,16 +335,28 @@ class _EntryFormState extends State<EntryForm> {
           ),
         ],
         space,
-        FilledButton(
-          onPressed: submit,
-          child: Text(
-            widget.familySetup
-                ? 'Continuer vers le code Famille'
-                : widget.create
-                ? 'Créer le compte'
-                : 'Déverrouiller',
+        if (canCreateFamily) ...[
+          FilledButton.icon(
+            onPressed: () => submit(createFamily: true),
+            icon: const Icon(Icons.add),
+            label: const Text('Créer un code Famille'),
           ),
-        ),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: submit,
+            child: const Text('J’ai déjà un code'),
+          ),
+        ] else
+          FilledButton(
+            onPressed: submit,
+            child: Text(
+              widget.familySetup
+                  ? 'Continuer vers le code Famille'
+                  : widget.create
+                  ? 'Créer le compte'
+                  : 'Déverrouiller',
+            ),
+          ),
       ],
     ],
   );
@@ -424,6 +445,29 @@ class _PromptState extends State<Prompt> {
   );
 }
 
+class PairingQrCode extends StatelessWidget {
+  const PairingQrCode(this.code, {super.key, required this.label});
+
+  final String code;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SizedBox.square(
+      dimension: (MediaQuery.sizeOf(context).width - 80)
+          .clamp(0, 246)
+          .toDouble(),
+      child: QrImageView(
+        data: code,
+        errorCorrectionLevel: QrErrorCorrectLevel.M,
+        backgroundColor: Colors.white,
+        padding: const EdgeInsets.all(24),
+        semanticsLabel: label,
+      ),
+    ),
+  );
+}
+
 Future<bool?> showCode(
   BuildContext context,
   String code, {
@@ -439,20 +483,7 @@ Future<bool?> showCode(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (secret) ...[
-          Center(
-            child: SizedBox.square(
-              dimension: (MediaQuery.sizeOf(context).width - 80)
-                  .clamp(0, 246)
-                  .toDouble(),
-              child: QrImageView(
-                data: code,
-                errorCorrectionLevel: QrErrorCorrectLevel.M,
-                backgroundColor: Colors.white,
-                padding: const EdgeInsets.all(24),
-                semanticsLabel: 'QR code d’association',
-              ),
-            ),
-          ),
+          PairingQrCode(code, label: 'QR code d’association'),
           const Text(
             'Sur le téléphone du parent, choisissez « Associer un téléphone ». Scannez le QR code ou saisissez le code ci-dessous.',
           ),

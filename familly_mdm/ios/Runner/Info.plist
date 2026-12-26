@@ -37,7 +37,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scannez le QR code affiché par Familly MDM pour associer le téléphone de votre enfant.</string>
+	<string>Scannez le code Famille pour rejoindre votre famille ou le QR code d’association pour ajouter un téléphone enfant.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Familly MDM se connecte au relais familial si vous avez configuré son adresse sur le réseau local.</string>
 	<key>UIApplicationSceneManifest</key>

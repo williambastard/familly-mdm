@@ -28,6 +28,16 @@ internal fun checkParentMode(owner: Boolean, linked: Boolean, requests: List<Map
     check(!linked) { "Dans Réglages, révoquez d’abord le code d’association de ce téléphone." }
 }
 
+// The family QR is scanned before creating an account, or from the unlocked
+// settings of either role. Push permission still requires an unlocked parent.
+internal fun canRequestPermission(
+    permission: String, configured: Boolean, unlocked: Boolean, parent: Boolean,
+): Boolean = when (permission) {
+    Manifest.permission.CAMERA -> !configured || unlocked
+    Manifest.permission.POST_NOTIFICATIONS -> parent && unlocked
+    else -> false
+}
+
 class MainActivity : FlutterActivity() {
     companion object {
         internal val worker = Executors.newSingleThreadExecutor()
@@ -117,7 +127,7 @@ class MainActivity : FlutterActivity() {
         val resumeMeter = auth.unlocked
         val request = permissionRequest
         // Only the first pause for our own permission dialog may keep the parent session.
-        if (request != null && request.expectingPause && resumeMeter && parent) {
+        if (request != null && request.expectingPause && permissionAllowed(request.permission)) {
             request.expectingPause = false
         } else {
             lockSession()
@@ -169,8 +179,8 @@ class MainActivity : FlutterActivity() {
                         response
                     }
                 }
-                "requestPairCamera" -> requestParentPermission(Manifest.permission.CAMERA, result)
-                "requestPushPermission" -> requestParentPermission(Manifest.permission.POST_NOTIFICATIONS, result)
+                "requestPairCamera" -> requestAppPermission(Manifest.permission.CAMERA, result)
+                "requestPushPermission" -> requestAppPermission(Manifest.permission.POST_NOTIFICATIONS, result)
                 "openPlay" -> {
                     val name = call.argument<String>("packageName").orEmpty()
                     if (foreground !== this || !auth.unlocked || !PlayStore.validPackage(name)) {
@@ -276,8 +286,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestParentPermission(permission: String, result: MethodChannel.Result) {
-        if (foreground !== this || !parent || !auth.unlocked || permissionRequest != null) {
+    private fun permissionAllowed(permission: String) =
+        canRequestPermission(permission, auth.configured, auth.unlocked, parent)
+
+    private fun requestAppPermission(permission: String, result: MethodChannel.Result) {
+        if (foreground !== this || !permissionAllowed(permission) || permissionRequest != null) {
             result.success(false)
             return
         }
@@ -315,7 +328,7 @@ class MainActivity : FlutterActivity() {
     private fun finishPermission(granted: Boolean) {
         val request = permissionRequest ?: return
         permissionRequest = null
-        request.result.success(granted && foreground === this && parent && auth.unlocked &&
+        request.result.success(granted && foreground === this && permissionAllowed(request.permission) &&
             checkSelfPermission(request.permission) == PackageManager.PERMISSION_GRANTED)
     }
 

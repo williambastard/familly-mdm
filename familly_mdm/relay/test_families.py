@@ -157,7 +157,10 @@ class FamilyTest(unittest.TestCase):
                      dict(CREATE, publicKeyTag="g" * 64), dict(CREATE, roster="x" * 65537),
                      dict(CREATE, roster="x="), dict(CREATE, extra=5), dict(CREATE, roster="")]:
             self.assertEqual(self.request("PUT", data=body)[0], 400)
-        self.assertEqual(self.request("PUT", data=b"x" * (families.MAX_JSON + 1))[0], 413)
+        # The relay rejects the declared length before reading any bytes.
+        # Sending a large body races the server closing the connection.
+        oversized = {"Content-Length": str(families.MAX_JSON + 1)}
+        self.assertEqual(self.request("PUT", headers=oversized)[0], 413)
         self.assertEqual(self.request("PUT", data=CREATE, headers={"Content-Type": "text/plain"})[0], 415)
         self.assertEqual(self.request("GET", data=CREATE)[0], 400)
         self.assertEqual(self.request("POST")[0], 405)

@@ -3,32 +3,40 @@ import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
 import 'family.dart';
+import 'pairing.dart';
 
-Future<({String name, String code, String server})?> familySetupDialog(
+typedef FamilySetupInput = ({String name, String code, String server});
+
+Future<FamilySetupInput?> familySetupDialog(
   BuildContext context, {
   required bool parent,
   required String server,
   required int existingChildren,
-}) => showDialog<({String name, String code, String server})>(
+  bool create = false,
+  String? previousName,
+  Future<bool> Function()? requestCamera,
+  required Future<String?> Function(FamilySetupInput) prepare,
+}) => showDialog<FamilySetupInput>(
   context: context,
   barrierDismissible: false,
   builder: (_) => _FamilySetup(
     parent: parent,
+    create: create,
     server: server,
     existingChildren: existingChildren,
+    previousName: previousName,
+    requestCamera: requestCamera,
+    prepare: prepare,
   ),
 );
 
 // Keep the cursor next to the edited character when a separator is inserted.
 final _codeFormatter = TextInputFormatter.withFunction((previous, value) {
   if (!value.composing.isCollapsed) return value;
-  String format(String input) => input
-      .replaceAll(RegExp(r'[\s-]'), '')
-      .toUpperCase()
-      .replaceAllMapped(RegExp(r'.{4}(?=.)'), (m) => '${m[0]}-');
-  int offset(int index) => format(value.text.substring(0, index)).length;
+  int offset(int index) =>
+      FamilyApi.displayCode(value.text.substring(0, index)).length;
   return TextEditingValue(
-    text: format(value.text),
+    text: FamilyApi.displayCode(value.text),
     selection: value.selection.isValid
         ? TextSelection(
             baseOffset: offset(value.selection.baseOffset),
@@ -41,27 +49,41 @@ final _codeFormatter = TextInputFormatter.withFunction((previous, value) {
 class _FamilySetup extends StatefulWidget {
   const _FamilySetup({
     required this.parent,
+    required this.create,
     required this.server,
     required this.existingChildren,
+    required this.previousName,
+    required this.requestCamera,
+    required this.prepare,
   });
 
   final bool parent;
+  final bool create;
   final String server;
   final int existingChildren;
+  final String? previousName;
+  final Future<bool> Function()? requestCamera;
+  final Future<String?> Function(FamilySetupInput) prepare;
 
   @override
   State<_FamilySetup> createState() => _FamilySetupState();
 }
 
 class _FamilySetupState extends State<_FamilySetup> {
-  final name = TextEditingController();
+  late final name = TextEditingController(text: widget.previousName);
   final code = TextEditingController();
   late final server = TextEditingController(
     text: widget.server.isEmpty ? defaultFamilyServer : widget.server,
   );
-  bool create = false;
+  late bool create = widget.parent && widget.create;
   bool showCode = false;
+  bool scanning = false;
+  bool scanned = false;
   bool advanced = false;
+  bool submitting = false;
+  bool confirmed = false;
+  bool get needsConfirmation => widget.previousName != null && !confirmed;
+  String? relayError;
   String? nameError;
   String? codeError;
   String? serverError;
@@ -74,7 +96,32 @@ class _FamilySetupState extends State<_FamilySetup> {
     super.dispose();
   }
 
-  void submit() {
+  Future<void> scan() async {
+    if (scanning || submitting || create) return;
+    setState(() => scanning = true);
+    final result = await scanPairingCode(
+      context,
+      PairingCode.family,
+      requestCamera: widget.requestCamera,
+    );
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    setState(() {
+      scanning = false;
+      if (result.value case final value?) {
+        code.text = value;
+        scanned = true;
+        showCode = false;
+        confirmed = false;
+        codeError = null;
+        relayError = null;
+      } else if (result.error != null) {
+        codeError = result.error;
+      }
+    });
+  }
+
+  Future<void> submit() async {
+    if (scanning || submitting || needsConfirmation) return;
     String? label, key, address;
     try {
       label = familyName(name.text.trim());
@@ -96,16 +143,44 @@ class _FamilySetupState extends State<_FamilySetup> {
       setState(() {});
       return;
     }
-    Navigator.pop(context, (name: label, code: key, server: address));
+    final input = (name: label, code: key, server: address);
+    FocusScope.of(context).unfocus();
+    setState(() {
+      submitting = true;
+      relayError = null;
+    });
+    final error = await widget.prepare(input);
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    if (error != null) {
+      setState(() {
+        submitting = false;
+        relayError = error;
+      });
+      return;
+    }
+    Navigator.pop(context, input);
+  }
+
+  void switchMode() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      create = !create;
+      confirmed = false;
+      scanned = false;
+      showCode = false;
+      codeError = null;
+      relayError = null;
+      code.clear();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final count = widget.existingChildren;
-    return AlertDialog(
+    final dialog = AlertDialog(
       scrollable: true,
       insetPadding: const EdgeInsets.all(16),
-      title: Text(create ? 'Créer une famille' : 'Rejoindre une famille'),
+      title: Text(create ? 'Nouveau code Famille' : 'Rejoindre une famille'),
       content: SizedBox(
         width: 400,
         child: Column(
@@ -113,29 +188,12 @@ class _FamilySetupState extends State<_FamilySetup> {
           children: [
             Text(
               create
-                  ? 'Un code Famille sera créé sur ce téléphone. Saisissez-le sur chaque autre appareil de la famille.'
+                  ? 'Nommez ce téléphone pour générer le QR code et le code Famille de 20 caractères.'
                   : widget.parent
-                  ? 'Saisissez le code Famille du téléphone parental. Un parent déjà membre devra valider votre accès.'
-                  : 'Saisissez le code Famille du téléphone parental. Un parent devra ensuite attribuer cet appareil à un enfant.',
+                  ? 'Scannez ou saisissez le code d’un autre parent. Ce parent devra valider votre accès.'
+                  : 'Sur le téléphone parent, ouvrez Téléphones → Code Famille. Scannez le QR code ou saisissez le code ici.',
             ),
-            if (widget.parent)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => setState(() {
-                    create = !create;
-                    showCode = false;
-                    codeError = null;
-                    code.clear();
-                  }),
-                  icon: Icon(create ? Icons.login : Icons.add),
-                  label: Text(
-                    create ? 'Rejoindre une famille' : 'Créer une famille',
-                  ),
-                ),
-              )
-            else
-              space,
+            space,
             if (create && count > 0) ...[
               Text(
                 count == 1
@@ -169,6 +227,14 @@ class _FamilySetupState extends State<_FamilySetup> {
             ),
             if (!create) ...[
               space,
+              OutlinedButton.icon(
+                onPressed: scanning || submitting ? null : scan,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: Text(
+                  scanned ? 'Scanner à nouveau' : 'Scanner le QR code',
+                ),
+              ),
+              space,
               TextField(
                 controller: code,
                 obscureText: !showCode,
@@ -185,7 +251,9 @@ class _FamilySetupState extends State<_FamilySetup> {
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 16),
                 decoration: InputDecoration(
                   labelText: 'Code Famille',
-                  helperText: '20 caractères, avec ou sans tirets',
+                  helperText: scanned
+                      ? 'Code scanné · Vérifiez le relais sur les deux appareils.'
+                      : '20 caractères, avec ou sans tirets',
                   helperMaxLines: 2,
                   errorText: codeError,
                   errorMaxLines: 3,
@@ -200,11 +268,23 @@ class _FamilySetupState extends State<_FamilySetup> {
                   ),
                 ),
                 onChanged: (_) {
-                  if (codeError != null) setState(() => codeError = null);
+                  if (scanned || codeError != null || relayError != null) {
+                    setState(() {
+                      scanned = false;
+                      confirmed = false;
+                      codeError = null;
+                      relayError = null;
+                    });
+                  }
                 },
                 onSubmitted: advanced ? null : (_) => submit(),
               ),
             ],
+            if (scanned && !advanced)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(server.text, style: const TextStyle(color: forest)),
+              ),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
@@ -227,10 +307,48 @@ class _FamilySetupState extends State<_FamilySetup> {
                   errorMaxLines: 3,
                 ),
                 onChanged: (_) {
-                  if (serverError != null) setState(() => serverError = null);
+                  if (serverError != null || relayError != null) {
+                    setState(() {
+                      serverError = null;
+                      relayError = null;
+                    });
+                  }
                 },
                 onSubmitted: (_) => submit(),
               ),
+            if (widget.previousName != null)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Remplacer la famille sur ce téléphone'),
+                subtitle: Text(
+                  create
+                      ? 'Les groupes et appareils locaux seront conservés. Les autres parents devront rejoindre la nouvelle famille.'
+                      : 'La demande remplacera l’ancienne famille et ses groupes dès son envoi. Les appareils resteront associés à ce téléphone.',
+                ),
+                value: confirmed,
+                onChanged: (value) => setState(() => confirmed = value == true),
+              ),
+            if (relayError != null) ...[
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  relayError!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+              space,
+            ],
+            if (widget.parent)
+              OutlinedButton.icon(
+                onPressed: switchMode,
+                icon: Icon(create ? Icons.login : Icons.add),
+                label: Text(
+                  create ? 'J’ai déjà un code' : 'Créer un code Famille',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            if (submitting) ...[space, const LinearProgressIndicator()],
           ],
         ),
       ),
@@ -240,10 +358,16 @@ class _FamilySetupState extends State<_FamilySetup> {
           child: const Text('Annuler'),
         ),
         FilledButton(
-          onPressed: submit,
-          child: Text(create ? 'Créer' : 'Rejoindre'),
+          onPressed: needsConfirmation || submitting || scanning
+              ? null
+              : submit,
+          child: Text(create ? 'Générer le code' : 'Rejoindre'),
         ),
       ],
+    );
+    return PopScope(
+      canPop: !submitting,
+      child: AbsorbPointer(absorbing: submitting || scanning, child: dialog),
     );
   }
 }

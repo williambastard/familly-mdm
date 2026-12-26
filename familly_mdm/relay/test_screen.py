@@ -1,6 +1,7 @@
 import io
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from http.client import HTTPConnection
 from unittest.mock import patch
@@ -62,6 +63,61 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.call("GET"), (204, b""))
         self.assertEqual(self.call("GET", OTHER), (200, FRAME))
 
+    def observe_waits(self):
+        screens = self.relay.screens
+        publisher, reader = threading.Event(), threading.Event()
+        original = screens._wait
+
+        def wait(pending, channel):
+            if channel == CHANNEL:
+                event = publisher if pending is screens.waiting_publishers else reader
+                event.set()
+            return original(pending, channel)
+
+        observer = patch.object(screens, "_wait", wait)
+        observer.start()
+        self.addCleanup(observer.stop)
+        return publisher, reader
+
+    @patch("server.SCREEN_WAIT", 5)
+    def test_opening_the_view_returns_the_first_upload_on_the_same_request(self):
+        publisher, reader = self.observe_waits()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            interest = pool.submit(self.call, "GET", VIEWER)
+            self.assertTrue(publisher.wait(2))
+            self.assertEqual(self.call("GET", OTHER), (204, b""))
+            self.assertEqual(self.call("GET", headers={}), (401, b""))
+            self.assertFalse(interest.done())
+            first = pool.submit(self.call, "GET")
+            self.assertTrue(reader.wait(2))
+            self.assertEqual(interest.result(timeout=2), (200, b"active"))
+            self.assertEqual(self.call("PUT", OTHER, FRAME), (204, b""))
+            self.assertFalse(first.done())
+            self.assertEqual(self.call("PUT", body=FRAME), (204, b""))
+            self.assertEqual(first.result(timeout=2), (200, FRAME))
+        self.assertFalse(self.relay.screens.waiting_publishers)
+        self.assertFalse(self.relay.screens.waiting_readers)
+
+    @patch("server.SCREEN_WAIT", 5)
+    def test_stop_cancels_the_wait_for_a_viewer_or_first_image(self):
+        publisher, reader = self.observe_waits()
+        for open_view in (False, True):
+            publisher.clear()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                interest = pool.submit(self.call, "GET", VIEWER)
+                self.assertTrue(publisher.wait(2))
+                pending = interest
+                if open_view:
+                    pending = pool.submit(self.call, "GET")
+                    self.assertTrue(reader.wait(2))
+                    self.assertEqual(interest.result(timeout=2), (200, b"active"))
+                self.assertEqual(self.call("DELETE"), (204, b""))
+                self.assertEqual(pending.result(timeout=2), (204, b""))
+            self.assertFalse(self.relay.screens.viewers)
+            self.assertFalse(self.relay.screens.waiting_readers)
+            self.assertFalse(self.relay.screens.waiting_publishers)
+
+    @patch("server.SCREEN_WAIT", 0.01)
     def test_only_a_valid_frame_read_signals_interest_and_queries_never_renew_it(self):
         now = 0
         self.relay.screens.clock = lambda: now
@@ -83,6 +139,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.call("GET", VIEWER), (200, b"active"))
         self.assertEqual(self.call("DELETE"), (204, b""))
         self.assertEqual(self.call("GET", VIEWER), (204, b""))
+        self.assertFalse(self.relay.screens.waiting_publishers)
 
     def test_authentication_and_no_logging(self):
         logs = io.StringIO()
@@ -162,6 +219,20 @@ class ScreenFrameTest(unittest.TestCase):
 
     def write(self, channel, data=FRAME):
         return self.screens.receive(channel, io.BytesIO(data), len(data))
+
+    def test_saturated_waits_preserve_space_for_uploads_and_fall_back_to_polling(self):
+        screens = self.screens
+        screens.waiting_publishers = {str(i): threading.Condition(screens.lock) for i in range(MAX_SCREENS)}
+        screens.waiting_readers = {
+            str(i): threading.Condition(screens.lock) for i in range(MAX_SCREEN_TRANSFERS // 2)
+        }
+        with patch.object(screens, "_wait", side_effect=AssertionError("wait limit exceeded")):
+            self.assertFalse(screens.has_viewer("extra"))
+            channel = str(MAX_SCREENS - 1)
+            self.assertEqual(screens.get(channel), b"")
+            self.assertTrue(screens.has_viewer(channel))
+            self.assertEqual(self.write(channel), 204)
+            self.assertEqual(screens.get(channel), FRAME)
 
     def test_waiting_viewers_are_bounded_and_reclaimed_without_uploads(self):
         for i in range(MAX_SCREENS):

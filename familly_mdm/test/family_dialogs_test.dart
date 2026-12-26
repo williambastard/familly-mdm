@@ -31,11 +31,14 @@ void main() {
     final result = familySetupDialog(
       context,
       parent: false,
+      create: true,
       existingChildren: 0,
       server: server,
+      prepare: (_) async => null,
     );
     await tester.pumpAndSettle();
-    expect(find.text('Créer une famille'), findsNothing);
+    expect(find.text('Créer un code Famille'), findsNothing);
+    expect(find.text('Générer le code'), findsNothing);
     tester.view.viewInsets = const FakeViewPadding(bottom: 240);
     await tester.enterText(find.byType(TextField).first, ' Téléphone ');
     final field = find.byType(TextField).last;
@@ -63,11 +66,12 @@ void main() {
       parent: true,
       existingChildren: 3,
       server: server,
+      prepare: (_) async => null,
     );
     await tester.pumpAndSettle();
     expect(find.text('Code Famille'), findsOneWidget);
     expect(find.textContaining('valider votre accès'), findsOneWidget);
-    await _tap(tester, 'Créer une famille');
+    await _tap(tester, 'Créer un code Famille');
     expect(find.text('Code Famille'), findsNothing);
     expect(find.textContaining('3 appareils'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Camille');
@@ -75,10 +79,10 @@ void main() {
     final field = find.byType(TextField).last;
     expect(tester.widget<TextField>(field).controller!.text, server);
     await tester.enterText(field, 'http://family.example');
-    await _tap(tester, 'Créer');
+    await _tap(tester, 'Générer le code');
     expect(find.textContaining('Vérifiez l’adresse'), findsOneWidget);
     await tester.enterText(field, '$server/');
-    await _tap(tester, 'Créer');
+    await _tap(tester, 'Générer le code');
     expect(await result, (name: 'Camille', code: '', server: server));
   });
 

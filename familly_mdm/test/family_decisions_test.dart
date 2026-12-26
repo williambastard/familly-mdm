@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:familly_mdm/components.dart';
 import 'package:familly_mdm/family.dart';
 import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
@@ -182,8 +183,10 @@ void main() {
     tester,
   ) async {
     await start(tester);
-    await tap(tester, 'Téléphones');
-    await tap(tester, 'Code Famille');
+    final shortcut = find.byTooltip('Afficher le QR code Famille');
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    expect(find.byType(PairingQrCode), findsOneWidget);
     expect(find.text(local.displayCode), findsOneWidget);
     await _channel.invokeMethod<void>('lock');
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -191,6 +194,8 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
+    expect(shortcut, findsNothing);
+    expect(find.byType(PairingQrCode), findsNothing);
     expect(find.text(local.displayCode), findsNothing);
     expect(find.textContaining('Noé'), findsNothing);
   });
