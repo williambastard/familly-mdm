@@ -3,36 +3,51 @@ import UserNotifications
 
 @MainActor
 protocol PushDevice {
+  var localAlerts: ParentAlerts? { get }
   func registration(ask: Bool) async throws -> String
   func cancel()
   func unregister()
+}
+
+extension PushDevice {
+  var localAlerts: ParentAlerts? { nil }
 }
 
 /// Keep the current APNs token in memory only. A new process asks Apple again
 /// during the first unlocked sync. Subsequent syncs also pick up token changes.
 @MainActor
 final class ParentPush: PushDevice {
+  private let provider: String?
+  let localAlerts: ParentAlerts?
   private var token: Data?
   private var pending: CheckedContinuation<Data, Error>?
   private var timeout: Task<Void, Never>?
 
-  func registration(ask: Bool) async throws -> String {
-    let provider: String
+  init() {
     switch Bundle.main.object(forInfoDictionaryKey: "FamillyAPNsEnvironment") as? String {
     case "development": provider = "apns-sandbox"
     case "production": provider = "apns"
-    default: throw ParentError("Cette version de Familly Parent ne prend pas en charge les notifications Apple.")
+    default: provider = nil
     }
+    localAlerts = provider == nil ? ParentAlerts() : nil
+  }
+
+  func registration(ask: Bool) async throws -> String {
     let center = UNUserNotificationCenter.current()
-    if ask {
+    var settings = await center.notificationSettings()
+    // An earlier build without APNs could save the preference before iOS ever asked.
+    if ask || settings.authorizationStatus == .notDetermined {
+      try Task.checkCancellation()
       do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
       catch { throw ParentError("Impossible de demander l’autorisation des notifications.") }
+      settings = await center.notificationSettings()
     }
-    let settings = await center.notificationSettings()
     guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+      localAlerts?.stop()
       throw ParentError("Autorisez les notifications de Familly Parent dans les réglages de l’iPhone.")
     }
     try Task.checkCancellation()
+    guard let provider else { return "redis:poll" }
     let deviceToken: Data
     if let token {
       deviceToken = token
@@ -71,7 +86,8 @@ final class ParentPush: PushDevice {
   func unregister() {
     cancel()
     token = nil
-    UIApplication.shared.unregisterForRemoteNotifications()
+    if let localAlerts { localAlerts.stop() }
+    else { UIApplication.shared.unregisterForRemoteNotifications() }
     UNUserNotificationCenter.current().removeAllDeliveredNotifications()
   }
 }

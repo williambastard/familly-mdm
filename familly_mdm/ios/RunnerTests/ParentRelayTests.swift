@@ -28,14 +28,20 @@ final class ParentRelayTests: XCTestCase {
     XCTAssertEqual(original.server, relayBase)
     let stored = try JSONEncoder().encode(original)
     let previous = try JSONDecoder().decode(ParentRelay.self, from: stored)
-    XCTAssertNotNil(try ParentRelay.configure(server: relayBase, token: "", previous: previous))
-    XCTAssertThrowsError(try ParentRelay.configure(server: relayBase + "/other", token: "", previous: previous))
-    XCTAssertNil(try ParentRelay.configure(server: "  ", token: "", previous: previous))
+    func storedToken(_ server: String) throws -> String? {
+      let updated = try XCTUnwrap(ParentRelay.configure(server: server, token: "", previous: previous))
+      return try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(updated))["token"]
+    }
+    XCTAssertEqual(try storedToken(relayBase), relayToken)
+    XCTAssertNil(try storedToken(relayBase + "/other"))
+    XCTAssertNil(try storedToken("  "))
+    XCTAssertEqual(try ParentRelay.configure(server: "  ", token: "", previous: previous)?.server,
+                   ParentRelay.defaultOrigin)
     for bad in ["http://relay.example", "https://user:pass@relay.example", "https:///",
                 "https://relay.example:65536", relayBase + "?", relayBase + "#private"] {
       XCTAssertThrowsError(try ParentRelay.configure(server: bad, token: relayToken, previous: nil))
     }
-    for bad in ["", String(relayToken.dropLast()), relayToken + " ", relayToken + "\n", relayToken + "é"] {
+    for bad in [String(relayToken.dropLast()), relayToken + " x", relayToken + "\nx", relayToken + "é"] {
       XCTAssertThrowsError(try ParentRelay.configure(server: relayBase, token: bad, previous: nil))
     }
   }
@@ -89,6 +95,7 @@ final class ParentRelayTests: XCTestCase {
     _ = try await control.handle("unlock", ["password": password])
     XCTAssertEqual(control.state()["syncSeconds"] as? Int, 5)
     _ = try await control.handle("setSyncSeconds", ["seconds": 20])
+    _ = try await control.handle("sync", ["channel": pairedChannel])
     let started = expectation(forNotification: subscriptionStarted, object: nil)
     let pending = Task { try await control.handle("subscribe", ["channel": pairedChannel]) }
     await fulfillment(of: [started], timeout: 2)
@@ -232,9 +239,8 @@ final class ParentRelayTests: XCTestCase {
     _ = try await control.handle("addChild", [
       "name": "Enfant", "code": "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45",
     ])
-    _ = try await control.handle("sync", [:])
-    XCTAssertTrue(device.registrations.isEmpty)
-    _ = try await control.handle("enablePush", [:])
+    // Pairing asks for permission. An incoming Pub/Sub event must not ask again.
+    _ = try await control.handle("sync", ["channel": pairedChannel])
     XCTAssertEqual(device.registrations, [true])
     XCTAssertEqual(control.state()["pushEnabled"] as? Bool, true)
     XCTAssertTrue((control.state()["pushStatus"] as? String)?.contains("activées") == true)
@@ -313,7 +319,7 @@ final class ParentRelayTests: XCTestCase {
 }
 
 @MainActor
-private final class TestPushDevice: PushDevice {
+final class TestPushDevice: PushDevice {
   var registrations = [Bool]()
   var denied = false
   var removals = 0
@@ -360,6 +366,7 @@ private final class StubRelay: URLProtocol {
     case "/family/legacy/v1/\(channel)/pub/sub/requests": status = 404
     case "/family/v1/\(pairedChannel)/pub/sub/requests":
       XCTAssertEqual(request.value(forHTTPHeaderField: "Prefer"), "wait=20")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), versionTag)
       XCTAssertGreaterThan(request.timeoutInterval, 20)
       NotificationCenter.default.post(name: subscriptionStarted, object: nil)
       return
@@ -392,8 +399,16 @@ private final class StubRelay: URLProtocol {
       binary = Data(repeating: 0, count: 40)
     case "/family/oversize/v1/\(channel)/screen": binary = Data(repeating: 0, count: 262_145)
     case "/family/v1/\(pairedChannel)/requests", "/family/wait/v1/\(pairedChannel)/requests":
+      headers["ETag"] = versionTag
       body = "[]"
-    case let path where path.hasPrefix("/family/v1/be45cb2605bf36bebde684841a28f0fd/push/"):
+    case "/family/v1/\(pairedChannel)/answers", "/family/wait/v1/\(pairedChannel)/answers":
+      body = "[]"
+    case "/family/v1/\(pairedChannel)/answers/00000000000000000000000000000001",
+         "/family/wait/v1/\(pairedChannel)/answers/00000000000000000000000000000001":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      status = 204
+    case let path where path.hasPrefix("/family/v1/\(pairedChannel)/push/") ||
+                        path.hasPrefix("/family/wait/v1/\(pairedChannel)/push/"):
       XCTAssertEqual(url.lastPathComponent.count, 32)
       XCTAssertEqual(request.httpMethod, "PUT")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "text/plain")

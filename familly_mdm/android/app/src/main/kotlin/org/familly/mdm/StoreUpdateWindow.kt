@@ -105,9 +105,12 @@ internal class StoreUpdateWindow(private val context: Context) {
         } catch (_: PackageManager.NameNotFoundException) {
             return
         }
-        // Never disable an OS component. A Google-looking package name alone is no exemption.
         if (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
-            pm.getInstallerPackageName(name) == context.packageName || pm.isPackageSuspended(name)) return
+            pm.isPackageSuspended(name)) return
+        val installer = pm.getInstallerPackageName(name)
+        // A Play restoration can finish during maintenance. The parent cannot lift a
+        // suspension from the inventory for a protected gallery or camera.
+        if (installer == context.packageName || (installer == PlayStore.STORE && name in photoPackages)) return
         // A newly installed app stays unavailable until a parent enables it in Applications.
         val suspended = runCatching { dpm.setPackagesSuspended(admin, arrayOf(name), true).isEmpty() }
             .getOrDefault(false)

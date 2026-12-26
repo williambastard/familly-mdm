@@ -7,6 +7,7 @@ struct ParentRelay: Codable {
   static let syncRange = 2...30
   let server: String
   private let token: String?
+  var usesChannelAuth: Bool { token == nil }
 
   private static let maxMessages = 32
   private static let maxBytes = 8192
@@ -117,16 +118,25 @@ struct ParentRelay: Codable {
   func push(channel: String, id: String, registration: String, auth: String = "", session: URLSession = ParentRelay.session) async throws {
     let pattern = #"\Aapns(?:-sandbox)?:(?:[0-9a-f]{2}){16,256}\z"#
     guard Self.validID(channel), Self.validID(id),
-      registration == "off" || registration.range(of: pattern, options: .regularExpression) != nil else {
+      registration == "off" || registration == "redis:poll" ||
+        registration.range(of: pattern, options: .regularExpression) != nil else {
       throw ParentError("Inscription aux notifications invalide.")
     }
     _ = try await exchange("/v1/\(channel)/push/\(id)", channel: channel, auth: auth,
       message: registration, session: session)
   }
 
+  func pollAlert(channel: String, id: String, auth: String,
+                 session: URLSession = ParentRelay.session) async throws -> Bool {
+    guard Self.validID(channel), Self.validID(id) else { throw ParentError("Canal invalide.") }
+    let data = try await exchange("/v1/\(channel)/push/\(id)", channel: channel,
+      auth: auth, message: nil, session: session, poll: true)
+    return data == Data("request".utf8)
+  }
+
   private func exchange(
     _ route: String, channel: String, auth: String, message: String?, session: URLSession, screen: Bool = false,
-    wait: Int? = nil, previous: String? = nil, onTag: (String?) -> Void = { _ in }
+    poll: Bool = false, wait: Int? = nil, previous: String? = nil, onTag: (String?) -> Void = { _ in }
   ) async throws -> Data? {
     guard let url = URL(string: server + route) else { throw ParentError("Adresse du relais invalide.") }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: screen ? 3 : 7)
@@ -168,16 +178,19 @@ struct ParentRelay: Codable {
         return nil
       }
       if http.statusCode == 503 && route.contains("/push/") {
+        if poll || message == "redis:poll" {
+          throw ParentError("Le relais ne peut pas conserver les alertes pour le moment.")
+        }
         throw ParentError("Les notifications Apple sont indisponibles sur ce relais.")
       }
-      if screen && http.statusCode == 204 { return nil }
+      if (screen || poll) && http.statusCode == 204 { return nil }
       guard http.statusCode == (message == nil ? 200 : 204) else {
         throw ParentError("Réponse inattendue du relais (HTTP \(http.statusCode)).")
       }
       if message != nil { return nil }
 
       if screen && http.mimeType != "application/octet-stream" { throw invalid }
-      let limit = screen ? 262_144 : Self.maxResponse
+      let limit = poll ? 7 : (screen ? 262_144 : Self.maxResponse)
       guard response.expectedContentLength <= limit else { throw invalid }
       var data = Data()
       if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }

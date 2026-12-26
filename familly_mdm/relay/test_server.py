@@ -128,6 +128,10 @@ class RelayTest(unittest.TestCase):
     def test_subscription_validation_timeout_and_capacity(self):
         path = PUBSUB + "answers"
         self.assertEqual(self.call("GET", path, headers={})[0], 401)
+        paired = {"Authorization": "Familly " + "a" * 64}
+        self.assertEqual(self.call("GET", path, headers=paired)[0], 204)
+        other = {"Authorization": "Familly " + "b" * 64}
+        self.assertEqual(self.call("GET", path, headers=other)[0], 401)
         self.assertEqual(self.call("GET", PUBSUB + "push")[0], 404)
         self.assertEqual(self.call("PUT", path, b"x")[0], 404)
         self.assertEqual(self.call("GET", path, b"x")[0], 400)

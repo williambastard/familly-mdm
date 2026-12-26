@@ -367,7 +367,7 @@ internal class RemoteApprovals(private val context: Context) {
             }
             tag?.let { requestTags[channel] = it } ?: requestTags.remove(channel)
         }
-        if (only == null) push.sync()
+        push.sync(only)
     }
 
     fun setAppBlocked(packageName: String, blocked: Boolean) {

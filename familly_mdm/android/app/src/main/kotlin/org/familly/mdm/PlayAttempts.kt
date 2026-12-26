@@ -134,8 +134,8 @@ class PlaySyncJob : JobService() {
                     }
                     val delay = if (success && !fallback) 100L else remote.syncSeconds * 1000L
                     main.postDelayed({
-                        MainActivity.worker.execute {
-                            if (!canWatch(context, remote)) return@execute
+                        MainActivity.worker.execute resume@{
+                            if (!canWatch(context, remote)) return@resume
                             if (!samePair()) watch(context, remote)
                             else watch(context, remote, if (success) next else tag,
                                 if (success && fallback) messages else null)

@@ -88,8 +88,9 @@ internal class ParentPush(private val context: Context) {
     }
 
     /** A temporary error asks the refresh job to retry without failing message sync. */
-    fun sync(): Boolean {
+    fun sync(only: String? = null): Boolean {
         synchronized(lock) {
+            if (only != null && (!enabled || only !in subscribed)) return true
             if (!enabled && subscribed.isEmpty()) return true
             val channels: MutableSet<String> = if (enabled) RemoteApprovals(context).children()
                 .mapNotNull { it["channel"] as? String }.toMutableSet() else mutableSetOf()
@@ -106,12 +107,13 @@ internal class ParentPush(private val context: Context) {
             }
             try {
                 // Persist before sending so a lost reply can't prevent a future unsubscribe.
-                if (channels != subscribed) check(prefs.edit().putStringSet("channels", channels).commit())
+                if (only == null && channels != subscribed) check(prefs.edit().putStringSet("channels", channels).commit())
                 var pending = false
                 val approvals = RemoteApprovals(context)
                 for (channel in channels) {
+                    if (only != null && channel != only) continue
                     val auth = approvals.relayCredential(channel)
-                    relay.push(channel, device, "poll", auth)
+                    if (only == null) relay.push(channel, device, "poll", auth)
                     pending = relay.pollPush(channel, device, auth) || pending
                 }
                 if (pending && allowed) {
@@ -126,7 +128,7 @@ internal class ParentPush(private val context: Context) {
                         .setAutoCancel(true).build()
                     notifications.notify(7102, notification)
                 }
-                report("Relais Redis actif. Vérification périodique, au plus tard toutes les 15 minutes.")
+                report("Alertes actives. En arrière-plan, Android détermine la fréquence des vérifications.")
             } catch (e: FamilyRelay.RelayError) {
                 report(e.message ?: RETRY)
             } catch (_: Exception) {

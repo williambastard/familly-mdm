@@ -14,6 +14,10 @@ void main() {
   late Completer<void>? syncing;
 
   Future<void> start(WidgetTester tester, {bool parent = true}) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.view.physicalSize = const Size(440, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     state = {
       'configured': true,
       'admin': true,
@@ -55,6 +59,7 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(_control, null));
     await tester.pumpWidget(const FamilyApp());
     await tester.pumpAndSettle();
+    await tester.pump();
   }
 
   Future<void> tap(WidgetTester tester, String label) async {

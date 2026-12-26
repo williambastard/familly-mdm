@@ -185,12 +185,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   // Managed Android children listen in their service, even in lock task mode.
   // Parent reads run concurrently, but only one sync can change the inbox at a time.
   void listenForRequests() {
-    if (!mounted || !parent || !online || state?['syncSeconds'] == null ||
+    if (!mounted ||
+        !parent ||
+        !online ||
+        state?['syncSeconds'] == null ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       stopSubscriptions();
       return;
     }
-    final active = children.map((item) => item['channel']).whereType<String>().toSet();
+    final active = children
+        .map((item) => item['channel'])
+        .whereType<String>()
+        .toSet();
     for (final id in subscriptions.keys.toSet().difference(active)) {
       subscriptions.remove(id)?.cancel();
     }
@@ -202,23 +208,35 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   void scheduleSubscription(String id, Duration delay, {bool pending = false}) {
     late final Timer timer;
-    bool current() => mounted && subscriptions[id] == timer && online && parent &&
+    bool current() =>
+        mounted &&
+        subscriptions[id] == timer &&
+        online &&
+        parent &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     timer = Timer(delay, () async {
       if (!current()) return;
       final retry = Duration(seconds: syncSeconds);
       var next = const Duration(milliseconds: 100);
       try {
-        final changed = pending ? true : await channel.invokeMethod<bool>(
-          'subscribe', {'channel': id},
-        );
-        if (!current()) return;
+        final changed = pending
+            ? true
+            : await channel.invokeMethod<bool>('subscribe', {'channel': id});
+        if (!mounted || !current()) return;
         // A legacy or saturated relay cannot wait. Space out ordinary reads.
         if (changed == null) next = retry;
         if (changed != false) {
           // A sync must not take the worker while the parent confirms a selection.
           if (busy || ModalRoute.isCurrentOf(context) != true) {
-            scheduleSubscription(id, const Duration(milliseconds: 250), pending: true);
+            if (changed == null) {
+              scheduleSubscription(id, retry);
+            } else {
+              scheduleSubscription(
+                id,
+                const Duration(milliseconds: 250),
+                pending: true,
+              );
+            }
             return;
           }
           setState(() => busy = true);
@@ -226,7 +244,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             await channel.invokeMethod<void>('sync', {'channel': id});
           } finally {
             if (current()) await load();
-            if (mounted) setState(() => busy = false);
+            if (mounted) {
+              setState(() => busy = false);
+              listenForRequests();
+            }
           }
         }
       } on PlatformException {
@@ -643,14 +664,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   Expanded(child: Text('Toutes les $value secondes')),
-                  if (value == syncSeconds) const Icon(Icons.check, color: forest),
+                  if (value == syncSeconds)
+                    const Icon(Icons.check, color: forest),
                 ],
               ),
             ),
         ],
       ),
     );
-    if (seconds != null && seconds != syncSeconds && mounted && admin && started == epoch) {
+    if (seconds != null &&
+        seconds != syncSeconds &&
+        mounted &&
+        admin &&
+        started == epoch) {
       await execute('setSyncSeconds', {'seconds': seconds});
     }
   }

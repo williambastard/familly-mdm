@@ -14,6 +14,7 @@ import UserNotifications
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
+    ParentAlerts.register(push.localAlerts)
     NotificationCenter.default.addObserver(
       self, selector: #selector(lockParent), name: UIScene.didEnterBackgroundNotification, object: nil)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)

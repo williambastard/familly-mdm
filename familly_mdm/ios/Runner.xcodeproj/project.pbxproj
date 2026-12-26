@@ -15,6 +15,7 @@
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		FA0200000000000000000003 /* ParentRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0100000000000000000003 /* ParentRelay.swift */; };
 		FA0200000000000000000006 /* ParentPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0100000000000000000006 /* ParentPush.swift */; };
+		FA0200000000000000000008 /* ParentAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0100000000000000000008 /* ParentAlerts.swift */; };
 		FA0200000000000000000002 /* ParentInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0100000000000000000002 /* ParentInbox.swift */; };
 		FA0200000000000000000001 /* ParentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0100000000000000000001 /* ParentStore.swift */; };
 		FA0200000000000000000000 /* ParentController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0100000000000000000000 /* ParentController.swift */; };
@@ -60,6 +61,7 @@
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		FA0100000000000000000003 /* ParentRelay.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ParentRelay.swift; sourceTree = "<group>"; };
 		FA0100000000000000000006 /* ParentPush.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ParentPush.swift; sourceTree = "<group>"; };
+		FA0100000000000000000008 /* ParentAlerts.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ParentAlerts.swift; sourceTree = "<group>"; };
 		FA0100000000000000000007 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		FA0100000000000000000002 /* ParentInbox.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ParentInbox.swift; sourceTree = "<group>"; };
 		FA0100000000000000000001 /* ParentStore.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ParentStore.swift; sourceTree = "<group>"; };
@@ -142,6 +144,7 @@
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				FA0100000000000000000003 /* ParentRelay.swift */,
 				FA0100000000000000000006 /* ParentPush.swift */,
+				FA0100000000000000000008 /* ParentAlerts.swift */,
 				FA0100000000000000000002 /* ParentInbox.swift */,
 				FA0100000000000000000001 /* ParentStore.swift */,
 				FA0100000000000000000000 /* ParentController.swift */,
@@ -309,6 +312,7 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				FA0200000000000000000003 /* ParentRelay.swift in Sources */,
 				FA0200000000000000000006 /* ParentPush.swift in Sources */,
+				FA0200000000000000000008 /* ParentAlerts.swift in Sources */,
 				FA0200000000000000000002 /* ParentInbox.swift in Sources */,
 				FA0200000000000000000001 /* ParentStore.swift in Sources */,
 				FA0200000000000000000000 /* ParentController.swift in Sources */,

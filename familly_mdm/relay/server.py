@@ -202,7 +202,8 @@ class Mailboxes:
                 self.db.execute("DELETE FROM devices WHERE channel=? AND id=?", (channel, device))
                 return 204
             if body == "redis:poll":
-                provider, token = "redis", "poll"
+                # Each polling parent has its own queue, even on a shared channel.
+                provider, token = "redis", device
             elif not push.REGISTRATION.fullmatch(body):
                 return 400
             else:
