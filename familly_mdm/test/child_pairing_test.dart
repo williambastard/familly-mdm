@@ -86,6 +86,54 @@ void main() {
     expect(find.text(_code), findsNothing);
   });
 
+  testWidgets(
+    'Le QR propose de configurer le relais inactif avant la première synchronisation',
+    (tester) async {
+      const channel = MethodChannel('org.familly.mdm/control');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      var relay = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'state') {
+          return {
+            'configured': true,
+            'admin': true,
+            'parent': false,
+            'linked': calls.contains('pairCode'),
+            'relay': relay,
+            'server': 'https://mdm.corevault.fr',
+          };
+        }
+        calls.add(call.method);
+        if (call.method == 'pairCode') return _code;
+        if (call.method == 'relay') {
+          expect(call.arguments, {
+            'server': 'https://mdm.corevault.fr',
+            'token': '',
+          });
+          relay = true;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(const FamilyApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Réglages'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Code d’association'));
+      await tester.tap(find.text('Code d’association'));
+      await tester.pumpAndSettle();
+      expect(find.byType(QrImageView), findsOneWidget);
+      await tester.tap(find.text('Configurer le relais'));
+      await tester.pumpAndSettle();
+      expect(calls, ['pairCode']);
+      await tester.tap(find.text('Valider'));
+      await tester.pumpAndSettle();
+      expect(calls, ['pairCode', 'relay', 'sync']);
+      expect(find.text('https://mdm.corevault.fr'), findsOneWidget);
+    },
+  );
+
   testWidgets('Un message chiffré reste copiable sans QR', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
     showCode(tester.element(find.byType(Scaffold)), 'message de test');

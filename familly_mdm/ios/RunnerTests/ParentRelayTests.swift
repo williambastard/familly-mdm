@@ -109,6 +109,102 @@ final class ParentRelayTests: XCTestCase {
   }
 
   @MainActor
+  func testManualRefreshAsksChildOnceAndReceivesRepublishedRequest() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice(), network: session)
+    var data = ParentData()
+    data.relay = try relay(relayBase + "/manual")
+    try data.inbox.addChild(name: "École", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+    let password = "mot de passe de test"
+    try store.save(await store.newSession(password: password, data: data))
+    _ = try await control.handle("unlock", ["password": password])
+
+    StubRelay.requestRepublished = false
+    _ = try await control.handle("sync", ["refreshRequests": true])
+    XCTAssertTrue(StubRelay.requestRepublished)
+    let changed = try await control.handle("subscribe", ["channel": pairedChannel])
+    XCTAssertEqual(changed as? Bool, true)
+    _ = try await control.handle("sync", ["channel": pairedChannel])
+    let requests = try XCTUnwrap(control.state()["requests"] as? [[String: Any]])
+    XCTAssertEqual(requests.count, 1)
+    XCTAssertEqual(requests.first?["status"] as? String, "pending")
+    control.lock()
+  }
+
+  @MainActor
+  func testSyncPublishesRequestsDespiteAnotherPhoneAndAnswersFailing() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice(), network: session)
+    var data = ParentData()
+    data.relay = try relay(relayBase + "/partial")
+    try data.inbox.addChild(name: "Premier", code: String(repeating: "0", count: 32) + "3747")
+    try data.inbox.addChild(name: "Deuxième", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+    let password = "mot de passe de test"
+    try store.save(await store.newSession(password: password, data: data))
+    _ = try await control.handle("unlock", ["password": password])
+
+    var changes = 0
+    control.onRequestsChanged = { [weak control] in
+      changes += 1
+      let requests = control?.state()["requests"] as? [[String: Any]]
+      XCTAssertEqual(requests?.first?["channel"] as? String, pairedChannel)
+      XCTAssertEqual(requests?.first?["status"] as? String, "pending")
+    }
+    for _ in 0..<2 {
+      do {
+        _ = try await control.handle("sync", [:])
+        XCTFail("L’erreur de synchronisation doit rester visible")
+      } catch let error as ParentError {
+        XCTAssertTrue(error.localizedDescription.contains("503"))
+      }
+      XCTAssertEqual(changes, 1)
+    }
+    control.lock()
+    let saved = try await store.unlock(password)
+    XCTAssertEqual(saved.data.inbox.requests.count, 1)
+  }
+
+  @MainActor
+  func testSettingsRefreshRequestsOneReportAndPersistsOnlyThePairedPhone() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ParentStore(directory: directory)
+    let control = ParentController(store: store, push: TestPushDevice(), network: session)
+    var data = ParentData()
+    data.relay = try relay(relayBase + "/settings")
+    try data.inbox.addChild(name: "École", code: "0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45")
+    let password = "mot de passe de test"
+    try store.save(await store.newSession(password: password, data: data))
+    _ = try await control.handle("unlock", ["password": password])
+
+    let action: [String: Any] = ["channel": pairedChannel, "settingsOnly": true]
+    StubRelay.reportReady = false
+    let requested = expectation(forNotification: settingsRequested, object: nil)
+    _ = try await control.handle("sync", action)
+    await fulfillment(of: [requested], timeout: 2)
+    let children = try XCTUnwrap(control.state()["children"] as? [[String: Any]])
+    let settings = try XCTUnwrap(children.first?["settings"] as? [String: Any])
+    let time = try XCTUnwrap(settings["time"] as? [String: Any])
+    XCTAssertEqual(settings["protected"] as? Bool, true)
+    XCTAssertEqual(time["minutes"] as? Int, 45)
+    XCTAssertEqual(time["numbers"] as? [String], ["0123456789"])
+    let saved = try await store.unlock(password)
+    XCTAssertNil(try saved.data.inbox.deviceSettingsCommand(channel: pairedChannel))
+    XCTAssertFalse((saved.data.inbox.children.first?["settings"] as? [String: Any])?.isEmpty ?? true)
+    // A report already present on the relay needs no further wake-up.
+    _ = try await control.handle("sync", action)
+    control.lock()
+    do {
+      _ = try await control.handle("sync", action)
+      XCTFail("Session verrouillée")
+    } catch is ParentError {}
+  }
+
+  @MainActor
   func testDeviceAccessSendsImmediatelyAndPersistsUntilConfirmation() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -333,8 +429,12 @@ final class TestPushDevice: PushDevice {
 }
 
 private let accessSent = Notification.Name("StubRelay.accessSent")
+private let settingsRequested = Notification.Name("StubRelay.settingsRequested")
 
 private final class StubRelay: URLProtocol {
+  static var reportReady = false
+  static var requestRepublished = false
+
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func stopLoading() {}
@@ -353,6 +453,50 @@ private final class StubRelay: URLProtocol {
       headers["Content-Type"] = "application/octet-stream"
     }
     switch url.path {
+    case "/family/manual/v1/\(pairedChannel)/requests":
+      headers["ETag"] = Self.requestRepublished ? "\"" + String(repeating: "a", count: 64) + "\"" : versionTag
+      body = Self.requestRepublished ? "[\"\(androidRequestFixture)\"]" : "[]"
+    case "/family/manual/v1/\(pairedChannel)/answers/ae000000000000000000000000000001":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      XCTAssertFalse(Self.requestRepublished)
+      Self.requestRepublished = true
+      status = 204
+    case "/family/manual/v1/\(pairedChannel)/pub/sub/requests":
+      XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), versionTag)
+      headers["ETag"] = "\"" + String(repeating: "a", count: 64) + "\""
+      status = 204
+    case "/family/partial/v1/374708fff7719dd5979ec875d56cd228/requests":
+      status = 503
+    case "/family/partial/v1/\(pairedChannel)/requests":
+      body = "[\"F1.\(pairedChannel).invalid\",\"\(androidRequestFixture)\"]"
+    case "/family/partial/v1/\(pairedChannel)/answers":
+      status = 502
+    case "/family/settings/v1/\(pairedChannel)/requests":
+      XCTAssertEqual(request.httpMethod, "GET")
+      headers["ETag"] = versionTag
+      var messages = ["F1.\(pairedChannel).invalid"]
+      if Self.reportReady {
+        let time: [String: Any] = ["minutes": 45, "numbers": ["0123456789"], "level": 1,
+          "bonus": 10, "repeat": false, "filter": true]
+        let report = try! JSONSerialization.data(withJSONObject: ["protected": true, "time": time])
+        let box = try! AES.GCM.seal(report, using: SymmetricKey(data: Data(0...15)),
+          authenticating: Data("familly/1/\(pairedChannel)/device-state".utf8))
+        let token = box.combined!.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+          .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        messages.append("F1.\(pairedChannel).\(token)")
+      }
+      binary = try! JSONEncoder().encode(messages)
+    case "/family/settings/v1/\(pairedChannel)/answers/ae000000000000000000000000000001":
+      XCTAssertEqual(request.httpMethod, "PUT")
+      XCTAssertFalse(Self.reportReady)
+      NotificationCenter.default.post(name: settingsRequested, object: nil)
+      status = 204
+    case "/family/settings/v1/\(pairedChannel)/pub/sub/requests":
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Prefer"), "wait=3")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), versionTag)
+      Self.reportReady = true
+      headers["ETag"] = "\"" + String(repeating: "a", count: 64) + "\""
+      status = 204
     case "/family/v1/\(channel)/pub/sub/requests":
       XCTAssertEqual(request.httpMethod, "GET")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Prefer"), "wait=5")
@@ -401,9 +545,11 @@ private final class StubRelay: URLProtocol {
     case "/family/v1/\(pairedChannel)/requests", "/family/wait/v1/\(pairedChannel)/requests":
       headers["ETag"] = versionTag
       body = "[]"
-    case "/family/v1/\(pairedChannel)/answers", "/family/wait/v1/\(pairedChannel)/answers":
+    case "/family/v1/\(pairedChannel)/answers", "/family/wait/v1/\(pairedChannel)/answers",
+         "/family/manual/v1/\(pairedChannel)/answers":
       body = "[]"
     case "/family/v1/\(pairedChannel)/answers/00000000000000000000000000000001",
+         "/family/manual/v1/\(pairedChannel)/answers/00000000000000000000000000000001",
          "/family/wait/v1/\(pairedChannel)/answers/00000000000000000000000000000001":
       XCTAssertEqual(request.httpMethod, "PUT")
       status = 204

@@ -101,8 +101,8 @@ internal object ScreenTime {
         val paused = sample(context, pause = true)
         save(context, paused.copy(access = access), sync = true)
         displayed = null
+        ScreenTimeService.accessChanged(context)
         if (access.blocked && ScreenShareService.active) ScreenShareService.stop(context)
-        ScreenTimeService.refresh(context)
     }
 
     @Synchronized

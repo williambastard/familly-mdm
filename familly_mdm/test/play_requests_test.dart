@@ -205,6 +205,7 @@ void main() {
   ) async {
     final calls = await _start(tester, {'admin': true});
     await _tap(tester, 'Réglages');
+    await tester.scrollUntilVisible(find.text('Tentatives Google Play'), 180);
     await _tap(tester, 'Tentatives Google Play');
     await _tap(tester, 'Annuler');
     expect(calls, isEmpty);

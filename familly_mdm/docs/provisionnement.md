@@ -48,7 +48,7 @@ Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge
 ## Vérifier la protection
 
 - Dans les paramètres Android, vérifiez que la réinitialisation d’usine et la remise à zéro du réseau sont indisponibles. Ne confirmez aucun effacement.
-- Avec une SIM active, vérifiez que le mode avion et la coupure des données mobiles sont bloqués dans les paramètres et les raccourcis, écran verrouillé puis déverrouillé. Refaites le test après redémarrage. Vérifiez les avertissements dans **Espace parent → Réglages**.
+- Avec une SIM active, vérifiez que le mode avion et les réglages du réseau mobile sont bloqués. Testez les raccourcis écran verrouillé puis déverrouillé, et après redémarrage. Sur les émulateurs Android 11 et 17, le raccourci des données mobiles permet encore de les couper. Si cela se produit, vérifiez l’avertissement dans **Espace parent → Réglages** puis réactivez les données avec le même raccourci.
 - Prenez une photo de test et ouvrez-la depuis Photos ou Galerie. Vérifiez que la désinstallation est bloquée et que l’application ne figure pas parmi les applications à suspendre. Sur un téléphone mis à jour, vérifiez aussi qu’une galerie précédemment masquée par Familly est de nouveau visible.
 - Dans **Espace parent → Applications**, vérifiez le bilan du nettoyage. Contrôlez aussi la présence du Play Store, de l’application Téléphone et du clavier.
 - Pour un essai court, choisissez une minute dans **Réglages → Temps d’écran**. Ajoutez un numéro de test autorisé, activez les exercices et choisissez un niveau et un bonus. Accordez le rôle de redirection dans **Activer les appels autorisés** avant de confier l’appareil.

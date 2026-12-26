@@ -63,6 +63,18 @@ class ScreenTimeService : Service() {
             service.update()
         }
 
+        // Re-evaluate the kiosk immediately on the main thread, even with another app in front.
+        internal fun accessChanged(context: Context) {
+            val service = running
+            if (service == null) {
+                refresh(context)
+                return
+            }
+            service.handler.post {
+                if (running === service) service.update() else refresh(context)
+            }
+        }
+
         fun refresh(context: Context) {
             if (!ScreenTime.managed(context)) return
             try {

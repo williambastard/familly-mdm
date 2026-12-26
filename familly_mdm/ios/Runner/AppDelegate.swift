@@ -60,6 +60,9 @@ import UserNotifications
     let channel = FlutterMethodChannel(
       name: "org.familly.mdm/control", binaryMessenger: engineBridge.applicationRegistrar.messenger())
     control = channel
+    parent.onRequestsChanged = { [weak self] in
+      self?.control?.invokeMethod("requestsChanged", arguments: nil)
+    }
     channel.setMethodCallHandler { [self] call, reply in
       switch call.method {
       case "lock":

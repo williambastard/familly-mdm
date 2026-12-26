@@ -1,0 +1,240 @@
+import 'dart:async';
+
+import 'package:familly_mdm/main.dart';
+import 'package:familly_mdm/screen_time.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _channel = MethodChannel('org.familly.mdm/control');
+const _time = {
+  'minutes': 47,
+  'numbers': ['0123456789'],
+  'level': 2,
+  'bonus': 9,
+  'repeat': true,
+};
+const _settings = {'time': _time, 'protected': true};
+const _protection = 'Contrôler les installations';
+
+void main() {
+  late List<MethodCall> calls;
+  late Map<String, Object> child;
+  late List<Map<String, Object>> children;
+  late Future<void> Function() refresh;
+
+  Future<void> start(
+    WidgetTester tester, {
+    bool cached = false,
+    bool relay = true,
+    bool iphone = true,
+  }) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    child = {
+      'channel': 'alice',
+      'name': 'Alice',
+      'settings': cached ? _settings : {},
+    };
+    children = [
+      child,
+      {
+        'channel': 'bob',
+        'name': 'Bob',
+        'settings': {
+          'protected': false,
+          'time': {..._time, 'minutes': 15},
+        },
+      },
+    ];
+    calls = [];
+    var admin = true;
+    refresh = () async {
+      child['settings'] = _settings;
+    };
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'state') {
+        return {
+          'configured': true,
+          'admin': admin,
+          'parent': true,
+          'parentOnly': iphone,
+          'relay': relay,
+          'server': 'https://relay.example',
+          'children': admin ? children : [],
+        };
+      }
+      calls.add(call);
+      switch (call.method) {
+        case 'sync':
+          if (call.arguments != null) await refresh();
+        case 'setChildSettings':
+          break;
+        case 'lock':
+          admin = false;
+        default:
+          fail('Commande inattendue ${call.method}');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
+    await tester.pumpWidget(const FamilyApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Téléphones'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, String label) async {
+    final target = find.text(label).first;
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Sur iPhone, le premier toucher récupère le bon profil et ouvre le formulaire',
+    (tester) async {
+      await start(tester);
+      refresh = () async {
+        child['settings'] = _settings;
+        children = children.reversed.toList();
+      };
+      await tap(tester, 'Temps d’écran');
+      expect(calls.single.method, 'sync');
+      expect(calls.single.arguments, {
+        'channel': 'alice',
+        'settingsOnly': true,
+      });
+      expect(
+        tester.widget<TimeSettings>(find.byType(TimeSettings)).time,
+        _time,
+      );
+      await tester.enterText(find.byType(TextFormField).first, '52');
+      await tap(tester, 'Enregistrer');
+      await tap(tester, 'Appliquer');
+      expect(calls[1].method, 'setChildSettings');
+      expect(calls[1].arguments, {
+        'channels': ['alice'],
+        'settings': {..._time, 'minutes': 52, 'protected': true},
+      });
+    },
+  );
+
+  testWidgets(
+    'La protection inconnue est vérifiée avant confirmation et conserve les limites',
+    (tester) async {
+      await start(tester);
+      await tap(tester, _protection);
+      expect(calls.single.arguments, {
+        'channel': 'alice',
+        'settingsOnly': true,
+      });
+      expect(find.text('Désactiver la protection ?'), findsOneWidget);
+      await tap(tester, 'Désactiver');
+      expect(calls[1].method, 'setChildSettings');
+      expect(calls[1].arguments, {
+        'channels': ['alice'],
+        'settings': {..._time, 'protected': false},
+      });
+    },
+  );
+
+  testWidgets(
+    'Un profil incomplet ne déclenche aucun envoi et le parent peut réessayer',
+    (tester) async {
+      await start(tester);
+      refresh = () async {
+        child['settings'] = {
+          'time': {'minutes': 10},
+        };
+      };
+      await tap(tester, _protection);
+      expect(find.textContaining('Relais familial'), findsOneWidget);
+      expect(find.textContaining('https://relay.example'), findsOneWidget);
+      expect(find.textContaining('mode limité'), findsOneWidget);
+      refresh = () async {
+        child['settings'] = {..._settings, 'protected': false};
+      };
+      await tap(tester, 'Réessayer');
+      expect(find.text('Activer la protection ?'), findsOneWidget);
+      await tap(tester, 'Annuler');
+      expect(calls.map((call) => call.method), ['sync', 'sync']);
+    },
+  );
+
+  testWidgets('Un profil disponible évite tout aller-retour préalable', (
+    tester,
+  ) async {
+    await start(tester, cached: true);
+    await tap(tester, 'Temps d’écran');
+    expect(find.byType(TimeSettings), findsOneWidget);
+    await tap(tester, 'Annuler');
+    await tap(tester, _protection);
+    await tap(tester, 'Annuler');
+    expect(calls, isEmpty);
+  });
+
+  testWidgets(
+    'Une erreur de relais reste visible et ne déclenche aucune modification',
+    (tester) async {
+      await start(tester);
+      refresh = () async => throw PlatformException(
+        code: 'offline',
+        message: 'Relais hors ligne.',
+      );
+      await tap(tester, 'Temps d’écran');
+      expect(find.text('Relais hors ligne.'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(calls.single.method, 'sync');
+    },
+  );
+
+  testWidgets('Aucune commande sans relais', (tester) async {
+    await start(tester, relay: false);
+    await tap(tester, _protection);
+    expect(
+      find.text(
+        'Configurez le relais familial dans Réglages sur les deux appareils.',
+      ),
+      findsOneWidget,
+    );
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('Une réponse après verrouillage ne rouvre aucun réglage', (
+    tester,
+  ) async {
+    await start(tester);
+    final waiting = Completer<void>();
+    refresh = () async {
+      await waiting.future;
+      child['settings'] = _settings;
+    };
+    await tester.tap(find.text('Temps d’écran').first);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Verrouiller'));
+    await tester.pump();
+    waiting.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Déverrouiller'), findsOneWidget);
+    expect(calls.map((call) => call.method), ['sync', 'lock']);
+  });
+
+  testWidgets(
+    'Un téléphone retiré pendant le chargement ne peut plus être modifié',
+    (tester) async {
+      await start(tester, iphone: false);
+      refresh = () async {
+        children.remove(child);
+      };
+      await tap(tester, 'Temps d’écran');
+      expect(calls.single.arguments, {'channel': 'alice'});
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Alice'), findsNothing);
+    },
+  );
+}

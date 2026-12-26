@@ -19,6 +19,7 @@ final class ParentController {
   private let push: PushDevice
   private let network: URLSession
   private var pushStatus = ""
+  var onRequestsChanged: (() -> Void)?
 
   init(store: ParentStore = ParentStore(), push: PushDevice? = nil,
        network: URLSession = ParentRelay.session, uptime: @escaping () -> TimeInterval = {
@@ -151,6 +152,11 @@ final class ParentController {
       try next.data.inbox.remove(channel: channel)
       try await detachPush(from: [channel], started: started)
       if next.data.inbox.channels.isEmpty { next.data.push = nil }
+      if next.data.push?.enabled == true, push.localAlerts != nil {
+        try save(next)
+        try await syncPush(started: started)
+        return nil
+      }
     case "import":
       try next.data.inbox.receive(string("token"))
     case "openPlay":
@@ -262,14 +268,32 @@ final class ParentController {
       return nil
     case "sync":
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      if arguments["settingsOnly"] as? Bool == true {
+        try await refreshSettings(channel: string("channel"), relay: relay, started: started)
+        return nil
+      }
       if let channel = arguments["channel"] as? String {
         try await sync(channel: channel, relay: relay, started: started)
         return nil
       }
+      var firstFailure: ParentError?
       for channel in next.data.inbox.channels {
-        try await sync(channel: channel, relay: relay, started: started)
+        do {
+          try await sync(channel: channel, relay: relay, started: started)
+          // Android republishes pending requests on a change to its answers mailbox.
+          // Only a manual refresh should signal it, or the two phones could loop.
+          if arguments["refreshRequests"] as? Bool == true {
+            try await requestChildSync(channel: channel, relay: relay, started: started)
+          }
+        } catch let error as ParentError {
+          try Task.checkCancellation()
+          _ = try requireSession(started)
+          // A failure on one phone must not hide another phone's requests.
+          if firstFailure == nil { firstFailure = error }
+        }
       }
       try await syncPush(started: started)
+      if let firstFailure { throw firstFailure }
       return nil
     default:
       throw ParentError("Action indisponible sur le téléphone du parent.")
@@ -327,15 +351,23 @@ final class ParentController {
     var next = try requireSession(started)
     guard let relay = next.data.relay, let preference = next.data.push,
       preference.enabled || preference.pendingRemoval else { return }
+    var localRegistration = false
     do {
       let registration = preference.enabled ? try await push.registration(ask: ask) : "off"
+      localRegistration = registration == "redis:poll"
+      var credentials = [String: String]()
       for channel in next.data.inbox.channels {
         _ = try requireSession(started)
         let auth = try next.data.inbox.relayCredential(channel: channel)
         try await relay.push(channel: channel, id: preference.id, registration: registration,
           auth: auth, session: network)
+        credentials[channel] = auth
       }
       _ = try requireSession(started)
+      if localRegistration, let alerts = push.localAlerts {
+        pushStatus = alerts.start(relay: relay, device: preference.id, credentials: credentials)
+        return
+      }
       if preference.pendingRemoval {
         next.data.push?.pendingRemoval = false
         try save(next)
@@ -345,6 +377,9 @@ final class ParentController {
       // Push is optional. A failure must not invalidate encrypted requests or answers.
       _ = try requireSession(started)
       pushStatus = error.localizedDescription
+      if localRegistration, push.localAlerts?.hasSubscription == false {
+        pushStatus += " Alertes dans l’app uniquement."
+      }
     }
   }
 
@@ -354,6 +389,9 @@ final class ParentController {
     if channels == data.inbox.channels {
       push.unregister()
       pushStatus = ""
+    } else if let alerts = push.localAlerts {
+      // Revoke the saved background credentials even if the relay is offline.
+      alerts.stop()
     }
     // Keep local unpairing possible even if the old relay is unreachable.
     for channel in channels where preference.enabled || preference.pendingRemoval {
@@ -376,6 +414,44 @@ final class ParentController {
     try await relay.put(channel: channel, id: command.id, message: command.message, auth: auth, session: network)
   }
 
+  private func requestChildSync(channel: String, relay: ParentRelay, started: Int) async throws {
+    let inbox = try requireSession(started).data.inbox
+    let request = try inbox.deviceStateRequest(channel: channel)
+    let auth = try inbox.relayCredential(channel: channel)
+    try await relay.put(channel: channel, id: request.id, message: request.message, auth: auth, session: network)
+    _ = try requireSession(started)
+  }
+
+  private func refreshSettings(channel: String, relay: ParentRelay, started: Int) async throws {
+    let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
+    // Leave requestTags untouched. The normal subscription must still process installation requests.
+    for attempt in 0...1 {
+      _ = try requireSession(started)
+      var tag: String?
+      let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network) {
+        tag = $0
+      }
+      var next = try requireSession(started)
+      for message in messages where message.hasPrefix("F1.\(channel).") {
+        guard let changed = try? next.data.inbox.receiveDeviceState(message) else { continue }
+        if changed { try save(next) }
+        return
+      }
+      guard attempt == 0 else { return }
+
+      // Android publishes its settings on each change to the answers mailbox, even on older clients.
+      try await requestChildSync(channel: channel, relay: relay, started: started)
+      if let tag, let signal = try await relay.subscribe(channel: channel, auth: auth, tag: tag,
+        seconds: 3, session: network) {
+        _ = try requireSession(started)
+        if signal == tag { return }
+      } else {
+        // A legacy relay cannot wait for the child's reply.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+      }
+    }
+  }
+
   private func sync(channel: String, relay: ParentRelay, started: Int) async throws {
     let auth = try requireSession(started).data.inbox.relayCredential(channel: channel)
     var tag: String?
@@ -383,6 +459,7 @@ final class ParentController {
       tag = $0
     }
     var next = try requireSession(started)
+    let known = next.data.inbox.requestIDs(channel: channel)
     var requested = Set<String>()
     var inventoryChanged = false
     for message in messages where message.hasPrefix("F1.\(channel).") {
@@ -397,7 +474,18 @@ final class ParentController {
       }
       if let id = try? next.data.inbox.receive(message) { requested.insert(id) }
     }
-    if !requested.isEmpty || inventoryChanged { try save(next) }
+    let hasNewRequests = !requested.isSubset(of: known)
+    if hasNewRequests || inventoryChanged { try save(next) }
+    // Let Flutter read the saved inbox before waiting for alerts or outgoing commands.
+    if hasNewRequests { onRequestsChanged?() }
+    if hasNewRequests, let alerts = push.localAlerts, let preference = next.data.push, preference.enabled {
+      // When a background refresh already consumed this signal, opening its
+      // notification must not show it a second time.
+      let queued = try? await relay.pollAlert(channel: channel, id: preference.id, auth: auth, session: network)
+      _ = try requireSession(started)
+      if queued != false || !alerts.hasSubscription { try? await alerts.notify() }
+      _ = try requireSession(started)
+    }
 
     let policy = try next.data.inbox.appPolicy(channel: channel)
     let deliveredPolicies = try await relay.get(channel: channel, direction: "answers", auth: auth, session: network)

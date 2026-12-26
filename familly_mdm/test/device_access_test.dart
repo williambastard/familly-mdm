@@ -73,6 +73,71 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+    'Un seul enfant sur iPhone, deux commandes directes sans attendre son retour',
+    (tester) async {
+      await start(tester, count: 1, iphone: true);
+      await tap(tester, 'Bloquer le téléphone');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Blocage en cours'), findsOneWidget);
+      expect(
+        find.textContaining('Blocage automatique dès réception'),
+        findsOneWidget,
+      );
+      expect(commands.single.arguments, {
+        'channels': ['device-0'],
+        'blocked': true,
+      });
+      await tap(tester, 'Débloquer le téléphone');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Déblocage en cours'), findsOneWidget);
+      expect(commands.map((c) => c.method), [
+        'setChildAccess',
+        'setChildAccess',
+      ]);
+      expect(commands.last.arguments, {
+        'channels': ['device-0'],
+        'blocked': false,
+      });
+    },
+  );
+
+  testWidgets(
+    'La fiche envoie la commande au seul téléphone choisi, sans ses réglages',
+    (tester) async {
+      await start(tester, iphone: true, count: 2);
+      await tap(tester, 'Téléphones');
+      final target = find.byKey(const ValueKey('device-1'));
+      await tester.scrollUntilVisible(
+        target,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      for (final blocked in [true, false]) {
+        final button = find.descendant(
+          of: target,
+          matching: find.text(
+            blocked ? 'Bloquer le téléphone' : 'Débloquer le téléphone',
+          ),
+        );
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(commands.last.arguments, {
+          'channels': ['device-1'],
+          'blocked': blocked,
+        });
+      }
+      expect(commands.map((c) => c.method), [
+        'setChildAccess',
+        'setChildAccess',
+      ]);
+      expect(devices.first['accessBlocked'], isNull);
+    },
+  );
+
   testWidgets('Choisir plusieurs appareils et en rétablir un seul sur iPhone', (
     tester,
   ) async {
@@ -92,7 +157,7 @@ void main() {
       'blocked': true,
     });
     await tap(tester, 'Rétablir l’accès');
-    expect(find.text('Blocage en attente'), findsNWidgets(2));
+    expect(find.text('Blocage en cours'), findsNWidgets(2));
     expect(find.text('Téléphone 1'), findsNothing);
     await tap(tester, 'Téléphone 2');
     await tap(tester, 'Rétablir');
@@ -118,12 +183,12 @@ void main() {
     });
   });
 
-  testWidgets('La synchronisation attend la confirmation du blocage', (
+  testWidgets('La synchronisation attend la fin de la sélection groupée', (
     tester,
   ) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final signal = Completer<bool>();
-    await start(tester, count: 1, signal: signal.future);
+    await start(tester, count: 2, signal: signal.future);
     await tap(tester, 'Bloquer l’accès');
     await tap(tester, 'Téléphone 0');
     signal.complete(true);

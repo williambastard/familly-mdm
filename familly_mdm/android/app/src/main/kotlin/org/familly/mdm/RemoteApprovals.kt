@@ -215,7 +215,7 @@ internal class RemoteApprovals(private val context: Context) {
         val restored = access.next(false)
         ScreenTime.updateAccess(context, restored)
         if (linked && relay.configured && runCatching { reportAccess(local(), restored) }.isFailure) {
-            return "Blocage levé sur ce téléphone. Confirmation en attente de connexion."
+            return "Blocage levé sur ce téléphone. Les autres appareils seront informés à la reconnexion."
         }
         return "Blocage parental levé."
     }
@@ -246,8 +246,9 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(requestsOnly: Boolean = false, received: List<String>? = null) {
         val link = local()
         val answers = received ?: relay.get(link.channel, "answers", link.relayCredential)
-        applyUpdates(link, answers, report = requestsOnly)
+        // Enforce parental access before any update checks, installation decisions or settings reports.
         applyAccess(link, answers)
+        applyUpdates(link, answers, report = requestsOnly)
         if (!requestsOnly) {
             val familyPolicy = FamilyPolicy(context)
             if (familyPolicy.owner) {

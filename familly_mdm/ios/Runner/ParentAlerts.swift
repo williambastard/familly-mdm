@@ -24,6 +24,10 @@ final class ParentAlerts {
   private var scheduled = false
   private var registered = false
 
+  var hasSubscription: Bool {
+    SecItemCopyMatching(Self.item as CFDictionary, nil) == errSecSuccess
+  }
+
   static func register(_ alerts: ParentAlerts?) {
     let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
       Task { @MainActor in

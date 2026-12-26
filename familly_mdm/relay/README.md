@@ -34,12 +34,14 @@ Android ne dépend plus de Firebase. Le relais utilise Redis comme file durable 
 
 | Variable du relais | Utilisation |
 | --- | --- |
-| `FAMILLY_RELAY_REDIS_URL` | URL Redis privée, par exemple `redis://:mot-de-passe@familly-redis:6379/0`. Active Pub/Sub et les files Android. |
+| `FAMILLY_RELAY_REDIS_URL` | URL Redis privée, par exemple `redis://:mot-de-passe@familly-redis:6379/0`. Active Pub/Sub et les files d’alertes Android et iPhone. |
 | `FAMILLY_APNS_TEAM_ID` | Identifiant de l’équipe Apple qui signe Familly Parent. |
 | `FAMILLY_APNS_SANDBOX_KEY_FILE` et `FAMILLY_APNS_SANDBOX_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de développement, pour un profil Apple Development. |
 | `FAMILLY_APNS_KEY_FILE` et `FAMILLY_APNS_KEY_ID` | Fichier `.p8` et identifiant de la clé APNs de production. |
 
-Pour iPhone, activez les notifications pour `org.familly.mdm.parent` et créez une [clé APNs](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns) correspondant à l’environnement du profil. Le relais envoie les [alertes Apple par HTTPS et HTTP/2](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns). L’environnement dépend de la signature de l’application.
+Par défaut, Familly Parent utilise une file Redis par appareil et par canal. Le trousseau de l’iPhone conserve sur ce seul appareil l’adresse du relais, les identifiants de file et les justificatifs d’accès aux canaux pour relever les alertes après le premier déverrouillage. Les clés d’association et le mot de passe restent hors de cette tâche. Avec un ancien jeton global, les alertes locales sont limitées à l’app ouverte.
+
+Pour utiliser APNs sur iPhone, activez les notifications pour `org.familly.mdm.parent` et créez une [clé APNs](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns) correspondant à l’environnement du profil. Le relais envoie les [alertes Apple par HTTPS et HTTP/2](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns). L’environnement dépend de la signature de l’application.
 
 Redis doit être privé, protégé par mot de passe et configuré avec persistance AOF ou RDB. Les clés de file contiennent seulement des identifiants de canal et le signal générique `request`. Les messages d’installation demeurent dans SQLite et chiffrés de bout en bout entre les téléphones. Montez les clés Apple en lecture seule et gardez-les hors du dépôt, de l’image et des applications mobiles.
 
@@ -58,7 +60,7 @@ docker run --rm --name familly-relay --read-only --cap-drop=ALL \
   -v familly-relay-data:/data familly-relay
 ```
 
-Cette commande attend un service Redis accessible par le nom d’hôte de `FAMILLY_RELAY_REDIS_URL`. Pour les notifications iPhone, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
+Cette commande attend un service Redis accessible par le nom d’hôte de `FAMILLY_RELAY_REDIS_URL`. Pour la variante avec push Apple, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
 
 - Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
 - Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur cette route. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets et accepte jusqu’à 262 144 octets uniquement pour `PUT /v1/{channel}/screen`.
@@ -89,6 +91,6 @@ L’identifiant `device` est aléatoire et stable sur le téléphone du parent. 
 
 La réécriture du même identifiant de message dans le même canal et le même sens remplace le contenu et relance son délai de sept jours. La file conserve les 32 dernières écritures distinctes par canal et par sens, avec une limite de 2 048 messages sur l’ensemble du serveur. Quand une limite est atteinte, le message le plus ancien est évincé.
 
-Une nouvelle demande dépose un signal dans la file Redis de chaque parent Android inscrit. Pour les appareils Apple, elle déclenche un envoi APNs en arrière-plan. Les synchronisations répétées de la même demande n’ajoutent aucune alerte tant que la demande est conservée. Une réponse annule les envois encore en attente. En cas d’erreur temporaire, le relais réessaie à intervalles croissants, jusqu’à six tentatives dans l’heure. Les jetons déclarés invalides sont supprimés. Les fournisseurs peuvent regrouper ou perdre une alerte. Un arrêt après l’envoi et avant l’enregistrement du succès peut entraîner un doublon.
+Une nouvelle demande dépose un signal dans la file Redis de chaque appareil inscrit avec `redis:poll`. Pour les appareils inscrits avec APNs, elle déclenche un envoi APNs en arrière-plan. Les synchronisations répétées de la même demande n’ajoutent aucune alerte tant que la demande est conservée. Une réponse annule les envois encore en attente. En cas d’erreur temporaire, le relais réessaie à intervalles croissants, jusqu’à six tentatives dans l’heure. Les jetons déclarés invalides sont supprimés. Les fournisseurs peuvent regrouper ou perdre une alerte. Un arrêt après l’envoi et avant l’enregistrement du succès peut entraîner un doublon.
 
 Un jeton de relais absent ou incorrect donne le statut 401. Un chemin invalide donne 404. Pour un envoi refusé, les statuts 400, 411, 413 et 415 indiquent respectivement un corps ou un en-tête invalide, une longueur manquante, un message trop volumineux et un type de contenu incorrect. Le statut 429 signale une limite d’inscriptions, de canaux de partage ou de transferts simultanés. Le statut 503 indique un fournisseur désactivé.

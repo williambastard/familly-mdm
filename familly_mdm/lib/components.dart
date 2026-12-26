@@ -412,11 +412,12 @@ class _PromptState extends State<Prompt> {
   );
 }
 
-Future<void> showCode(
+Future<bool?> showCode(
   BuildContext context,
   String code, {
   bool secret = false,
-}) => showDialog<void>(
+  bool offerRelay = false,
+}) => showDialog<bool>(
   context: context,
   builder: (context) => AlertDialog(
     scrollable: true,
@@ -460,6 +461,12 @@ Future<void> showCode(
             'Gardez ce code secret. Toute personne qui le connaît peut autoriser des installations.',
             style: TextStyle(color: amber, fontWeight: FontWeight.w600),
           ),
+          if (offerRelay) ...[
+            space,
+            const Text(
+              'Le relais familial est inactif. Pour synchroniser ce téléphone après l’association, validez l’adresse du relais.',
+            ),
+          ],
         ] else ...[
           const Text(
             'Copiez ce message et transmettez-le à l’autre téléphone par votre messagerie habituelle.',
@@ -479,6 +486,11 @@ Future<void> showCode(
         onPressed: () => Navigator.pop(context),
         child: const Text('Fermer'),
       ),
+      if (secret && offerRelay)
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Configurer le relais'),
+        ),
       if (!secret)
         FilledButton.icon(
           onPressed: () async {

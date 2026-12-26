@@ -14,6 +14,22 @@ import 'updates.dart';
 
 void main() => runApp(const FamilyApp());
 
+typedef _ChildSettings = ({RowData time, bool protected});
+
+_ChildSettings? _childSettings(RowData child) {
+  // Both edits send the full profile. Never fill gaps from another device or defaults.
+  if (child['settings']
+      case {'protected': final bool protected, 'time': final RowData time}
+      when time['minutes'] is int &&
+          time['numbers'] is List &&
+          time['level'] is int &&
+          time['bonus'] is int &&
+          time['repeat'] is bool) {
+    return (time: time, protected: protected);
+  }
+  return null;
+}
+
 class FamilyApp extends StatelessWidget {
   const FamilyApp({super.key});
   @override
@@ -206,7 +222,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
-  void scheduleSubscription(String id, Duration delay, {bool pending = false}) {
+  void scheduleSubscription(String id, Duration delay, {Duration? afterSync}) {
     late final Timer timer;
     bool current() =>
         mounted &&
@@ -217,39 +233,35 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     timer = Timer(delay, () async {
       if (!current()) return;
       final retry = Duration(seconds: syncSeconds);
-      var next = const Duration(milliseconds: 100);
-      try {
-        final changed = pending
-            ? true
-            : await channel.invokeMethod<bool>('subscribe', {'channel': id});
-        if (!mounted || !current()) return;
-        // A legacy or saturated relay cannot wait. Space out ordinary reads.
-        if (changed == null) next = retry;
-        if (changed != false) {
-          // A sync must not take the worker while the parent confirms a selection.
-          if (busy || ModalRoute.isCurrentOf(context) != true) {
-            if (changed == null) {
-              scheduleSubscription(id, retry);
-            } else {
-              scheduleSubscription(
-                id,
-                const Duration(milliseconds: 250),
-                pending: true,
-              );
-            }
-            return;
-          }
-          setState(() => busy = true);
-          try {
-            await channel.invokeMethod<void>('sync', {'channel': id});
-          } finally {
-            if (current()) await load();
-            if (mounted) {
-              setState(() => busy = false);
-              listenForRequests();
-            }
-          }
+      var next = afterSync ?? const Duration(milliseconds: 100);
+      if (afterSync == null) {
+        bool? changed;
+        try {
+          changed = await channel.invokeMethod<bool>('subscribe', {
+            'channel': id,
+          });
+        } on PlatformException {
+          // A proxy can drop the long poll while ordinary mailbox reads still work.
+          changed = null;
         }
+        if (!mounted || !current()) return;
+        if (changed == false) {
+          scheduleSubscription(id, next);
+          return;
+        }
+        if (changed == null) next = retry;
+      }
+      // Queue the read even when several phones fall back to polling together.
+      if (busy || ModalRoute.isCurrentOf(context) != true) {
+        scheduleSubscription(
+          id,
+          const Duration(milliseconds: 250),
+          afterSync: next,
+        );
+        return;
+      }
+      try {
+        await syncChannel(id, current);
       } on PlatformException {
         // A failed sync does not advance the tag. Retry without repeated snackbars.
         next = retry;
@@ -257,6 +269,26 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (current()) scheduleSubscription(id, next);
     });
     subscriptions[id] = timer;
+  }
+
+  Future<void> syncChannel(
+    String id,
+    bool Function() current, {
+    bool settingsOnly = false,
+  }) async {
+    setState(() => busy = true);
+    try {
+      await channel.invokeMethod<void>('sync', {
+        'channel': id,
+        if (settingsOnly && parentOnly) 'settingsOnly': true,
+      });
+    } finally {
+      if (current()) await load();
+      if (mounted) {
+        setState(() => busy = false);
+        listenForRequests();
+      }
+    }
   }
 
   Future<void> lock() async {
@@ -344,8 +376,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'setChildAccess') {
         notify(
           args?['blocked'] == true
-              ? 'Demande de blocage envoyée. En attente de confirmation.'
-              : 'Demande de déblocage envoyée. En attente de confirmation.',
+              ? 'Commande envoyée. Blocage automatique dès réception.'
+              : 'Commande envoyée. Déblocage automatique dès réception.',
         );
       }
       if (method == 'answerExercise') notify(result as String);
@@ -398,7 +430,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         !timedOut &&
         started == epoch &&
         (method == 'request' || admin)) {
-      await showCode(context, code, secret: method == 'pairCode');
+      final setupRelay = await showCode(
+        context,
+        code,
+        secret: method == 'pairCode',
+        offerRelay: state?['relay'] == false,
+      );
+      if (setupRelay == true && current() && admin) await configureRelay();
     }
   }
 
@@ -516,45 +554,96 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (mounted) notify('Commande de désinstallation envoyée.');
   }
 
-  Future<void> manageAccess(bool blocked) async {
+  Future<void> manageAccess(bool blocked, {String? device}) async {
     if (!parent || !admin || busy || children.isEmpty) return;
     if (!online) {
       notify('Configurez le relais familial dans Réglages sur les deux appareils.');
       return;
     }
     final started = epoch;
-    final targets = await showDialog<List<String>>(
-      context: context,
-      builder: (_) => DevicePicker(
-        devices: blocked
-            ? children
-            : children.where((d) => d['accessBlocked'] == true).toList(),
-        title: blocked ? 'Bloquer l’accès' : 'Rétablir l’accès',
-        description: blocked
-            ? 'Les appareils Android entièrement gérés seront bloqués dès réception, jusqu’à ce qu’un parent rétablisse l’accès. Les appels autorisés et d’urgence restent disponibles.'
-            : 'Le temps d’écran restant et les limites habituelles s’appliqueront dès réception.',
-        action: blocked ? 'Bloquer' : 'Rétablir',
-      ),
-    );
-    if (targets == null || targets.isEmpty || !mounted || started != epoch ||
-        !parent || !admin || !online) {
+    final targets = device != null
+        ? [device]
+        : await showDialog<List<String>>(
+            context: context,
+            builder: (_) => DevicePicker(
+              devices: blocked
+                  ? children
+                  : children.where((d) => d['accessBlocked'] == true).toList(),
+              title: blocked ? 'Bloquer l’accès' : 'Rétablir l’accès',
+              description: blocked
+                  ? 'Les téléphones seront bloqués dès réception. Les appels autorisés et d’urgence restent disponibles.'
+                  : 'Le temps d’écran restant et les limites habituelles s’appliqueront dès réception.',
+              action: blocked ? 'Bloquer' : 'Rétablir',
+            ),
+          );
+    if (targets == null ||
+        targets.isEmpty ||
+        !mounted ||
+        started != epoch ||
+        !parent ||
+        !admin ||
+        !online ||
+        !children.map((child) => child['channel']).toSet().containsAll(targets)) {
       return;
     }
     await execute('setChildAccess', {'channels': targets, 'blocked': blocked});
   }
 
-  Future<void> manageChildTime(RowData child) async {
-    final settings = child['settings'] as RowData?;
-    final time = settings?['time'] as RowData?;
-    if (time == null || time.isEmpty) {
-      notify('Synchronisez d’abord ce téléphone enfant pour charger ses réglages.');
-      return;
+  Future<_ChildSettings?> loadChildSettings(RowData child) async {
+    if (!parent || !admin || busy) return null;
+    if (!online) {
+      notify(
+        'Configurez le relais familial dans Réglages sur les deux appareils.',
+      );
+      return null;
     }
+    final id = child['channel'] as String;
+    final started = epoch;
+    bool current() => mounted && started == epoch && parent && admin && online;
+    while (current() && !busy) {
+      final device = children.where((d) => d['channel'] == id).firstOrNull;
+      if (device == null) return null;
+      final cached = _childSettings(device);
+      if (cached != null) return cached;
+      try {
+        await syncChannel(id, current, settingsOnly: true);
+      } on PlatformException catch (error) {
+        if (current()) notify(error.message ?? 'Synchronisation impossible.');
+        return null;
+      }
+      if (!current() || failure != null) return null;
+      final updated = children.where((d) => d['channel'] == id).firstOrNull;
+      if (updated == null) return null;
+      final settings = _childSettings(updated);
+      if (settings != null) return settings;
+      final server = state?['server'];
+      final address = server is String && server.isNotEmpty
+          ? 'Validez l’adresse $server.'
+          : 'Validez la même adresse que sur ce téléphone.';
+      final retry = await prompt(
+        Prompt(
+          'Réglages indisponibles pour ${updated['name']}',
+          'Sur l’Android de l’enfant, ouvrez Espace parent → Réglages → Relais familial. '
+              '$address Dans Demandes, touchez « Synchroniser maintenant ».\n\n'
+              'Le temps d’écran et le contrôle des installations sont indisponibles en mode limité.',
+          const [],
+          action: 'Réessayer',
+        ),
+      );
+      if (retry == null) return null;
+    }
+    return null;
+  }
+
+  Future<void> manageChildTime(RowData child) async {
+    final started = epoch;
+    final settings = await loadChildSettings(child);
+    if (settings == null || !mounted || started != epoch || !admin) return;
     final values = await showDialog<Map<String, Object?>>(
       context: context,
-      builder: (context) => TimeSettings(time),
+      builder: (context) => TimeSettings(settings.time),
     );
-    if (values == null || !mounted || !admin) return;
+    if (values == null || !mounted || started != epoch || !admin) return;
     final targets = await showDialog<List<String>>(
       context: context,
       builder: (_) => DevicePicker(
@@ -564,52 +653,71 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         initialChannel: child['channel'] as String,
       ),
     );
-    if (targets == null || !mounted || !admin) return;
-    final copyProtection = settings?['protected'] == true;
-    final disablesAny = !copyProtection && children.any((device) =>
-        targets.contains(device['channel']) && (device['settings'] as RowData?)?['protected'] == true);
-    if (disablesAny && await prompt(const Prompt(
-      'Désactiver la protection sur plusieurs téléphones ?',
-      'Les boutiques et les installations directes seront accessibles sans accord sur chaque téléphone sélectionné.',
-      [], action: 'Continuer',
-    )) == null) {
+    if (targets == null || !mounted || started != epoch || !admin) return;
+    final copyProtection = settings.protected;
+    final disablesAny =
+        !copyProtection &&
+        children.any(
+          (device) =>
+              targets.contains(device['channel']) &&
+              _childSettings(device)?.protected != false,
+        );
+    if (disablesAny &&
+        await prompt(
+              const Prompt(
+                'Désactiver la protection sur plusieurs téléphones ?',
+                'Les boutiques et les installations directes seront accessibles sans accord sur chaque téléphone sélectionné.',
+                [],
+                action: 'Continuer',
+              ),
+            ) ==
+            null) {
       return;
     }
+    if (!mounted || started != epoch || !admin || !online) return;
     await execute('setChildSettings', {
       'channels': targets,
       'settings': {...values, 'protected': copyProtection},
     });
   }
 
-  Future<void> setChildProtection(RowData child, bool active) async {
-    final settings = child['settings'] as RowData?;
-    final time = settings?['time'] as RowData?;
-    if (time == null || time.isEmpty) {
-      notify('Synchronisez d’abord ce téléphone enfant pour charger ses réglages.');
-      return;
+  Future<void> setChildProtection(RowData child, [bool? requested]) async {
+    final started = epoch;
+    final settings = await loadChildSettings(child);
+    if (settings == null || !mounted || started != epoch || !admin) return;
+    final active = requested ?? !settings.protected;
+    if (active == settings.protected) return;
+    if (!active || requested == null) {
+      final confirmation = await prompt(
+        Prompt(
+          active ? 'Activer la protection ?' : 'Désactiver la protection ?',
+          active
+              ? 'Les installations sur ce téléphone nécessiteront l’accord d’un parent.'
+              : 'Les boutiques et les installations directes seront accessibles sans accord sur ce téléphone.',
+          const [],
+          action: active ? 'Activer' : 'Désactiver',
+        ),
+      );
+      if (confirmation == null ||
+          !mounted ||
+          started != epoch ||
+          !admin ||
+          !online) {
+        return;
+      }
     }
-    if (!active && await prompt(const Prompt(
-      'Désactiver la protection ?',
-      'Les boutiques et les installations directes seront accessibles sans accord sur ce téléphone.',
-      [], action: 'Désactiver',
-    )) == null) {
-      return;
-    }
+    final time = settings.time;
     await execute('setChildSettings', {
       'channels': [child['channel']],
       'settings': {
-        'minutes': time['minutes'], 'numbers': time['numbers'], 'level': time['level'],
-        'bonus': time['bonus'], 'repeat': time['repeat'], 'protected': active,
+        'minutes': time['minutes'],
+        'numbers': time['numbers'],
+        'level': time['level'],
+        'bonus': time['bonus'],
+        'repeat': time['repeat'],
+        'protected': active,
       },
     });
-  }
-
-  String childTimeLabel(RowData child) {
-    final settings = child['settings'];
-    final time = settings is Map ? settings['time'] : null;
-    return time is Map && time['minutes'] is int
-        ? '${time['minutes']} min par jour'
-        : 'Synchronisez pour charger les réglages';
   }
 
   Future<void> addChild() async {
@@ -630,17 +738,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   Future<void> configureRelay() async {
+    final started = epoch;
     final values = await prompt(
       Prompt(
         'Relais familial',
-        'L’adresse du relais Familly est préconfigurée. L’association remplit automatiquement l’authentification : aucun jeton à saisir. Modifiez l’adresse uniquement si vous utilisez votre propre relais.',
+        'Validez la même adresse sur les deux appareils pour synchroniser les demandes et les réglages. L’association fournit automatiquement les identifiants du relais.',
         const ['Adresse HTTPS'],
         initial: state?['relay'] == true
             ? (state!['server'] as String)
             : 'https://mdm.corevault.fr',
       ),
     );
-    if (values != null) {
+    if (values != null && mounted && admin && started == epoch) {
       await execute('relay', {'server': values[0], 'token': ''});
     }
   }
@@ -992,7 +1101,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (online)
         TextButton.icon(
           icon: const Icon(Icons.sync),
-          onPressed: () => execute('sync'),
+          onPressed: () => execute(
+            'sync',
+            parentOnly ? {'refreshRequests': true} : null,
+          ),
           label: const Text('Synchroniser maintenant'),
         ),
       SectionTitle('En attente · ${waiting.length}'),
@@ -1035,7 +1147,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   List<Widget> get devices => [
     const SectionTitle('Téléphones des enfants'),
-    if (children.isNotEmpty)
+    if (children.length > 1)
       AccessActions(devices: children, onChange: manageAccess),
     for (final child in children)
       Panel(
@@ -1055,8 +1167,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   icon: const Icon(Icons.link_off_rounded),
                 ),
               ]),
-              if (child['accessBlocked'] == true || child['accessPending'] == true)
-                Text(accessLabel(child), style: const TextStyle(color: amber)),
+              PhoneAccessButton(
+                key: ValueKey(child['channel'] as String),
+                device: child,
+                onChange: (blocked) => manageAccess(
+                  blocked,
+                  device: child['channel'] as String,
+                ),
+              ),
               TextButton.icon(
                 onPressed: () => viewScreen(child),
                 icon: const Icon(Icons.screen_share_outlined),
@@ -1066,20 +1184,33 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Temps d’écran'),
-                subtitle: Text(childTimeLabel(child)),
+                subtitle: Text(switch (_childSettings(child)) {
+                  final settings? => '${settings.time['minutes']} min par jour',
+                  null => 'Toucher pour charger les réglages',
+                }),
+                onTap: () => manageChildTime(child),
                 trailing: IconButton(
                   tooltip: 'Modifier et appliquer à plusieurs téléphones',
                   onPressed: () => manageChildTime(child),
                   icon: const Icon(Icons.tune_rounded, color: forest),
                 ),
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Contrôler les installations'),
-                subtitle: const Text('Exiger l’accord d’un parent'),
-                value: (child['settings'] as RowData?)?['protected'] == true,
-                onChanged: (value) => setChildProtection(child, value),
-              ),
+              if (_childSettings(child) case final settings?)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Contrôler les installations'),
+                  subtitle: const Text('Exiger l’accord d’un parent'),
+                  value: settings.protected,
+                  onChanged: (value) => setChildProtection(child, value),
+                )
+              else
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Contrôler les installations'),
+                  subtitle: const Text('Vérifier l’état et modifier'),
+                  trailing: const Icon(Icons.sync, color: forest),
+                  onTap: () => setChildProtection(child),
+                ),
               AutomaticUpdatesTile(
                 remote: true,
                 allowed: child['autoUpdates'] != false,
@@ -1317,7 +1448,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       configureRelay,
       state?['relay'] == true
           ? state!['server'] as String
-          : 'Configuration automatique au premier démarrage',
+          : 'Inactif · Validez l’adresse pour activer la synchronisation',
     ),
     if (state?['relay'] == true && state?['syncSeconds'] != null)
       option(
@@ -1494,6 +1625,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 onDestinationSelected: (i) {
                   if (busy) return;
                   setState(() => tab = i);
+                  if (i == 0 && parent && online) execute('sync');
                   if (i == 1 && !parent && owner) execute('apps');
                   if (i == 2 && (owner || canCheckUpdates)) load();
                 },

@@ -56,8 +56,9 @@ class AutomaticUpdatesTile extends StatelessWidget {
           'Les mises à jour automatiques seront bloquées, y compris pour les applications Google et Familly MDM. '
               'Celles déjà lancées peuvent se terminer.'
         else
-          'Les boutiques peuvent mettre à jour les applications installées pendant la charge, écran éteint. '
-              'Ce choix inclut les applications Google et Familly MDM.',
+          'Pendant la charge, écran éteint, les boutiques peuvent mettre à jour les applications installées, y compris les applications Google. '
+              'Familly tente de suspendre toute nouvelle application non autorisée après son installation. '
+              'Ce choix permet aussi les mises à jour de Familly MDM.',
       ].join('\n'),
     ),
     value: allowed,

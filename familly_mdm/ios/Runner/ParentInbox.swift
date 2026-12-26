@@ -150,6 +150,10 @@ struct ParentInbox: Codable {
 
   var channels: [String] { phones.keys.sorted() }
 
+  func requestIDs(channel: String) -> Set<String> {
+    Set(phones[channel]?.items.map { $0.request.id } ?? [])
+  }
+
   func relayCredential(channel: String) throws -> String {
     guard let phone = phones[channel] else { throw Self.invalid }
     let proof = HMAC<SHA256>.authenticationCode(
@@ -258,6 +262,13 @@ struct ParentInbox: Codable {
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
+  }
+
+  func deviceStateRequest(channel: String) throws -> (id: String, message: String) {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    // Replace a single mailbox entry. This signal never contains a policy or settings.
+    let message = try seal([:], channel: channel, key: phone.key, purpose: "device-state-request")
+    return ("ae000000000000000000000000000001", message)
   }
 
   mutating func setChildUpdates(channel: String, allowed: Bool) throws {

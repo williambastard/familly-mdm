@@ -117,7 +117,7 @@ void main() {
     ]);
   });
 
-  testWidgets('Ancien relais et erreur réseau respectent le délai de reprise', (
+  testWidgets('Deux lectures de secours sont traitées puis espacées', (
     tester,
   ) async {
     await start(tester);
@@ -125,10 +125,88 @@ void main() {
     reads['beta']!.completeError(PlatformException(code: 'offline'));
     await tester.pump();
     expect(calls.where((call) => call.method == 'sync').length, 1);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(
+      calls.where((c) => c.method == 'sync').map((c) => c.arguments['channel']),
+      ['alpha', 'beta'],
+    );
     await tester.pump(const Duration(seconds: 4));
-    expect(calls.length, 3);
+    expect(calls.length, 4);
     await tester.pump(const Duration(seconds: 1));
     expect(calls.where((call) => call.method == 'subscribe').length, 4);
+  });
+
+  testWidgets('Une erreur du suivi en direct déclenche une lecture immédiate', (
+    tester,
+  ) async {
+    await start(tester);
+    state['requests'] = [
+      {
+        'id': 'r1',
+        'channel': 'alpha',
+        'child': 'Alice',
+        'status': 'pending',
+        'label': 'Dessin',
+        'packageName': 'org.example.dessin',
+        'createdAt': 1800000000000,
+        'size': 20,
+        'version': '1',
+      },
+    ];
+    reads['alpha']!.completeError(PlatformException(code: 'timeout'));
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'sync');
+    expect(calls.last.arguments, {'channel': 'alpha'});
+    expect(find.text('Dessin'), findsOneWidget);
+    expect(find.text('Aucune demande en attente.'), findsNothing);
+  });
+
+  testWidgets('La liste apparaît avant la fin des envois du parent', (
+    tester,
+  ) async {
+    await start(tester);
+    syncing = Completer<void>();
+    reads['alpha']!.complete(true);
+    await tester.pump();
+    expect(calls.last.method, 'sync');
+    state['requests'] = [
+      {
+        'id': 'r2',
+        'channel': 'alpha',
+        'child': 'Alice',
+        'status': 'pending',
+        'source': 'play',
+        'packageName': 'org.example.dessin',
+        'createdAt': 1800000000000,
+      },
+    ];
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _control.name,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('requestsChanged'),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    expect(find.text('Demande Google Play'), findsOneWidget);
+    expect(syncing!.isCompleted, isFalse);
+    syncing!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Demande Google Play'), findsOneWidget);
+    expect(calls.where((call) => call.method == 'sync').length, 1);
+  });
+
+  testWidgets('Revenir aux demandes actualise tous les téléphones', (
+    tester,
+  ) async {
+    await start(tester);
+    await tap(tester, 'Téléphones');
+    await tap(tester, 'Demandes');
+    expect(calls.last.method, 'sync');
+    expect(calls.last.arguments, isNull);
+    await tap(tester, 'Synchroniser maintenant');
+    expect(calls.last.method, 'sync');
+    expect(calls.last.arguments, {'refreshRequests': true});
   });
 
   testWidgets('Le parent choisit la fréquence sur le téléphone géré', (
