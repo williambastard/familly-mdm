@@ -115,6 +115,12 @@ class _Phone {
         state['admin'] = true;
       case 'lock':
         state['admin'] = false;
+      case 'configureDevice':
+        expect(state['admin'], isTrue);
+        expect(state['owner'], isTrue);
+        expect(state['parent'], isFalse);
+        expect(call.arguments, isNull);
+        state['admin'] = false;
       case 'switchToParent':
         expect(state['admin'], isTrue);
         expect(state['owner'], isFalse);
@@ -122,6 +128,10 @@ class _Phone {
         state['parent'] = true;
       case 'setTime':
         state['time'] = {..._time, ...call.arguments as Map};
+      case 'restoreAccess':
+        expect(state['admin'], isTrue);
+        state['time'] = _timeout;
+        return 'Blocage parental levé.';
       case 'checkAppUpdate':
         await pendingCheck;
         state['appUpdate'] = {
@@ -250,6 +260,51 @@ void main() {
     expect(phone.actions.single.arguments['cleanup'], isFalse);
   });
 
+  for (final blocked in [false, true]) {
+    final title = blocked ? 'Accès bloqué' : 'Time Out !';
+    testWidgets(
+      'Configuration depuis « $title » sans rendre la main à l’enfant',
+      (tester) async {
+        final phone = _Phone();
+        phone.state['time'] = {..._timeout, 'accessBlocked': blocked};
+        await phone.start(tester);
+        const action = 'Débloquer pour configurer';
+        expect(find.text(title), findsOneWidget);
+        expect(find.text(action), findsNothing);
+        await _unlock(tester);
+        expect(find.textContaining('5 min maximum'), findsOneWidget);
+        await _tap(tester, action);
+        _backgroundAndResume(tester, phone);
+        await tester.pumpAndSettle();
+        expect(phone.actions.map((c) => c.method), [
+          'unlock',
+          'configureDevice',
+        ]);
+        expect(find.text(action), findsNothing);
+        expect(find.text('Réglages'), findsNothing);
+        expect(find.text(title), findsOneWidget);
+        expect(find.text('Appel d’urgence'), findsOneWidget);
+        if (!blocked) {
+          expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
+        }
+      },
+    );
+  }
+
+  testWidgets('Le parent peut aussi ouvrir Android avant la fin du quota', (
+    tester,
+  ) async {
+    final phone = _Phone()..state['time'] = _time;
+    await phone.start(tester);
+    expect(find.text('Configurer le téléphone'), findsNothing);
+    await _unlock(tester);
+    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Configurer le téléphone');
+    expect(phone.actions.last.method, 'configureDevice');
+    expect(find.text('Espace parent'), findsOneWidget);
+    expect(find.text('Demander une application'), findsOneWidget);
+  });
+
   testWidgets('Le blocage parental garde les appels et masque les exercices', (
     tester,
   ) async {
@@ -268,6 +323,13 @@ void main() {
     expect(phone.actions.map((c) => c.method), ['call', 'emergency']);
     await _unlock(tester);
     expect(find.text('Rétablir l’accès à ce téléphone'), findsOneWidget);
+    await _tap(tester, 'Rétablir l’accès à ce téléphone');
+    expect(phone.actions.last.method, 'restoreAccess');
+    expect(find.text('Rétablir l’accès à ce téléphone'), findsNothing);
+    await tester.tap(find.byTooltip('Verrouiller'));
+    await tester.pumpAndSettle();
+    expect(find.text('Time Out !'), findsOneWidget);
+    expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
   });
 
   testWidgets(

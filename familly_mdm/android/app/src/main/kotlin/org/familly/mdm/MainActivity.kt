@@ -34,6 +34,7 @@ class MainActivity : FlutterActivity() {
         private const val PARENT_PERMISSION = 52
         private const val SHARE_NOTIFICATION = 53
         private const val SHARE_SCREEN = 54
+        private const val CALL_FILTER = 55
         @Volatile internal var foreground: MainActivity? = null
             private set
     }
@@ -93,6 +94,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         foreground = this
+        ScreenTimeService.endConfiguration()
         permissionRequest?.granted?.let { finishPermission(it) }
         if (awaitingConsent) askScreenConsent()
         ScreenTimeService.refresh(this)
@@ -180,21 +182,8 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
-                "playClicks" -> {
-                    if (foreground !== this || !auth.unlocked || !policy.owner) {
-                        result.error("mdm", "Session indisponible.", null)
-                    } else {
-                        val active = call.argument<Boolean>("active") == true
-                        try {
-                            PlayAttemptService.consent(this, active)
-                            if (active) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            result.success(null)
-                        } catch (_: RuntimeException) {
-                            result.error("mdm", "Vérifiez les réglages d’accessibilité Android.", null)
-                        }
-                    }
-                }
-                "emergency", "callFilter" -> phoneAction(call, result)
+                "configureDevice", "playClicks", "callFilter" -> openSettings(call, result)
+                "emergency" -> emergency(result)
                 "refreshCatalog", "checkAppUpdate", "forceAppUpdate" -> {
                     // A slow connection must not block calls or answers after leaving settings.
                     val started = generation
@@ -217,6 +206,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "lock" -> {
                     lockSession()
+                    ScreenTimeService.endConfiguration()
                     ScreenTimeService.refresh(this)
                     result.success(null)
                 }
@@ -316,19 +306,50 @@ class MainActivity : FlutterActivity() {
             checkSelfPermission(request.permission) == PackageManager.PERMISSION_GRANTED)
     }
 
-    // Keep emergency access independent from the APK and relay worker.
-    private fun phoneAction(call: MethodCall, result: MethodChannel.Result) {
+    @Suppress("DEPRECATION")
+    private fun systemSettings(action: String): Intent {
+        val intent = Intent(action)
+        val flags = PackageManager.MATCH_SYSTEM_ONLY or PackageManager.MATCH_DEFAULT_ONLY
+        val target = packageManager.queryIntentActivities(intent, flags)
+            .firstOrNull { it.activityInfo.exported }?.activityInfo
+        checkNotNull(target) { "Paramètres Android indisponibles sur ce téléphone." }
+        return intent.setClassName(target.packageName, target.name)
+    }
+
+    private fun openSettings(call: MethodCall, result: MethodChannel.Result) {
         try {
             check(foreground === this && ScreenTime.managed(this)) { "Téléphone non géré." }
-            val allowed = ScreenTime.allowedDuringTimeout(this)
-            if (call.method == "callFilter") {
-                auth.requireUnlocked()
-                check(allowed == null) { "Augmentez la durée avant de configurer les appels." }
-                TimeoutCalls.requestFilter(this)
-            } else {
-                checkNotNull(allowed) { "Le temps a été renouvelé." }
-                TimeoutCalls.emergency(this)
+            auth.requireUnlocked()
+            val settings = when (call.method) {
+                "configureDevice" -> systemSettings(Settings.ACTION_SETTINGS)
+                "callFilter" -> TimeoutCalls.filterIntent(this)
+                "playClicks" -> {
+                    val active = call.argument<Boolean>("active") == true
+                    PlayAttemptService.consent(this, active)
+                    if (active) systemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) else null
+                }
+                else -> error("Réglage inconnu.")
             }
+            if (settings != null) {
+                ScreenTimeService.openConfiguration(this) {
+                    if (call.method == "callFilter") startActivityForResult(settings, CALL_FILTER)
+                    else startActivity(settings)
+                }
+                lockSession()
+            }
+            result.success(null)
+        } catch (e: RuntimeException) {
+            val message = (e as? IllegalStateException)?.message
+            result.error("mdm", message ?: "Impossible d’ouvrir les paramètres Android.", null)
+        }
+    }
+
+    // Keep emergency access independent from the APK and relay worker.
+    private fun emergency(result: MethodChannel.Result) {
+        try {
+            check(foreground === this && ScreenTime.managed(this)) { "Téléphone non géré." }
+            checkNotNull(ScreenTime.allowedDuringTimeout(this)) { "Le temps a été renouvelé." }
+            TimeoutCalls.emergency(this)
             result.success(null)
         } catch (e: Exception) {
             val message = if (e is IllegalStateException || e is IllegalArgumentException) e.message else null
@@ -400,8 +421,9 @@ class MainActivity : FlutterActivity() {
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null || ScreenTime.allowedDuringTimeout(this) != null) result.success(false)
         else run(result) {
-            queue.submit(uri, name)
+            val id = queue.submit(uri, name)
             if (name != null && sharedPackage == name) sharedPackage = ""
+            if (installer.tryUpdate(id)) return@run "updating"
             PlaySyncJob.refresh(applicationContext)
             true
         }
@@ -413,6 +435,7 @@ class MainActivity : FlutterActivity() {
         return mapOf(
             "configured" to auth.configured, "admin" to admin, "parent" to parent,
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
+            "deviceWarning" to if (admin && policy.owner) policy.deviceWarning() else "",
             "autoUpdates" to policy.automaticUpdates.allowed,
             "managedUpdates" to updates,
             "appUpdate" to if (updates) ManagedUpdate.snapshot(this) else emptyMap<String, Any>(),

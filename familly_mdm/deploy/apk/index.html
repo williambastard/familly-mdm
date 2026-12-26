@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Installer Familly MDM sur Android</title>
+  <meta name="theme-color" content="#f4f6f2">
+  <title>Familly MDM · Téléchargements pour les parents sur iPhone et Android</title>
   <style>
     * { box-sizing: border-box }
     :root {
@@ -15,117 +16,169 @@
       font: 100%/1.55 system-ui, sans-serif;
     }
     body { margin: auto; max-width: 70rem; padding: 0 clamp(1rem, 4vw, 3rem) 2rem }
-    header, footer, .download { display: flex; align-items: center; gap: .75rem }
-    header {
-      padding: clamp(1.25rem, 4vw, 2.5rem) 0;
-      font-size: 1.35rem;
-      font-weight: 800;
-      letter-spacing: -.04em;
-    }
-    header, h2, strong, a { color: var(--forest) }
-    header svg { border-radius: 27% }
-    main { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1.5rem }
-    section, .release { padding: clamp(1.25rem, 3vw, 2.25rem); border-radius: 1.5rem }
-    section { background: white; border: 1px solid var(--border) }
-    .release { background: var(--forest); color: white }
+    header, footer, .brand, .platform, .download { display: flex; align-items: center; gap: .75rem }
+    header, footer { flex-wrap: wrap; justify-content: space-between; font-size: .92rem }
+    header { padding: clamp(1.25rem, 4vw, 2rem) 0; border-bottom: 1px solid var(--border) }
+    header a { font-weight: 600 }
+    .brand { font-size: 1.35rem; font-weight: 800; letter-spacing: -.04em }
+    .brand svg { border-radius: 27% }
+    header, h1, h2, strong, summary, a { color: var(--forest) }
     h1, h2, p { margin: 0 }
     h1, h2 { line-height: 1.15; letter-spacing: -.035em; text-wrap: balance }
-    h1 { margin: .65rem 0 1rem; font-size: clamp(2rem, 4vw, 2.9rem) }
-    h2 { font-size: 1.35rem }
-    h2 + p { margin-top: .65rem }
-    .platform { color: var(--mint); font-weight: 650 }
-    .version { color: #e0eee9; overflow-wrap: anywhere }
+    h1 { margin: clamp(1.5rem, 4vw, 2.5rem) 0 .6rem; font-size: clamp(1.9rem, 4vw, 2.75rem) }
+    h2 { font-size: 1.5rem }
     a { text-underline-offset: .25em }
-    a:focus-visible { outline: 3px solid #1661b7; outline-offset: 5px }
+    a:focus-visible, summary:focus-visible { outline: 3px solid #1661b7; outline-offset: 4px }
+    .downloads, .child { display: grid; gap: 1.25rem; margin-top: 1.6rem }
+    .downloads { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    .release, .child { padding: clamp(1.25rem, 3vw, 2rem); border-radius: 1.4rem }
+    .release { display: flex; flex-direction: column; background: var(--forest); color: #e0eee9 }
+    .platform { gap: 1rem; margin-bottom: 1.2rem }
+    .platform svg { flex: none; width: 3rem; height: 3rem; fill: var(--mint) }
+    .platform h2 { font-size: 1.7rem; color: white; margin-bottom: .2rem }
+    .platform p { font-size: .92rem; color: var(--mint) }
+    .release strong, .release p a { color: white }
+    .release a:focus-visible { outline-color: white }
+    .release > p { margin-bottom: 1.4rem }
     .download {
       justify-content: center;
-      margin-top: 1.65rem;
+      margin-top: auto;
       background: var(--mint);
-      padding: 1rem;
+      padding: .95rem .65rem;
       border-radius: .9rem;
       font-weight: 750;
+      text-align: center;
       text-decoration: none;
     }
+    .download svg { flex: none }
     .download:hover { background: #abefbb }
-    .download:focus-visible { outline-color: white }
-    .instructions { padding: 1.8rem clamp(.25rem, 2vw, 1.6rem) 0 }
-    .instructions h2:not(:first-child) { margin-top: 1.6rem }
-    .qr { display: block; width: min(100%, 17rem); margin: 1.25rem auto }
-    .qr img { display: block; height: auto; width: 100%; image-rendering: pixelated }
-    .warning { background: #fff1df; color: #69380d; border-radius: .8rem; padding: 1rem; margin-top: 1.25rem }
-    footer {
-      border-top: 1px solid var(--border);
-      margin-top: 2rem;
-      padding-top: 1.25rem;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      font-size: .9rem;
+    .help { padding: .65rem clamp(.25rem, 2vw, 1rem) 0 }
+    details { padding: 1rem 0; border-bottom: 1px solid var(--border) }
+    summary { font-weight: 700; cursor: pointer }
+    summary::marker { color: #35735f }
+    details p, .child p { margin-top: .65rem }
+    .child {
+      background: white;
+      border: 1px solid var(--border);
+      grid-template-columns: minmax(0, 1fr) min(32%, 17rem);
+      align-items: center;
+      scroll-margin-top: 1rem;
     }
-    code { display: block; overflow-wrap: anywhere; user-select: all; margin-top: .25rem }
-    @media (max-width: 50rem) {
-      main { grid-template-columns: minmax(0, 1fr) }
+    .qr { width: min(100%, 17rem); margin: auto }
+    .qr img { display: block; height: auto; width: 100%; image-rendering: pixelated }
+    .warning { background: #fff1df; color: #69380d; border-radius: .8rem; padding: .85rem 1rem }
+    footer { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--border) }
+    code { overflow-wrap: anywhere; user-select: all }
+    footer code { display: block; margin-top: .25rem }
+    @media (max-width: 47rem) {
       body { max-width: 36rem }
+      .downloads, .child { grid-template-columns: minmax(0, 1fr); gap: 1rem }
+      .platform, .release > p { margin-bottom: 1rem }
+      .brand { font-size: 1.1rem; gap: .55rem }
+      .brand svg { width: 2.25rem; height: 2.25rem }
+      header { font-size: .85rem }
     }
   </style>
 </head>
 <body>
   <header>
-    <svg viewBox="0 0 96 96" width="46" height="46" aria-hidden="true">
-      <path fill="#173D38" d="M0,0h96v96h-96z"/>
-      <path fill="#BCF2CA" d="M48,16L75,27V47Q75,68 48,81Q21,68 21,47V27Z"/>
-      <path fill="#173D38" d="M32,45L48,32L64,45V60H53V49H43V60H32Z"/>
-    </svg>
-    Familly MDM
+    <div class="brand">
+      <svg viewBox="0 0 96 96" width="46" height="46" aria-hidden="true">
+        <path fill="#173D38" d="M0,0h96v96h-96z"/>
+        <path fill="#BCF2CA" d="M48,16L75,27V47Q75,68 48,81Q21,68 21,47V27Z"/>
+        <path fill="#173D38" d="M32,45L48,32L64,45V60H53V49H43V60H32Z"/>
+      </svg>
+      Familly MDM
+    </div>
+    <a href="#enfant">Téléphone de l’enfant ↓</a>
   </header>
   <main>
-    <div>
-      <div class="release">
-        <p class="platform">Android 10 ou version ultérieure</p>
-        <h1>Installer Familly MDM</h1>
-        <p class="version">Version {{VERSION_NAME}} ({{VERSION_CODE}}) · {{SIZE_MIB}} Mio</p>
+    <h1>Installer l’application parent</h1>
+    <p>Choisissez votre téléphone pour recevoir les demandes de votre enfant et y répondre.</p>
+    <div class="downloads">
+      <section class="release" aria-labelledby="android">
+        <div class="platform">
+          <svg viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M2 36a22 22 0 0 1 44 0H2Z"/>
+            <path d="M15 19 9 9m24 10 6-10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+            <g fill="#143e37"><circle cx="14" cy="27" r="2"/><circle cx="34" cy="27" r="2"/></g>
+          </svg>
+          <div>
+            <h2 id="android">Android</h2>
+            <p>Familly MDM · Android 10 ou plus</p>
+          </div>
+        </div>
+        <p>Ouvrez l’APK dans <strong>Téléchargements</strong>, touchez <strong>Installer</strong>
+          puis choisissez <strong>Parent</strong> au premier lancement.</p>
         <a class="download" href="/familly-mdm.apk" download>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
           </svg>
-          Télécharger l’APK
+          Télécharger l’APK · {{SIZE_MIB}} Mio
         </a>
-      </div>
-      <div class="instructions">
-        <h2>Sur le téléphone du parent</h2>
-        <p>Les deux téléphones utilisent le même APK. Sur le vôtre, ouvrez l’APK dans
-          <strong>Téléchargements</strong> et touchez <strong>Installer</strong>.
-          Choisissez <strong>Parent</strong>, créez votre compte puis touchez <strong>Associer un téléphone</strong>.</p>
-        <p style="margin-top: .75rem">Si vous voyez <strong>Mode limité</strong> et
-          <strong>Demander une application</strong>, déverrouillez <strong>Espace parent</strong>.
-          Dans <strong>Réglages</strong>, choisissez <strong>Passer en mode Parent</strong> et confirmez.
-          Cette option est réservée aux téléphones sans gestion complète.</p>
-        <h2>Mettre à jour Familly MDM</h2>
-        <p><strong>Sur le téléphone du parent</strong>, téléchargez et ouvrez le nouvel APK,
-          puis touchez <strong>Mettre à jour</strong>.</p>
-        <p style="margin-top: .75rem"><strong>Sur le téléphone géré de l’enfant</strong>,
-          la version signée publiée via Coolify vérifie périodiquement si une mise à jour
-          est disponible et l’installe automatiquement. Gardez le téléphone connecté à Internet
-          et l’option <strong>Contrôler les installations</strong> activée.</p>
-      </div>
+      </section>
+      <section class="release" aria-labelledby="iphone">
+        <div class="platform">
+          <svg viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M25 12C24 7 28 2 34 1c.3 5-3.5 10.5-9 11ZM41 17c-7 4-7 14 1 17-2 5-6 12-10 12-3 0-5-2-8-2s-6 2-8 2C10 46 3 32 5 23c1-7 6-11 12-11 3 0 6 2 8 2s5-2 9-2c3 0 6 2 7 5Z"/>
+          </svg>
+          <div>
+            <h2 id="iphone">iPhone</h2>
+            <p>Familly Parent · iOS 15 ou plus</p>
+          </div>
+        </div>
+        <p>{{IOS_INSTRUCTIONS}}</p>
+        <a class="download" href="{{IOS_URL}}">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+          {{IOS_LABEL}}
+        </a>
+      </section>
     </div>
-    <section aria-labelledby="enfant">
-      <h2 id="enfant">Configurer le téléphone de l’enfant</h2>
-      <p>Ce QR code est réservé à la configuration initiale d’un appareil neuf ou déjà réinitialisé.</p>
+    <div class="help">
+      <details open>
+        <summary>Associer les deux téléphones</summary>
+        <p>Créez votre mot de passe, puis touchez <strong>Associer un téléphone</strong>.
+          Sur l’Android de l’enfant, ouvrez <strong>Espace parent → Réglages → Code d’association</strong>.
+          Scannez ce code avec votre téléphone ou saisissez-le dans l’application.</p>
+      </details>
+      <details>
+        <summary>Mon Android affiche « Demander une application »</summary>
+        <p>Le même APK sert aux deux rôles. Si vous voyez <strong>Mode limité</strong>,
+          déverrouillez <strong>Espace parent</strong>. Dans <strong>Réglages</strong>,
+          choisissez <strong>Passer en mode Parent</strong> et confirmez.
+          Cette option est réservée aux téléphones sans gestion complète.</p>
+      </details>
+      <details>
+        <summary>Mettre à jour Familly MDM sur Android</summary>
+        <p>Sur votre téléphone, ouvrez le nouvel APK puis touchez <strong>Mettre à jour</strong>.
+          Sur l’Android entièrement géré de l’enfant, les mises à jour sont automatiques.
+          Gardez le téléphone connecté à Internet et <strong>Contrôler les installations</strong> activé.</p>
+      </details>
+    </div>
+    <section class="child" id="enfant" aria-labelledby="configuration">
+      <div>
+        <h2 id="configuration">Configurer l’Android de l’enfant</h2>
+        <p>Ce QR code sert uniquement à configurer un appareil neuf ou déjà réinitialisé.
+          Pour associer les téléphones, utilisez le code affiché dans l’application.</p>
+        <p>Affichez cette page sur un autre écran. Sur le téléphone de l’enfant, touchez
+          <strong>six fois au même endroit</strong> sur l’écran de bienvenue Android.
+          Scannez le QR code et créez vous-même le compte administrateur.</p>
+        <p class="warning">Une réinitialisation efface les données du téléphone.
+          Sauvegardez-les avant toute réinitialisation.</p>
+      </div>
       <a class="qr" href="/provision.png">
         <img src="/provision.png" width="320" height="320"
              alt="Agrandir le QR code de configuration initiale de Familly MDM">
       </a>
-      <p>Affichez cette page sur un autre écran. Sur le téléphone de l’enfant, touchez
-        <strong>six fois au même endroit</strong> sur l’écran de bienvenue Android.
-        Scannez le QR code et créez vous-même le compte administrateur.</p>
-      <p class="warning">Une réinitialisation efface les données du téléphone.
-        Sauvegardez-les avant toute réinitialisation.</p>
     </section>
   </main>
   <footer>
-    <p>Empreinte SHA-256 de l’APK <code>{{SHA256}}</code></p>
-    <a href="/version.json">Détails de la version (JSON)</a>
+    <p>APK Android · Version {{VERSION_NAME}} ({{VERSION_CODE}}) · SHA-256 <code>{{SHA256}}</code></p>
+    <a href="/version.json">Détails de la version Android (JSON)</a>
   </footer>
 </body>
 </html>

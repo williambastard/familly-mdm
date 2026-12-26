@@ -27,6 +27,7 @@ android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 tool/**
 !tool/provision.py
 !tool/publish_apk.py
+!tool/parent_downloads.py
 !tool/publish_exercises.py
 !tool/exercise_bank.py
 !tool/lessons/
@@ -52,3 +53,4 @@ relay/**
 **/*.pem
 **/*.key
 **/*.apk
+**/*.ipa

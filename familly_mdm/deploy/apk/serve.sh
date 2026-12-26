@@ -2,6 +2,8 @@
 set -eu
 
 caddy=(/usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile)
+FAMILLY_IPA_ROUTE=$(python -EBs /app/parent_downloads.py)
+export FAMILLY_IPA_ROUTE
 export FAMILLY_RELAY_UPSTREAM="${FAMILLY_RELAY_UPSTREAM:-127.0.0.1:8081}"
 if [[ "$FAMILLY_RELAY_UPSTREAM" != 127.0.0.1:8081 ]]; then
     # Docker Compose fournit déjà son propre conteneur de relais.

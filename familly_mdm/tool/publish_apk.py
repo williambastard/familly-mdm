@@ -3,7 +3,6 @@
 import argparse
 import base64
 import hashlib
-import html
 import json
 import os
 import re
@@ -12,6 +11,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from parent_downloads import render_page
 from provision import payload
 
 PACKAGE = "org.familly.mdm"
@@ -73,11 +73,7 @@ def publish(unsigned: Path, version: int, secrets: Path, output: Path) -> None:
             "downloadUrl": f"{origin}/{filename}",
         }
         qr = payload(apk, metadata["downloadUrl"])
-        page = (TEMPLATE.read_text(encoding="utf-8")
-                .replace("{{VERSION_NAME}}", html.escape(name))
-                .replace("{{VERSION_CODE}}", str(version))
-                .replace("{{SIZE_MIB}}", f"{size / 1024**2:.1f}".replace(".", ","))
-                .replace("{{SHA256}}", digest))
+        page = render_page(TEMPLATE, metadata)
         output.mkdir()
         # /tmp est un tmpfs pendant la signature, le résultat est copié hors du montage.
         shutil.copyfile(apk, output / filename)

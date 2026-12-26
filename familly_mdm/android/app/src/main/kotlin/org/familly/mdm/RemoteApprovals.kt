@@ -169,31 +169,33 @@ internal class RemoteApprovals(private val context: Context) {
         applyDecisions(link, answers, queue.list(), installer::decide)
     }
 
+    private var lastReceipt: DeviceAccess? = null
+
+    private fun reportAccess(link: FamilyLink, access: DeviceAccess) {
+        relay.put(link.channel, "requests", DeviceAccess.MESSAGE_ID,
+            link.deviceAccess(access, receipt = true), link.relayCredential)
+        lastReceipt = access
+    }
+
     // Access commands must also work with an empty install queue and while in lock task mode.
     fun applyAccess(link: FamilyLink, answers: List<String>) {
         if (!ScreenTime.managed(context)) return
         val command = link.latestAccess(answers) ?: return
         ScreenTime.updateAccess(context, command)
         val access = ScreenTime.sample(context).access
-        if (access.version == 0L || lastReceipt == access) return
-        relay.put(link.channel, "requests", DeviceAccess.MESSAGE_ID,
-            link.deviceAccess(access, receipt = true), link.relayCredential)
-        lastReceipt = access
+        if (lastReceipt != access) reportAccess(link, access)
     }
 
-    private var lastReceipt: DeviceAccess? = null
-
-    fun restoreAccess() {
+    fun restoreAccess(): String {
         check(ScreenTime.managed(context))
         val access = ScreenTime.sample(context).access
-        if (!access.blocked) return
+        if (!access.blocked) return "Le blocage est déjà levé."
         val restored = access.next(false)
         ScreenTime.updateAccess(context, restored)
-        if (linked && relay.configured) {
-            val link = local()
-            relay.put(link.channel, "requests", DeviceAccess.MESSAGE_ID,
-                link.deviceAccess(restored, receipt = true), link.relayCredential)
+        if (linked && relay.configured && runCatching { reportAccess(local(), restored) }.isFailure) {
+            return "Blocage levé sur ce téléphone. Confirmation en attente de connexion."
         }
+        return "Blocage parental levé."
     }
 
     private var lastUpdatesReport: AutomaticUpdates? = null
@@ -222,8 +224,8 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(requestsOnly: Boolean = false) {
         val link = local()
         val answers = relay.get(link.channel, "answers", link.relayCredential)
-        applyUpdates(link, answers, report = requestsOnly)
         applyAccess(link, answers)
+        applyUpdates(link, answers, report = requestsOnly)
         if (!requestsOnly) {
             val familyPolicy = FamilyPolicy(context)
             if (familyPolicy.owner) {

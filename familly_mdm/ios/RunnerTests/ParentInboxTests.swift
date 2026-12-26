@@ -64,6 +64,49 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertEqual(inbox.children[1]["accessPending"] as? Bool, true)
   }
 
+  func testAutomaticUpdatesAreIndependentAndPersistUntilAndroidConfirms() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Alice", code: code)
+    XCTAssertEqual(inbox.children[0]["autoUpdates"] as? Bool, true)
+    XCTAssertThrowsError(try inbox.setChildUpdates(channel: "unknown", allowed: false))
+    try inbox.setChildUpdates(channel: channel, allowed: false)
+    let restored = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    inbox = restored
+    let command = try XCTUnwrap(inbox.updatesCommand(channel: channel))
+    XCTAssertEqual(command.id, "ad000000000000000000000000000001")
+    XCTAssertNil(try inbox.deviceSettingsCommand(channel: channel))
+    XCTAssertTrue(try inbox.syncUpdates(channel: channel, answers: [token]).retry)
+    XCTAssertFalse(try inbox.syncUpdates(channel: channel, answers: [command.message]).retry)
+    XCTAssertEqual(inbox.children[0]["autoUpdatesPending"] as? Bool, true)
+    XCTAssertEqual(inbox.children[0]["autoUpdates"] as? Bool, false)
+
+    let key = SymmetricKey(data: Data(0...15))
+    var payload = String(command.message.dropFirst(36)).replacingOccurrences(of: "-", with: "+")
+      .replacingOccurrences(of: "_", with: "/")
+    while !payload.count.isMultiple(of: 4) { payload.append("=") }
+    let box = try AES.GCM.SealedBox(combined: XCTUnwrap(Data(base64Encoded: payload)))
+    let data = try AES.GCM.open(box, using: key,
+      authenticating: Data("familly/1/\(channel)/automatic-updates".utf8))
+    let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(row["allowed"] as? Bool, false)
+    let version = try XCTUnwrap(row["version"] as? Int64)
+    let time: [String: Any] = ["minutes": 30, "numbers": [], "level": 1, "bonus": 0, "repeat": false]
+    let report = try JSONSerialization.data(withJSONObject: [
+      "protected": true, "time": time, "autoUpdates": false, "autoUpdatesVersion": version,
+    ])
+    let receipt = try AES.GCM.seal(report, using: key,
+      authenticating: Data("familly/1/\(channel)/device-state".utf8))
+    let message = "F1.\(channel)." + (try XCTUnwrap(receipt.combined)).base64EncodedString()
+      .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "=", with: "")
+    XCTAssertTrue(try inbox.receiveDeviceState(message))
+    XCTAssertNil(try inbox.updatesCommand(channel: channel))
+    try inbox.setChildUpdates(channel: channel, allowed: true)
+    XCTAssertFalse(try inbox.receiveDeviceState(message))
+    XCTAssertEqual(inbox.children[0]["autoUpdatesPending"] as? Bool, true)
+    XCTAssertEqual(inbox.children[0]["autoUpdates"] as? Bool, true)
+  }
+
   func testAndroidRequestAndBothAnswers() throws {
     for approve in [false, true] {
       var inbox = ParentInbox()

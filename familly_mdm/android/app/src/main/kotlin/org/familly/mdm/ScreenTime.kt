@@ -78,7 +78,8 @@ internal object ScreenTime {
     @Synchronized
     fun sample(context: Context, pause: Boolean = false): TimeBudget {
         val prior = read(prefs(context))
-        val active = !pause && interactive(context) && MainActivity.foreground?.parentSession != true
+        val active = !pause && interactive(context) && MainActivity.foreground?.parentSession != true &&
+            !ScreenTimeService.configuring
         val budget = prior.tick(
             System.currentTimeMillis(), SystemClock.elapsedRealtime(),
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),

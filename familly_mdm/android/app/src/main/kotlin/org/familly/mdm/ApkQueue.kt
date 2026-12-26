@@ -16,10 +16,10 @@ import java.util.UUID
 class ApkQueue(private val context: Context) {
     private val store = ApkStore(File(context.noBackupFilesDir, "requests"))
 
-    fun submit(uri: Uri, expectedPackage: String? = null) {
+    fun submit(uri: Uri, expectedPackage: String? = null): String {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Sélectionnez un fichier APK." }
         try {
-            store.submit({
+            return store.submit({
                 checkNotNull(context.contentResolver.openInputStream(uri)) {
                     "Impossible d’ouvrir ce fichier."
                 }
@@ -181,6 +181,7 @@ internal class ApkStore(private val directory: File) {
                 }) { "Une demande est déjà en cours pour cette application." }
                 save(listOf(request) + rows)
             }
+            id
         } catch (e: Exception) {
             file.delete()
             throw e

@@ -9,6 +9,21 @@ import org.junit.Test
 class InitialCleanupTest {
     private val essential = setOf("org.familly.mdm", "org.example.calls", "org.example.keyboard")
 
+    @Test fun keepsPhotosGalleryAndCameraEvenWhenDownloadedOrClassifiedAsVideo() {
+        for (name in listOf("com.google.android.apps.photos", "com.google.android.apps.photosgo",
+            "com.android.gallery3d", "com.sec.android.gallery3d", "com.miui.gallery",
+            "com.android.camera2", "com.google.android.GoogleCamera")) {
+            for (flags in listOf(0, ApplicationInfo.FLAG_SYSTEM, ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) {
+                for (visible in listOf(true, false)) {
+                    assertEquals(name, CleanupAction.KEEP,
+                        cleanupAction(name, flags, ApplicationInfo.CATEGORY_VIDEO, visible, essential))
+                }
+            }
+        }
+        assertEquals(CleanupAction.REMOVE, cleanupAction("com.google.android.apps.photos.fake",
+            0, ApplicationInfo.CATEGORY_IMAGE, true, essential))
+    }
+
     @Test fun neverRemovesPlayStoreOrEssentialApps() {
         for (name in essential + "com.android.vending") {
             for (flags in listOf(0, ApplicationInfo.FLAG_SYSTEM, ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) {

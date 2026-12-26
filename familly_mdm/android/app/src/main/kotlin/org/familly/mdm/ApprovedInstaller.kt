@@ -4,10 +4,13 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import java.io.File
 
 class ApprovedInstaller(private val context: Context) {
     private val queue = ApkQueue(context)
@@ -43,8 +46,45 @@ class ApprovedInstaller(private val context: Context) {
             queue.transition(id, "pending", "failed", "Fichier absent ou modifié.")
             throw e
         }
+        install(id, request["packageName"] as String, apk, policy)
+    }
+
+    private fun PackageInfo.identity() = UpdateIdentity(packageName, longVersionCode,
+        signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }.toSet())
+
+    @Suppress("DEPRECATION")
+    private fun current(name: String): UpdateIdentity? = try {
+        val info = context.packageManager.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES)
+        val app = info.applicationInfo
+        if (app != null && app.enabled && app.flags and ApplicationInfo.FLAG_INSTALLED != 0)
+            info.identity() else null
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    /** Only the newly imported private snapshot is eligible. A Play link, an
+     * older request or a matching package name alone never authorize an APK. */
+    @Suppress("DEPRECATION")
+    fun tryUpdate(id: String): Boolean {
+        val policy = FamilyPolicy(context)
+        if (!policy.guarded || !policy.automaticUpdates.allowed) return false
+        val row = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" &&
+            it["source"] != "play" } ?: return false
+        val name = row["packageName"] as String
+        if (name == context.packageName) return false
+        val installed = current(name) ?: return false
+        val apk = queue.verifiedFile(id)
+        val candidate = context.packageManager.getPackageArchiveInfo(
+            apk.path, PackageManager.GET_SIGNING_CERTIFICATES)?.identity() ?: return false
+        if (!policy.automaticUpdates.permitsApk(installed, candidate)) return false
+        install(id, name, apk, policy, candidate)
+        return true
+    }
+
+    private fun install(id: String, name: String, apk: File, policy: FamilyPolicy,
+                        update: UpdateIdentity? = null) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(request["packageName"] as String)
+        params.setAppPackageName(name)
         params.setSize(apk.length())
         params.setInstallReason(PackageManager.INSTALL_REASON_POLICY)
         if (Build.VERSION.SDK_INT >= 31) {
@@ -67,6 +107,7 @@ class ApprovedInstaller(private val context: Context) {
                 val result = PendingIntent.getBroadcast(context, sessionId, callback,
                     mutable or PendingIntent.FLAG_UPDATE_CURRENT)
                 check(policy.guarded)
+                if (update != null) check(policy.automaticUpdates.permitsApk(current(name), update))
                 session.commit(result.intentSender)
             }
         } catch (e: Exception) {

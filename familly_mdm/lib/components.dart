@@ -263,7 +263,7 @@ class _EntryFormState extends State<EntryForm> {
           child: SwitchListTile(
             title: const Text('Nettoyer ce téléphone'),
             subtitle: const Text(
-              'À la création du compte, les applications utilisateur et leurs données seront supprimées définitivement. Le Play Store et les composants indispensables resteront disponibles. Certaines applications préinstallées seront masquées.',
+              'Les applications non indispensables et leurs données seront supprimées définitivement. Le Play Store, la galerie et l’appareil photo seront conservés. Certaines applications préinstallées seront masquées.',
             ),
             value: cleanup,
             onChanged: (v) => setState(() => cleanup = v),

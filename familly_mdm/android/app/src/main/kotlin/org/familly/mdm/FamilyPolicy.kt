@@ -15,14 +15,20 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.os.UserManager
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import android.util.Log
 
 // Opening the store or allowing installations must never unlock the phone's settings.
+private val permanentRestrictions = mapOf(
+    UserManager.DISALLOW_FACTORY_RESET to "réinitialisation d’usine",
+    UserManager.DISALLOW_NETWORK_RESET to "réinitialisation du réseau",
+    UserManager.DISALLOW_AIRPLANE_MODE to "mode avion",
+    UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS to "réglages des données mobiles",
+)
+
 internal fun managedRestrictions(installationsBlocked: Boolean, debug: Boolean, sdk: Int) = buildMap {
-    put(UserManager.DISALLOW_FACTORY_RESET, true)
-    put(UserManager.DISALLOW_NETWORK_RESET, true)
-    put(UserManager.DISALLOW_AIRPLANE_MODE, true)
-    put(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, true)
+    for (key in permanentRestrictions.keys) put(key, true)
     put(UserManager.DISALLOW_INSTALL_APPS, installationsBlocked)
     put(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, installationsBlocked)
     put(UserManager.DISALLOW_ADD_USER, installationsBlocked)
@@ -93,6 +99,19 @@ class FamilyPolicy(private val context: Context) {
 
     private fun requireOwner() = check(owner) {
         "Android doit désigner Familly MDM comme propriétaire de l’appareil."
+    }
+
+    internal fun deviceWarning(): String {
+        requireOwner()
+        val missing = permanentRestrictions.filterKeys { !users.hasUserRestriction(it) }.values
+        val dataOff = runCatching {
+            SubscriptionManager.isValidSubscriptionId(SubscriptionManager.getDefaultDataSubscriptionId()) &&
+                context.getSystemService(TelephonyManager::class.java)?.isDataEnabled == false
+        }.getOrDefault(false)
+        return listOfNotNull(
+            if (missing.isEmpty()) null else "Restrictions inactives • ${missing.joinToString()}.",
+            if (!dataOff) null else "Les données mobiles sont désactivées. Vérifiez la connexion avant de confier le téléphone.",
+        ).joinToString("\n")
     }
 
     fun restore() {
@@ -175,15 +194,18 @@ class FamilyPolicy(private val context: Context) {
             val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
             if (app.flags and ApplicationInfo.FLAG_SYSTEM == 0 &&
                 pm.getInstallerPackageName(name) != PlayStore.STORE) return@synchronized false
-            if (dpm.isApplicationHidden(admin, name) && InitialCleanup(context).wasHidden(name)) {
+            val cleanup = InitialCleanup(context)
+            if (cleanup.wasHidden(name) && dpm.isApplicationHidden(admin, name)) {
                 if (!dpm.setApplicationHidden(admin, name, false)) return@synchronized false
             } else if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
                 val restored = withInstallPermission { dpm.installExistingPackage(admin, name) }
                 if (!restored) return@synchronized false
             }
             val installed = pm.getApplicationInfo(name, 0)
-            installed.enabled && installed.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
+            val available = installed.enabled && installed.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
                 !dpm.isApplicationHidden(admin, name)
+            if (available) cleanup.markRestored(name)
+            available
         } catch (_: PackageManager.NameNotFoundException) {
             false
         } catch (e: RuntimeException) {

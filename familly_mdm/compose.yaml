@@ -13,6 +13,9 @@ services:
         condition: service_started
     environment:
       FAMILLY_RELAY_UPSTREAM: familly-relay:8080
+      FAMILLY_IOS_PASSWORD_HASH: ${FAMILLY_IOS_PASSWORD_HASH:-}
+    volumes:
+      - ./build/ios/parent:/srv/ios:ro
     expose:
       - "8080"
 

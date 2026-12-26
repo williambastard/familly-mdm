@@ -5,6 +5,7 @@ import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
@@ -15,6 +16,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import kotlin.math.min
@@ -24,8 +26,42 @@ class ScreenTimeService : Service() {
     companion object {
         private const val CHANNEL = "screen_time"
         private const val TAG = "FamillyTime"
+        @Volatile private var running: ScreenTimeService? = null
+        internal val configuring get() = running?.configuration != null
         @Volatile internal var warning: String = ""
             private set
+
+        // Only the foreground activity can request this on the main thread. Nothing in
+        // a service restart, intent or remote message can open a configuration session.
+        internal fun openConfiguration(activity: MainActivity, launch: () -> Unit) {
+            check(MainActivity.foreground === activity && activity.parentSession &&
+                ScreenTime.managed(activity) && ScreenTime.interactive(activity)) {
+                "Déverrouillez l’espace parent sur le téléphone géré."
+            }
+            val service = checkNotNull(running) { "Compteur indisponible. Rouvrez Familly MDM." }
+            check(!configuring) { "Configuration déjà en cours." }
+            val access = ScreenTime.sample(activity, pause = true).access
+            service.configuration = ParentConfiguration(SystemClock.elapsedRealtime(), access)
+            try {
+                // Release lock task synchronously, before asking Android to open another app.
+                service.update()
+                check(configuring && activity.parentSession &&
+                    service.activities.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE) {
+                    "Android n’a pas autorisé la sortie du mode kiosque."
+                }
+                launch()
+            } catch (e: RuntimeException) {
+                endConfiguration()
+                throw e
+            }
+        }
+
+        internal fun endConfiguration() {
+            val service = running ?: return
+            if (service.configuration == null) return
+            service.configuration = null
+            service.update()
+        }
 
         fun refresh(context: Context) {
             if (!ScreenTime.managed(context)) return
@@ -43,6 +79,8 @@ class ScreenTimeService : Service() {
     private val policy by lazy { getSystemService(DevicePolicyManager::class.java) }
     private val activities by lazy { getSystemService(ActivityManager::class.java) }
     private val installations by lazy { FamilyPolicy(applicationContext) }
+    @Volatile private var configuration: ParentConfiguration? = null
+    private var wasConfiguring = false
     private var locked: Boolean? = null
     private var accessBlocked: Boolean? = null
     private var lastFilter: Boolean? = null
@@ -84,12 +122,7 @@ class ScreenTimeService : Service() {
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, "Temps d’écran", NotificationManager.IMPORTANCE_LOW)
         )
-        startForeground(7102, Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_family)
-            .setContentTitle("Temps d’écran familial")
-            .setContentText("Le compteur suit le temps passé sur le téléphone déverrouillé.")
-            .setOngoing(true)
-            .build())
+        startForeground(7102, notification(0))
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -105,10 +138,34 @@ class ScreenTimeService : Service() {
         val added = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(packages, added, RECEIVER_NOT_EXPORTED)
         else registerReceiver(packages, added)
+        running = this
         // Resume waiting for pending approvals after a reboot or process restart.
         val context = applicationContext
         MainActivity.worker.execute { PlaySyncJob.refresh(context) }
     }
+
+    private fun notification(remaining: Long): Notification = Notification.Builder(this, CHANNEL)
+        .setSmallIcon(R.drawable.ic_family)
+        .setOnlyAlertOnce(true)
+        .setOngoing(true)
+        .apply {
+            if (remaining > 0) {
+                setContentTitle("Configuration par le parent")
+                setContentText("Touchez pour terminer et revenir dans Familly.")
+                setWhen(System.currentTimeMillis() + remaining)
+                setUsesChronometer(true)
+                setChronometerCountDown(true)
+                setContentIntent(PendingIntent.getActivity(this@ScreenTimeService, 0,
+                    familyIntent(), PendingIntent.FLAG_IMMUTABLE))
+            } else {
+                setContentTitle("Temps d’écran familial")
+                setContentText("Le compteur suit le temps passé sur le téléphone déverrouillé.")
+            }
+        }.build()
+
+    private fun familyIntent() = Intent(this, MainActivity::class.java).addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+    )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (ScreenTime.managed(this)) updateStores()
@@ -117,6 +174,8 @@ class ScreenTimeService : Service() {
     }
 
     override fun onDestroy() {
+        endConfiguration()
+        running = null
         updateStores(close = true)
         handler.removeCallbacks(wake)
         unregisterReceiver(packages)
@@ -131,9 +190,17 @@ class ScreenTimeService : Service() {
             return
         }
         try {
-            val b = ScreenTime.sample(this, pause)
+            val interactive = !pause && ScreenTime.interactive(this)
+            var b = ScreenTime.sample(this, pause)
+            val remaining = configuration?.remaining(SystemClock.elapsedRealtime(), interactive, b.access) ?: 0L
+            if (configuration != null && remaining == 0L) {
+                configuration = null
+                b = ScreenTime.sample(this, pause)
+            }
+            val kiosk = b.locked && !configuring
             val filter = b.locked && TimeoutCalls.hasFilter(this)
-            val transition = b.locked != locked || b.access.blocked != accessBlocked || filter != lastFilter
+            val transition = b.locked != locked || b.access.blocked != accessBlocked || filter != lastFilter ||
+                wasConfiguring != configuring
             if (transition || warning.isNotEmpty()) {
                 val oldWarning = warning
                 // A policy rejected by one manufacturer must not disable the other protections.
@@ -148,8 +215,14 @@ class ScreenTimeService : Service() {
                 }
                 applyPolicy("heure") { restriction(UserManager.DISALLOW_CONFIG_DATE_TIME, true) }
                 applyPolicy("appels") { TimeoutCalls.enforce(this, b.locked) }
-                applyPolicy("superpositions") { restriction(UserManager.DISALLOW_CREATE_WINDOWS, b.locked) }
-                applyPolicy("verrouillage") { configureKiosk(b.locked) }
+                applyPolicy("superpositions") { restriction(UserManager.DISALLOW_CREATE_WINDOWS, kiosk) }
+                applyPolicy("verrouillage") { configureKiosk(kiosk) }
+                if (wasConfiguring != configuring) {
+                    applyPolicy("notification") {
+                        getSystemService(NotificationManager::class.java).notify(7102, notification(remaining))
+                    }
+                    wasConfiguring = configuring
+                }
                 warning = if (failures.isEmpty()) "" else "Restrictions refusées par Android • ${failures.joinToString()}."
                 locked = b.locked
                 accessBlocked = b.access.blocked
@@ -157,22 +230,20 @@ class ScreenTimeService : Service() {
                 if (transition || warning != oldWarning) MainActivity.foreground?.timeChanged()
             }
 
-            val interactive = !pause && ScreenTime.interactive(this)
-            if (b.locked && interactive && activities.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
+            if (kiosk && interactive && activities.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
                 val current = MainActivity.foreground
                 if (current != null) {
                     if (policy.isLockTaskPermitted(packageName)) current.startLockTask()
                 } else {
                     val options = ActivityOptions.makeBasic().setLockTaskEnabled(policy.isLockTaskPermitted(packageName))
-                    startActivity(Intent(this, MainActivity::class.java).addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    ), options.toBundle())
+                    startActivity(familyIntent(), options.toBundle())
                 }
             }
 
             // SCREEN_ON may precede the dismissal of a non-secure keyguard.
             if (!pause && getSystemService(android.os.PowerManager::class.java).isInteractive) {
                 val deadline = when {
+                    remaining > 0 -> remaining
                     b.access.blocked -> 2_000L
                     b.locked -> b.renewAt - System.currentTimeMillis()
                     b.runningSince >= 0 -> min(b.remaining, b.renewAt - System.currentTimeMillis())

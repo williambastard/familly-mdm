@@ -13,7 +13,14 @@ internal data class AutomaticUpdates(val version: Long = 0, val allowed: Boolean
     fun permitsStoreUpdates(protected: Boolean, interactive: Boolean, charging: Boolean) =
         allowed && protected && !interactive && charging
 
+    fun permitsApk(current: UpdateIdentity?, candidate: UpdateIdentity): Boolean =
+        allowed && current != null && current.name == candidate.name &&
+            current.version < candidate.version && current.signers.isNotEmpty() &&
+            current.signers == candidate.signers
+
     companion object {
         const val MESSAGE_ID = "ad000000000000000000000000000001"
     }
 }
+
+internal data class UpdateIdentity(val name: String, val version: Long, val signers: Set<String>)

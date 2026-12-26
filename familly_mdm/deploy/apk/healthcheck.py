@@ -14,5 +14,6 @@ def check(path, expected):
         connection.close()
 
 
+check("/", 200)
 check("/version.json", 200)
 check("/v1/00000000000000000000000000000000/requests", 401)

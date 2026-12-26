@@ -36,7 +36,7 @@ FROM android AS sign
 COPY --from=compile /work/build/app/outputs/apk/release/app-release-unsigned.apk unsigned.apk
 COPY --from=compile /work/build/version-code.txt ./
 COPY android/mdm-certificate.sha256 android/
-COPY tool/provision.py tool/publish_apk.py tool/
+COPY tool/provision.py tool/publish_apk.py tool/parent_downloads.py tool/
 COPY deploy/apk/index.html deploy/apk/
 RUN --mount=type=secret,id=FAMILLY_KEYSTORE_B64,required=true \
     --mount=type=secret,id=FAMILLY_STORE_PASSWORD,required=true \
@@ -51,9 +51,11 @@ RUN --mount=type=secret,id=SOURCE_COMMIT \
     install -d -o 65534 -g 65534 -m 700 /data
 COPY --from=caddy:2-alpine /usr/bin/caddy /usr/bin/caddy
 COPY relay/server.py relay/push.py deploy/apk/serve.sh deploy/apk/healthcheck.py ./
+COPY tool/parent_downloads.py deploy/apk/index.html ./
 COPY deploy/apk/Caddyfile /etc/caddy/Caddyfile
 COPY --from=sign /public/ /srv/release/
 COPY --from=exercises /public/exercises/ /srv/release/exercises/
+RUN --mount=type=secret,id=SOURCE_COMMIT chown 65534:65534 /srv/release/index.html
 ENV FAMILLY_RELAY_DB=/data/push.sqlite3
 USER 65534:65534
 EXPOSE 8080

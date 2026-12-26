@@ -7,6 +7,22 @@
 	}
 }
 
+(no_ipa) {
+	respond 404
+}
+
+(private_ipa) {
+	basic_auth {
+		parent {env.FAMILLY_IOS_PASSWORD_HASH}
+	}
+	root * /srv/ios
+	header {
+		Content-Type application/octet-stream
+		Content-Disposition "attachment; filename=familly-parent.ipa"
+	}
+	file_server
+}
+
 :8080 {
 	root * /srv/release
 	header {
@@ -17,6 +33,9 @@
 	}
 	@apk path *.apk
 	header @apk Content-Type application/vnd.android.package-archive
+	handle /familly-parent.ipa {
+		import {$FAMILLY_IPA_ROUTE:no_ipa}
+	}
 	handle /v1/* {
 		@screenUpload {
 			method PUT

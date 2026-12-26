@@ -1,7 +1,6 @@
 package org.familly.mdm
 
 import android.Manifest
-import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.app.role.RoleManager
 import android.content.ComponentName
@@ -58,14 +57,12 @@ object TimeoutCalls {
             roles.isRoleHeld(RoleManager.ROLE_CALL_REDIRECTION)
     }.getOrDefault(false)
 
-    fun requestFilter(activity: Activity) {
-        val roles = activity.getSystemService(RoleManager::class.java)
+    fun filterIntent(context: Context): Intent? {
+        val roles = context.getSystemService(RoleManager::class.java)
         check(roles.isRoleAvailable(RoleManager.ROLE_CALL_REDIRECTION)) {
             "Ce téléphone ne propose pas la redirection des appels."
         }
-        if (!hasFilter(activity)) {
-            activity.startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_CALL_REDIRECTION), 52)
-        }
+        return if (hasFilter(context)) null else roles.createRequestRoleIntent(RoleManager.ROLE_CALL_REDIRECTION)
     }
 
     // Without a redirection role we cannot filter "Add call" in the system in-call UI.

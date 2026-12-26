@@ -248,6 +248,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         notify('Partage annulé.');
       }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'restoreAccess') notify(result as String);
       if (method == 'setChildAccess') {
         notify(
           args?['blocked'] == true
@@ -256,6 +257,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         );
       }
       if (method == 'answerExercise') notify(result as String);
+      if (method == 'pick' && result == 'updating') {
+        notify('Mise à jour lancée. Le résultat apparaîtra dans l’historique.');
+      }
       if (method == 'requestPlay' || method == 'pick' && result == true) {
         notify('Demande enregistrée sur ce téléphone.');
       }
@@ -734,6 +738,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (time?['warning'] case final String warning when warning.isNotEmpty)
         BannerPanel('Protection incomplète', warning, warning: true),
       if (time != null) RemainingTime(time!, paused: admin),
+      if (admin && !parent && time?['locked'] == true) configureDevice,
       if (admin && !parent && time?['accessBlocked'] == true) ...[
         FilledButton.icon(
           onPressed: () => execute('restoreAccess'),
@@ -818,8 +823,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           label: const Text('Demander une application'),
         ),
         const SizedBox(height: 8),
-        const Text(
-          'APK complet · Installation automatique après accord sur téléphone géré.',
+        Text(
+          guarded && state?['autoUpdates'] != false
+              ? 'APK complet · Une version plus récente avec la même signature peut être installée sans nouvelle demande.'
+              : 'APK complet · Installation automatique après accord sur téléphone géré.',
           textAlign: TextAlign.center,
         ),
         space,
@@ -998,7 +1005,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       const Text(
-        'Coupez l’accès à une application sans supprimer ses données. Les applications système sont exclues.',
+        'Coupez l’accès à une application sans supprimer ses données. Les applications système, la galerie et l’appareil photo sont exclus.',
       ),
       space,
       if (apps == null)
@@ -1038,9 +1045,27 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     ),
   );
 
+  Widget get configureDevice => option(
+    time?['locked'] == true
+        ? 'Débloquer pour configurer'
+        : 'Configurer le téléphone',
+    Icons.settings_outlined,
+    () => execute('configureDevice'),
+    'Paramètres Android · 5 min maximum sans utiliser le temps de l’enfant. '
+        'Revenez dans Familly ou éteignez l’écran pour terminer.',
+  );
+
   List<Widget> get settings => [
     if (!parent || canCheckUpdates) const SectionTitle('Ce téléphone'),
     if (!parent) ...[
+      if (state?['deviceWarning'] case final String warning
+          when owner && warning.isNotEmpty)
+        BannerPanel(
+          'Protection à vérifier',
+          warning,
+          icon: Icons.warning_amber_rounded,
+          warning: true,
+        ),
       if (!owner)
         option(
           'Passer en mode Parent',
@@ -1049,6 +1074,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           'Ce téléphone est actuellement en mode Enfant.',
         ),
       if (time != null) ...[
+        configureDevice,
         option(
           'Temps d’écran',
           Icons.timer_outlined,

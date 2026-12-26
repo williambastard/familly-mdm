@@ -45,16 +45,18 @@ class AutomaticUpdatesTile extends StatelessWidget {
   Widget build(BuildContext context) => SwitchListTile(
     contentPadding: remote ? EdgeInsets.zero : null,
     title: const Text('Mises à jour automatiques'),
-    subtitle: Text([
-      if (pending) 'En attente de confirmation du téléphone.',
-      if (remote && onChanged == null)
-        'Configurez le relais familial.'
-      else if (!protected)
-        'Activez le contrôle des installations pour appliquer ce choix.'
-      else
-        'Applications déjà installées, y compris les applications Google et Familly MDM. '
-            'Les boutiques peuvent les mettre à jour pendant la charge, écran éteint.',
-    ].join('\n')),
+    subtitle: Text(
+      [
+        if (pending) 'En attente de confirmation du téléphone.',
+        if (remote && onChanged == null)
+          'Configurez le relais familial.'
+        else if (!protected)
+          'Activez le contrôle des installations pour appliquer ce choix.'
+        else
+          'Applications déjà installées, y compris les applications Google et Familly MDM. '
+              'Les boutiques peuvent les mettre à jour pendant la charge, écran éteint.',
+      ].join('\n'),
+    ),
     value: allowed,
     onChanged: onChanged,
   );
