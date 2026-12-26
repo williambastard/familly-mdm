@@ -119,6 +119,8 @@ Le blocage interrompt le partage d’écran et met le compteur en pause. Les app
 
 Seul un Android entièrement géré par Familly (*Device Owner*) et disposant du [droit de réinitialisation](https://developer.android.com/reference/android/app/admin/DeviceAdminInfo#USES_POLICY_WIPE_DATA) peut être effacé. Le blocage dans les paramètres système reste actif. Cette fonction est indisponible sur un iPhone enfant, en mode limité et avec Android Device Policy.
 
+**Si le droit manque après une mise à jour**, ouvrez **Espace parent → Réglages → Administration** sur l’Android de l’enfant. Touchez **Autoriser la réinitialisation** puis vérifiez la [demande d’Android](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_ADD_DEVICE_ADMIN) pour Familly MDM. L’accord seul n’efface aucune donnée. Rouvrez l’espace parent pour vérifier le droit. Si Android n’affiche aucune demande ou si vous voyez encore l’ancien message, redémarrez le téléphone et revenez dans ces réglages.
+
 - **Sur l’Android de l’enfant**, ouvrez **Espace parent → Réglages → Administration → Réinitialiser le téléphone**. Ce parcours fonctionne sans réseau.
 - **Depuis le téléphone parent Android ou iPhone**, mettez à jour les deux applications, configurez le même relais familial et synchronisez les réglages. Dans **Téléphones**, touchez **Réinitialiser le téléphone** sur la fiche de l’appareil choisi. Le bouton apparaît quand celui-ci a signalé qu’il accepte la commande. L’action concerne un seul appareil, même dans un groupe.
 

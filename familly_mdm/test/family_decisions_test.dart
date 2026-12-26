@@ -143,6 +143,18 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> expectQueueCleared(WidgetTester tester) async {
+    // On a short screen the decision buttons can be a full page below the count.
+    final count = find.text('En attente · 0');
+    await tester.scrollUntilVisible(
+      count,
+      -180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(count.hitTestable(), findsOneWidget);
+  }
+
   for (final managed in [false, true]) {
     testWidgets(
       'Une demande sur le téléphone suffit pour la tablette (gérée = $managed)',
@@ -163,7 +175,7 @@ void main() {
           'id': responses.first.arguments['id'],
           'managed': managed,
         });
-        expect(find.text('En attente · 0'), findsOneWidget);
+        await expectQueueCleared(tester);
       },
     );
   }
@@ -221,7 +233,7 @@ void main() {
         _phones.map((p) => p['channel']),
       );
       expect(responses.every((c) => c.arguments['approve'] == approve), isTrue);
-      expect(find.text('En attente · 0'), findsOneWidget);
+      await expectQueueCleared(tester);
     });
   }
 
