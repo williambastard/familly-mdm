@@ -3,6 +3,26 @@ import Foundation
 
 /// Local requests remain usable while the administrator's encrypted session is locked.
 struct ChildDevice: Codable {
+  struct Notice: Codable, Equatable {
+    let id: String
+    let issued: Int64
+    let text: String
+    let kind: String
+    var read = false
+
+    static func messageText(_ input: String) throws -> String {
+      let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard (1...280).contains(text.unicodeScalars.count),
+        !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control && $0 != "\n" })
+      else { throw ParentError("Écrivez un message de 1 à 280 caractères.") }
+      return text
+    }
+
+    var row: [String: Any] {
+      ["id": id, "issued": issued, "text": text, "kind": kind, "read": read]
+    }
+  }
+
   struct Request: Codable {
     let id: String
     let appID: String
@@ -23,6 +43,48 @@ struct ChildDevice: Codable {
   private(set) var requests = [Request]()
   private var key: Data?
   private var report: String?
+  // Optional for existing encrypted accounts.
+  private var notices: [Notice]?
+  var alertsEnabled: Bool?
+  var recent: [Notice] {
+    let cutoff = Int64(Date().timeIntervalSince1970 * 1000) - 86_400_000
+    return (notices ?? []).filter { $0.issued >= cutoff }
+  }
+
+  private mutating func addNotice(_ notice: Notice) {
+    var items = recent
+    guard !items.contains(where: { $0.id == notice.id }) else { return }
+    items.append(notice)
+    notices = Array(items.sorted { $0.issued > $1.issued }.prefix(32))
+  }
+
+  mutating func markRead(_ ids: [String]) {
+    notices = recent.map { item in
+      var copy = item
+      if ids.contains(copy.id) { copy.read = true }
+      return copy
+    }
+  }
+
+  mutating func receiveMessage(_ token: String,
+      now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) throws {
+    guard let key, token.utf8.count <= 8192 else { throw ParentError("Message incorrect.") }
+    let body = try ParentInbox.open(token, channel: pairing().channel, key: key, purpose: "child-message")
+    guard let id = body["id"] as? String, id.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil,
+      let issued = body["issued"] as? Int64, (now - 86_400_000...now + 300_000).contains(issued),
+      let text = body["text"] as? String else { throw ParentError("Message incorrect ou expiré.") }
+    addNotice(Notice(id: id, issued: issued, text: try Notice.messageText(text), kind: "message"))
+  }
+
+  mutating func receiveBatch(_ answers: [String]) -> Bool {
+    let before = notices
+    let count = pending.count
+    for token in answers {
+      if !pending.isEmpty, (try? receive(token)) != nil { continue }
+      try? receiveMessage(token)
+    }
+    return before != notices || count != pending.count
+  }
 
   var linked: Bool { key != nil }
   var pending: [Request] { requests.filter { $0.approved == nil } }
@@ -99,6 +161,8 @@ struct ChildDevice: Codable {
   mutating func revoke() {
     key = nil
     report = nil
+    notices = nil
+    alertsEnabled = nil
     for index in requests.indices { requests[index].envelope = nil }
   }
 
@@ -115,6 +179,8 @@ struct ChildDevice: Codable {
     }
     requests[i].approved = approve
     requests[i].envelope = nil
+    addNotice(Notice(id: id, issued: Int64(Date().timeIntervalSince1970 * 1000),
+      text: requests[i].label, kind: approve ? "approved" : "denied"))
   }
 
   mutating func receive(_ token: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) throws {

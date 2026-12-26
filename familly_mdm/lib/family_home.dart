@@ -81,29 +81,25 @@ extension _FamilyManagement on _FamilyHomeState {
     }
   }
 
-  Future<void> readFamily(int started) async {
-    if (!supportsFamily || !admin || familyLoaded || familyReading) return;
+  Future<void> readFamily(int started, {required bool asParent}) async {
     familyReading = true;
     try {
       final saved = await _FamilyHomeState.channel.invokeMethod<String>(
         'familyRead',
       );
-      if (!active(started) || !admin) return;
+      if (!active(started)) return;
       final account = saved == null || saved.isEmpty
           ? null
           : FamilyAccount.read(saved);
-      if (account != null && account.parent != parent) {
+      if (account != null && account.parent != asParent) {
         throw const FormatException();
       }
-      familySetState(() {
-        family = account;
-        familyLoaded = true;
-        familyError = null;
-      });
-      if (account != null) unawaited(refreshFamily());
+      family = account;
+      familyLoaded = true;
+      familyError = null;
     } catch (error) {
       if (active(started)) {
-        familySetState(() => familyError = FamilyError(_familyMessage(error)));
+        familyError = FamilyError(_familyMessage(error));
       }
     } finally {
       if (active(started)) familyReading = false;
@@ -248,8 +244,9 @@ extension _FamilyManagement on _FamilyHomeState {
       if (creation != null) {
         await _FamilyHomeState.channel.invokeMethod<void>('create', creation);
         if (!active(started)) return;
-        session?.cancel();
-        session = Timer(const Duration(minutes: 2), lock);
+        armSession(
+          isParent ? _FamilyHomeState.parentIdle : const Duration(minutes: 2),
+        );
       }
       final child = isParent ? null : (await _familyDevices()).single;
       final account =

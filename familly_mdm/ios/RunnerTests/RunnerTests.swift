@@ -98,6 +98,43 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testParentIdleTimeOnlyResetsOnInput() async throws {
+    var now: TimeInterval = 10
+    let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
+    _ = try await control.handle("create", ["password": password, "parent": true])
+    for _ in 0..<5 {
+      now += 29
+      control.suspendReads()
+      XCTAssertEqual(control.state()["parentIdleMs"] as? Int, 1000)
+      XCTAssertEqual(control.parentRemaining(activity: true), 30_000)
+    }
+    now += 30
+    XCTAssertEqual(control.parentRemaining(activity: true), 0)
+    XCTAssertEqual(control.state()["admin"] as? Bool, false)
+    do {
+      _ = try await control.handle("unlockDevice", [:])
+      XCTFail("Device unlock must be explicitly enabled by an authenticated parent")
+    } catch is ParentError {}
+    XCTAssertEqual(control.state()["admin"] as? Bool, false)
+  }
+
+  @MainActor
+  func testChildCannotEnableDeviceUnlockOrExtendAdminSession() async throws {
+    var now: TimeInterval = 10
+    let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
+    _ = try await control.handle("create", ["password": password, "parent": false])
+    XCTAssertEqual(control.parentRemaining(activity: true), 0)
+    do {
+      _ = try await control.handle("setDeviceUnlock", ["enabled": true])
+      XCTFail("Child device must require the administrator password")
+    } catch is ParentError {}
+    now += 31
+    XCTAssertEqual(control.state()["admin"] as? Bool, true)
+    now += 89
+    XCTAssertEqual(control.state()["admin"] as? Bool, false)
+  }
+
+  @MainActor
   func testParentRoleAndAutomaticLock() async throws {
     var now: TimeInterval = 10
     let device = TestPushDevice()

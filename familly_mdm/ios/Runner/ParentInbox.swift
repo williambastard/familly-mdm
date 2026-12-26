@@ -428,6 +428,17 @@ struct ParentInbox: Codable {
     return (phone.settingsVersion, id, message)
   }
 
+  func childMessage(channel: String, text: String) throws -> (id: String, message: String) {
+    guard let phone = phones[channel] else { throw Self.invalid }
+    // Keep this outside the relay's UUIDv4 installation-decision namespace.
+    let random = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+    let id = String(random.prefix(12)) + "0" + String(random.suffix(19))
+    let message = try Self.seal(["id": id, "text": try ChildDevice.Notice.messageText(text),
+      "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: channel, key: phone.key,
+      purpose: "child-message")
+    return (id, message)
+  }
+
   func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {
     guard let phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
       throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")

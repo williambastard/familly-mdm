@@ -18,6 +18,14 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 
 Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
 
+## Déverrouiller le téléphone parent
+
+En mode **Parent**, la session se verrouille après **30 secondes sans interaction**. Toucher l’écran, faire défiler la page ou saisir du texte relance le compteur. Une synchronisation, une notification ou un changement d’application ne le relance pas. Si vous revenez avant la fin des 30 secondes, vous retrouvez l’écran ouvert. Le bouton cadenas verrouille immédiatement la session.
+
+Pour utiliser le verrouillage du téléphone, ouvrez d’abord l’espace parent avec le mot de passe administrateur puis activez **Réglages → Administration → Déverrouillage du téléphone**. Sur l’écran de connexion, touchez **Déverrouiller avec le téléphone**. Sur iPhone, utilisez Face ID, Touch ID ou le code. Sur Android, utilisez la biométrie compatible, le code, le schéma ou le mot de passe du téléphone. Le mot de passe administrateur reste disponible.
+
+Toute personne pouvant déverrouiller ce téléphone pourra alors ouvrir l’espace parent. Réservez cette option à votre téléphone personnel. Un changement de mot de passe administrateur ou le passage en mode Enfant désactive cette option. Sur un appareil en mode Enfant, l’administration reste protégée par le mot de passe du parent.
+
 ## Code Famille et groupes enfants
 
 Mettez à jour le relais et tous les téléphones. Utilisez la même adresse HTTPS partout. Le mot de passe administrateur de chaque appareil reste local et doit être choisi par un parent.
@@ -52,7 +60,7 @@ Sur un Mac, ouvrez la [rubrique iPhone](https://mdm.corevault.fr/#iphone). Deux 
 
 1. Ouvrez **Familly MDM**. Pour une version de développement, iOS peut demander d’activer le [mode développeur](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
 2. Choisissez **Parent** et créez le mot de passe de l’iPhone. Créez ou rejoignez la famille en suivant les [étapes d’association](#code-famille-et-groupes-enfants).
-3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly MDM. L’application se verrouille en arrière-plan et après deux minutes.
+3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly MDM. Vous pouvez changer d’application pendant les 30 secondes suivant votre dernière interaction dans Familly MDM.
 4. Pour recevoir les alertes locales, activez **Réglages → Notifications des demandes** puis touchez **Autoriser** dans la fenêtre iOS. Si vous avez déjà refusé, ouvrez **Réglages iOS → Notifications → Familly MDM**.
 
 Les demandes, les associations, les réglages reçus et la configuration du relais sont chiffrés localement et exclus des sauvegardes de l’iPhone. Conservez votre mot de passe. L’Android de l’enfant conserve les APK, décompte le temps d’écran, propose les exercices et filtre les appels. L’iPhone ne demande aucun profil de gestion MDM.
@@ -85,7 +93,7 @@ Le blocage interrompt le partage d’écran et met le compteur en pause. Les app
 
 1. [Associez les deux téléphones](#donner-son-accord-à-distance) et configurez le même relais familial. Pour le partage prolongé, mettez à jour le [relais](relay/README.md#contrat-http) et l’application Android de l’enfant. Le mode de deux minutes reste compatible avec les relais qui prennent déjà en charge les images.
 2. Sur l’Android de l’enfant, touchez **Partager mon écran** puis **Jusqu’au verrouillage** ou **Pendant 2 minutes**. Autorisez les notifications si nécessaire et confirmez le partage dans Android. Choisissez une seule application si possible, puis ouvrez le contenu à montrer. Les écrans protégés peuvent apparaître en noir.
-3. Sur l’iPhone ou l’Android du parent, ouvrez **Téléphones → Voir l’écran** sous le nom de l’enfant. Le direct s’affiche en lecture seule, sans son. Pendant le même partage, les parents associés peuvent fermer et rouvrir cette vue sans nouvelle confirmation sur le téléphone de l’enfant. Le verrouillage de l’espace parent après deux minutes reste indépendant.
+3. Sur l’iPhone ou l’Android du parent, ouvrez **Téléphones → Voir l’écran** sous le nom de l’enfant. Le direct s’affiche en lecture seule, sans son. Pendant le même partage, les parents associés peuvent fermer et rouvrir cette vue sans nouvelle confirmation sur le téléphone de l’enfant. Le direct ne prolonge pas les 30 secondes d’inactivité du parent.
 
 En mode **Jusqu’au verrouillage**, l’envoi des images se suspend quelques secondes après la fermeture de la dernière vue. La notification reste visible et permet d’arrêter le partage. Pour y mettre fin, touchez **Arrêter** dans la notification, **Arrêter le partage** dans Familly ou éteignez l’écran de l’enfant. Le verrouillage, une perte de connexion ou la fin du temps d’écran peuvent aussi interrompre le partage. [Android demande un nouvel accord à chaque nouvelle session](https://developer.android.com/media/grow/media-projection#user_consent). Le déverrouillage ne relance jamais une capture.
 
@@ -225,7 +233,7 @@ Si un téléchargement dans Google Play reste nécessaire, ouvrez **Espace paren
 
 ## Protection et limites
 
-- La session administrateur se ferme à la mise en arrière-plan et après deux minutes. Le mot de passe, de 10 à 128 caractères, est vérifié localement avec PBKDF2-HMAC-SHA256, un sel aléatoire et 600 000 itérations. Les échecs répétés déclenchent un délai persistant. Les données privées du téléphone contiennent aussi le secret d’association et, le cas échéant, le jeton du relais.
+- En mode Parent, la session se ferme après 30 secondes d’inactivité. Sur un appareil enfant, la session administrateur se ferme à la mise en arrière-plan et après deux minutes. Le mot de passe, de 10 à 128 caractères, est vérifié localement avec PBKDF2-HMAC-SHA256, un sel aléatoire et 600 000 itérations. Les échecs répétés déclenchent un délai persistant. Les données privées du téléphone contiennent aussi le secret d’association et, le cas échéant, le jeton du relais.
 - Les APK fractionnés, XAPK et AAB ne sont pas pris en charge. La file accepte huit demandes ouvertes, 200 Mio par APK, 500 Mio au total. Les fichiers sont supprimés après traitement. L’historique local conserve jusqu’à 50 entrées terminées.
 - La restriction Android [DISALLOW_INSTALL_APPS](https://developer.android.com/reference/android/os/UserManager#DISALLOW_INSTALL_APPS) s’applique au propriétaire lui-même. Pour une installation automatique, Familly MDM la lève le temps de [créer une session Android](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/PackageInstallerService.java) pour l’APK vérifié ou de [restaurer un paquet déjà conservé](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/InstallPackageHelper.java) correspondant à la fiche approuvée. Un bloc `finally` rétablit la restriction dès le retour de l’appel Android, avant toute copie d’APK. Le blocage des sources inconnues reste actif. Cette opération n’est pas atomique. Une autre boutique privilégiée pourrait ouvrir une session simultanément. Un arrêt brutal dans cet intervalle peut laisser la restriction levée jusqu’à la prochaine restauration au lancement ou au redémarrage. Vérifiez l’état avant de rendre le téléphone. Les comportements des fabricants peuvent varier.
 - Le retrait du rôle de propriétaire peut nécessiter une réinitialisation.

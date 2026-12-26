@@ -1,6 +1,7 @@
 import Foundation
 import LocalAuthentication
 import UIKit
+import UserNotifications
 
 /// Only one write operation may be in flight. A lock always takes effect immediately,
 /// including while a network request or password derivation is suspended.
@@ -111,6 +112,8 @@ final class ParentController {
       "deviceUnlockAvailable": child == nil && store.configured &&
         LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
       "linked": child?.linked == true,
+      "childNotifications": child?.alertsEnabled == true,
+      "childNotices": data == nil ? child?.recent.map(\.row) ?? [] : [],
       "relay": relay != nil, "server": data == nil ? "" : relay?.server ?? "",
       "syncSeconds": child?.syncSeconds ?? data?.syncSeconds ?? ParentRelay.defaultSyncSeconds,
       "pushEnabled": data?.push?.enabled == true, "pushStatus": pushStatus,
@@ -123,6 +126,39 @@ final class ParentController {
     guard needsRestore else { return }
     (child, deviceUnlock) = try store.loadRole()
     needsRestore = false
+  }
+
+  var childAlertsEnabled: Bool {
+    // When the protected mailbox is temporarily unavailable, keep the scheduled retry.
+    do { try restoreRole() } catch { return true }
+    return child?.linked == true && child?.alertsEnabled == true
+  }
+
+  // Use only the child's device-bound mailbox. Never open an administrator session
+  // or write back an old snapshot if the app returns to the foreground mid-read.
+  func refreshChildAlerts() async -> Bool {
+    do {
+      try restoreRole()
+      guard let device = child, device.linked, device.alertsEnabled == true else { return true }
+      guard UIApplication.shared.applicationState == .background, operation == nil else { return false }
+      let started = generation
+      let (channel, auth) = try device.pairing()
+      let answers = try await device.relay.get(channel: channel, direction: "answers", auth: auth, session: network)
+      try Task.checkCancellation()
+      guard started == generation, UIApplication.shared.applicationState == .background,
+        operation == nil, var next = child, next.alertsEnabled == true,
+        try next.pairing().channel == channel else { return false }
+      guard next.receiveBatch(answers) else { return true }
+      try store.saveChild(next)
+      child = next
+      let content = UNMutableNotificationContent()
+      content.title = "Familly MDM"
+      content.body = "Ouvre Familly pour lire les nouvelles de ton parent."
+      content.sound = .default
+      let request = UNNotificationRequest(identifier: "child_notice", content: content, trigger: nil)
+      try await UNUserNotificationCenter.current().add(request)
+      return true
+    } catch { return false }
   }
 
   func handle(_ method: String, _ arguments: [String: Any]) async throws -> Any? {
@@ -275,6 +311,14 @@ final class ParentController {
         else { throw ParentError("Un autre parent a déjà répondu à cette demande.") }
       }
       return answer
+    case "sendChildMessage":
+      let channel = try string("channel")
+      guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      let note = try next.data.inbox.childMessage(channel: channel, text: string("text"))
+      try await relay.put(channel: channel, id: note.id, message: note.message,
+        auth: next.data.inbox.relayCredential(channel: channel), session: network)
+      _ = try requireSession(started)
+      return nil
     case "uninstallChildApp":
       let channel = try string("channel")
       let packageName = try string("packageName")
@@ -719,6 +763,22 @@ private extension ParentController {
     var next = device
     var result: String?
     switch method {
+    case "requestChildNotifications":
+      guard current == nil, device.linked else { throw ParentError("Mode Enfant requis.") }
+      let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+      guard started == generation else { throw CancellationError() }
+      next.alertsEnabled = granted
+      try store.saveChild(next)
+      child = next
+      return granted
+    case "readChildNotices":
+      guard current == nil, let ids = arguments["ids"] as? [String] else {
+        throw ParentError("Notifications indisponibles.")
+      }
+      next.markRead(ids)
+      if !next.recent.contains(where: { !$0.read }) {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["child_notice"])
+      }
     case "requestAppStore":
       try next.submit(link: string("link"))
     case "openAppStore":
@@ -741,6 +801,7 @@ private extension ParentController {
       case "remove":
         guard try string("channel") == "local" else { throw ParentError("Association inconnue.") }
         next.revoke()
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["child_notice"])
       case "relay":
         guard let relay = try ParentRelay.configure(server: string("server"), token: string("token"),
           previous: device.relay) else { throw ParentError("Adresse du relais invalide.") }
@@ -800,10 +861,7 @@ private extension ParentController {
       session: network) { tag = $0 }
     try checkActive()
     var next = device
-    for message in answers where !next.pending.isEmpty {
-      try? next.receive(message)
-    }
-    if next.pending.count != device.pending.count {
+    if next.receiveBatch(answers) {
       try store.saveChild(next)
       child = next
       onRequestsChanged?()

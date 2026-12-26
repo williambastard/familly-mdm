@@ -6,6 +6,33 @@ final class ChildDeviceTests: XCTestCase {
   private let link = "https://apps.apple.com/fr/app/dessin-facile/id12345678?mt=8"
   private let password = "mot de passe de test"
 
+  func testChildMessagesAreBoundToOnePhoneAndRememberedAcrossRestarts() throws {
+    var child = ChildDevice()
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: child.pairCode())
+    let channel = try child.pairing().channel
+    let text = "À table ! 🍽️\nOn t’attend."
+    let note = try inbox.childMessage(channel: channel, text: "  \(text) ")
+    XCTAssertFalse(note.message.contains("table"))
+    XCTAssertThrowsError(try inbox.childMessage(channel: channel, text: " \n"))
+    XCTAssertThrowsError(try inbox.childMessage(channel: channel, text: String(repeating: "🙂", count: 281)))
+    XCTAssertThrowsError(try inbox.childMessage(channel: "inconnu", text: text))
+    XCTAssertThrowsError(try child.receive(note.message))
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    XCTAssertThrowsError(try child.receiveMessage(note.message, now: now + 86_410_000))
+    XCTAssertThrowsError(try child.receiveMessage(note.message, now: now - 310_000))
+    XCTAssertTrue(child.receiveBatch(["invalid", note.message, note.message]))
+    XCTAssertEqual(child.recent.map(\.text), [text])
+    child.markRead([note.id])
+    var restored = try JSONDecoder().decode(ChildDevice.self, from: JSONEncoder().encode(child))
+    XCTAssertFalse(restored.receiveBatch([note.message]))
+    XCTAssertEqual(restored.recent.first?.read, true)
+    restored.revoke()
+    _ = try restored.pairCode()
+    XCTAssertTrue(restored.recent.isEmpty)
+    XCTAssertThrowsError(try restored.receiveMessage(note.message))
+  }
+
   @MainActor
   func testChildRestartLockAndChangeOfRole() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -125,7 +152,23 @@ final class ChildDeviceTests: XCTestCase {
     let results = try XCTUnwrap(child.state()["requests"] as? [[String: Any]])
     XCTAssertEqual(results.first?["status"] as? String, "approved")
     XCTAssertEqual(child.state()["admin"] as? Bool, false)
+    let args = ["channel": try XCTUnwrap(row["channel"] as? String), "text": "À tout à l’heure !"]
+    _ = try await parent.handle("sendChildMessage", args)
+    _ = try await child.handle("sync", [:])
+    let notices = try XCTUnwrap(child.state()["childNotices"] as? [[String: Any]])
+    XCTAssertEqual(Set(notices.compactMap { $0["kind"] as? String }), ["message", "approved"])
+    XCTAssertTrue(notices.contains { $0["text"] as? String == args["text"] })
+    _ = try await child.handle("readChildNotices", ["ids": notices.compactMap { $0["id"] as? String }])
+    _ = try await child.handle("sync", [:])
+    let read = try XCTUnwrap(child.state()["childNotices"] as? [[String: Any]])
+    XCTAssertEqual(read.compactMap { $0["read"] as? Bool }, [true, true])
     parent.lock()
+    for controller in [child, parent] {
+      do {
+        _ = try await controller.handle("sendChildMessage", args)
+        XCTFail("Only an unlocked parent may send a message")
+      } catch is ParentError {}
+    }
   }
 }
 

@@ -153,6 +153,7 @@ class EntryForm extends StatefulWidget {
     required this.owner,
     required this.parentChoice,
     this.familySetup = false,
+    this.unlockDevice,
     required this.onRoleChanged,
     required this.onSubmit,
   });
@@ -160,6 +161,7 @@ class EntryForm extends StatefulWidget {
   final bool owner;
   final bool? parentChoice;
   final bool familySetup;
+  final VoidCallback? unlockDevice;
   final ValueChanged<bool> onRoleChanged;
   final void Function(
     String password,
@@ -230,7 +232,9 @@ class _EntryFormState extends State<EntryForm> {
             ? 'Téléphone de l’enfant'
             : 'Bienvenue en famille',
         !widget.create
-            ? 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.'
+            ? widget.unlockDevice == null
+                  ? 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.'
+                  : 'Utilisez la biométrie, le code du téléphone ou votre mot de passe administrateur.'
             : widget.owner
             ? 'Android a confié la gestion de ce téléphone à Familly MDM. Seul le mode Enfant est disponible.'
             : 'Choisissez le rôle de ce téléphone, puis créez votre mot de passe administrateur.',
@@ -291,6 +295,14 @@ class _EntryFormState extends State<EntryForm> {
       ],
       if (!needsRole) ...[
         const SizedBox(height: 23),
+        if (widget.unlockDevice != null) ...[
+          FilledButton.icon(
+            onPressed: widget.unlockDevice,
+            icon: const Icon(Icons.fingerprint),
+            label: const Text('Déverrouiller avec le téléphone'),
+          ),
+          space,
+        ],
         TextField(
           controller: password,
           obscureText: obscure,

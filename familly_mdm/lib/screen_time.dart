@@ -70,6 +70,70 @@ class _RemainingTimeState extends State<RemainingTime> {
     final ms = (time['remaining'] as int) - elapsed.elapsedMilliseconds;
     final seconds = ms > 0 ? (ms + 999) ~/ 1000 : 0;
     final bonus = (time['earned'] as int) ~/ 60000;
+    if (!widget.paused) {
+      final total = ((time['minutes'] as int) + bonus) * 60;
+      final low = seconds <= 300;
+      return Container(
+        decoration: BoxDecoration(
+          color: forest,
+          borderRadius: BorderRadius.circular(24),
+        ),
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(20),
+        child: DefaultTextStyle(
+          style: const TextStyle(
+            fontSize: 14,
+            color: Colors.white,
+            height: 1.35,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.timer_outlined, color: mint, size: 22),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Ton temps restant',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${seconds ~/ 60} min ${(seconds % 60).toString().padLeft(2, '0')} s',
+                style: const TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -1,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(height: 10),
+              LinearProgressIndicator(
+                value: total > 0 ? (seconds / total).clamp(0, 1) : 0,
+                minHeight: 9,
+                borderRadius: BorderRadius.circular(8),
+                backgroundColor: Colors.white24,
+                color: low ? const Color(0xffffce8c) : mint,
+                semanticsLabel: 'Temps restant',
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '${time['minutes']} min par jour${bonus == 0 ? '' : ' + $bonus min gagnées'}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                _renewal(time),
+                style: const TextStyle(color: Color(0xffddf2e6)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Panel(
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
