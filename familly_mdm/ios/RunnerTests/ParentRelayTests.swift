@@ -333,6 +333,9 @@ final class ParentRelayTests: XCTestCase {
     let result = try await control.handle("screenFrame", arguments)
     let frame = try XCTUnwrap(result as? ParentInbox.ScreenFrame)
     XCTAssertEqual(frame.jpeg, Data([0xff, 0xd8, 0xff, 0xd9]))
+    XCTAssertEqual(frame.tag, versionTag)
+    let unchanged = try await control.handle("screenFrame", ["channel": pairedChannel, "previous": versionTag])
+    XCTAssertEqual(unchanged as? [String: Bool], ["unchanged": true])
     XCTAssertEqual(try Data(contentsOf: account), before)
     XCTAssertNil(control.state()["jpeg"])
 
@@ -479,6 +482,7 @@ private final class StubRelay: URLProtocol {
     var binary: Data?
     if url.lastPathComponent == "screen" {
       XCTAssertEqual(request.httpMethod, "GET")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Prefer"), "wait=1")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/octet-stream")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
       headers["Content-Type"] = "application/octet-stream"
@@ -567,6 +571,12 @@ private final class StubRelay: URLProtocol {
       XCTAssertEqual(request.httpMethod, "PUT")
       status = url.path.contains("/offline/") ? 503 : 204
     case "/family/v1/\(pairedChannel)/screen":
+      headers["ETag"] = versionTag
+      if let tag = request.value(forHTTPHeaderField: "If-None-Match") {
+        XCTAssertEqual(tag, versionTag)
+        status = 304
+        break
+      }
       var now = Int64(Date().timeIntervalSince1970 * 1000).bigEndian
       let content = withUnsafeBytes(of: &now) { Data($0) } + Data([0xff, 0xd8, 0xff, 0xd9])
       binary = try? AES.GCM.seal(
