@@ -314,6 +314,54 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertThrowsError(try open(maximum + Data([0xff, 0xd9])))
   }
 
+  func testPlayGroupApprovalUsesTabletKeyAndItsOwnPolicy() throws {
+    let tablet = "374708fff7719dd5979ec875d56cd228"
+    let tabletKey = Data(repeating: 0, count: 16)
+    let name = "org.example.game"
+    let digest = SHA256.hash(data: Data("play:\(name)".utf8)).map { String(format: "%02x", $0) }.joined()
+    let request = try ParentInbox.seal([
+      "id": id, "source": "play", "status": "pending", "label": "Google Play",
+      "createdAt": 1_800_000_000_000, "packageName": name, "size": 0,
+      "sha256": digest, "signerSha256": "", "version": "",
+    ], channel: channel, key: Data(0...15), purpose: "request")
+    for managed in [false, true] {
+      var inbox = ParentInbox()
+      try inbox.addChild(name: "A52", code: code)
+      try inbox.addChild(name: "Tablette", code: ParentInbox.pairCode(key: tabletKey, channel: tablet))
+      let target = String(repeating: "b", count: 64)
+      if managed {
+        try inbox.receiveDeviceState(ParentInbox.seal(["managedTarget": target],
+          channel: tablet, key: tabletKey, purpose: "device-state"))
+      }
+      try inbox.receive(request)
+      _ = try inbox.respond(channel: channel, id: id, approve: true)
+      XCTAssertThrowsError(try inbox.shareApproval(channel: tablet, from: channel, id: id, managed: managed))
+      inbox.markSent(channel: channel, id: id)
+      XCTAssertThrowsError(try inbox.shareApproval(channel: tablet, from: channel, id: id, managed: !managed))
+      let result = try inbox.shareApproval(channel: tablet, from: channel, id: id, managed: managed)
+      XCTAssertNotEqual(result.id, id)
+      let body = try ParentInbox.open(result.answer, channel: tablet, key: tabletKey, purpose: "answer")
+      XCTAssertEqual(body["groupStore"] as? String, "play")
+      XCTAssertEqual(body["packageName"] as? String, name)
+      XCTAssertEqual(body["sha256"] as? String, digest)
+      XCTAssertEqual(body["managedTarget"] as? String, managed ? target : nil)
+      XCTAssertTrue(body["approve"] as? Bool == true)
+      inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+      XCTAssertEqual(inbox.answers(channel: tablet).first?.message, result.answer)
+      let proof = try inbox.managedPlayApproval(channel: tablet, id: result.id, answer: result.answer)
+      XCTAssertEqual(proof?.packageName, managed ? name : nil)
+      if let proof {
+        let compact = result.id.replacingOccurrences(of: "-", with: "")
+        let payload = ["managed-play/group/v1", tablet, compact, target, name, String(proof.issued),
+          result.answer].joined(separator: "\n")
+        let key = HMAC<SHA256>.authenticationCode(for: Data("familly/managed-play/v1".utf8),
+          using: SymmetricKey(data: tabletKey))
+        let expected = HMAC<SHA256>.authenticationCode(for: Data(payload.utf8), using: SymmetricKey(data: Data(key)))
+        XCTAssertEqual(proof.proof, expected.map { String(format: "%02x", $0) }.joined())
+      }
+    }
+  }
+
   func testPlayRequestsBindDecisionsToThePackageAndRequireAnIdentityForApproval() throws {
     let key = SymmetricKey(data: Data(0...15))
     func envelope(_ package: String, bindTo other: String? = nil) throws -> String {

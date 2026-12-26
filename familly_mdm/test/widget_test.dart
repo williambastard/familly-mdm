@@ -497,6 +497,11 @@ void main() {
       phone.state['time'] = _time;
       phone.state['linked'] = true;
       await phone.start(tester);
+      await tester.scrollUntilVisible(
+        find.text('Recevoir une réponse'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
       await _tap(tester, 'Recevoir une réponse');
       expect(find.byType(AlertDialog), findsOneWidget);
       Future<void> transition(Map<String, Object> value) async {

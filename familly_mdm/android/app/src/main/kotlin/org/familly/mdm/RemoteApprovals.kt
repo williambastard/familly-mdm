@@ -246,6 +246,7 @@ internal class RemoteApprovals(private val context: Context) {
         val access = childAccess(channel)
         mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings,
             "platform" to if (prefs.getBoolean("ios:$channel", false)) "ios" else "android",
+            "managedPlay" to prefs.contains("managedTarget:$channel"),
             "autoUpdates" to childUpdates(channel).allowed,
             "autoUpdatesPending" to prefs.getBoolean("updatesPending:$channel", false),
             "accessBlocked" to access.blocked, "accessPending" to prefs.getBoolean("accessPending:$channel", false))
@@ -280,17 +281,22 @@ internal class RemoteApprovals(private val context: Context) {
             }
             return id
         }
+        val edit = makeRoom(channel)
+        if (request.optString("source") == "appstore") edit.putBoolean("ios:$channel", true)
+        check(edit.putString(key, request.toString()).commit())
+        return id
+    }
+
+    private fun makeRoom(channel: String): android.content.SharedPreferences.Editor {
         val old = inbox().filter { it["channel"] == channel }
         val edit = prefs.edit()
-        if (request.optString("source") == "appstore") edit.putBoolean("ios:$channel", true)
         if (old.size >= 50) {
             val last = old.lastOrNull { it["status"] != "pending" &&
-                (it["delivery"] != FamilyLink.MANAGED_PLAY || it["sent"] == true) }
+                (it["delivery"] != FamilyLink.MANAGED_PLAY && it["groupStore"] == null || it["sent"] == true) }
                 ?: error("Trop de demandes en attente pour cet appareil.")
             edit.remove("item:$channel:${last["id"]}")
         }
-        check(edit.putString(key, request.toString()).commit())
-        return id
+        return edit
     }
 
     fun inbox() = inbox(forSync = false)
@@ -337,6 +343,22 @@ internal class RemoteApprovals(private val context: Context) {
         // Persist first so syncParent can retry the same decision after a lost response.
         if (managed || relay.configured) publishDecision(link, id, answer)
         return if (managed) null else answer
+    }
+
+    fun shareApproval(channel: String, from: String, id: String, managed: Boolean) {
+        require(channel != from && from in channels() && FamilyLink.managedRequestId.matches(id))
+        check(relay.configured)
+        val link = peer(channel)
+        val original = JSONObject(prefs.getString("item:$from:$id", null) ?: error("Demande inconnue."))
+        val target = prefs.getString("managedTarget:$channel", null)
+        check(managed == (target != null)) { "Le mode d’installation a changé." }
+        if (managed) requireManagedPlaySession(channel)
+        val listing = GroupListing.fromApproval(original, prefs.getBoolean("ios:$channel", false), target)
+        val answer = link.groupAnswer(listing)
+        val row = JSONObject(listing.row()).put("groupStore", listing.store).put("status", "approved")
+            .put(if (managed) "managedAnswer" else "answer", answer)
+        check(makeRoom(channel).putString("item:$channel:${listing.id}", row.toString()).commit())
+        publishDecision(link, listing.id, answer)
     }
 
     private fun mergeDecisions(link: FamilyLink, delivered: List<String>) {
@@ -437,6 +459,11 @@ internal class RemoteApprovals(private val context: Context) {
     fun applyAnswers(link: FamilyLink, answers: List<String>) {
         val installer = ApprovedInstaller(context)
         applyDecisions(link, answers, queue.list(), installer::decide)
+        val target = ManagedPlay.target(context)
+        for (token in answers) {
+            val listing = runCatching { link.readGroupPlay(token, target) }.getOrNull() ?: continue
+            installer.approveGroup(listing)
+        }
     }
 
     private var lastReceipt: DeviceAccess? = null
@@ -538,6 +565,11 @@ internal class RemoteApprovals(private val context: Context) {
             val id = (row["id"] as String).replace("-", "")
             relay.put(link.channel, "requests", id, link.request(row), link.relayCredential)
         }
+        // A managed tablet can be the target of an approval before its first request.
+        ManagedPlay.target(context)?.let { target ->
+            relay.put(link.channel, "requests", "00000000000000000000000000000002",
+                link.deviceState(mapOf("managedTarget" to target)), link.relayCredential)
+        }
         if (requestsOnly) return
         val familyPolicy = FamilyPolicy(context)
         for (command in answers) {
@@ -588,6 +620,10 @@ internal class RemoteApprovals(private val context: Context) {
                     if (answer in delivered) {
                         current.put("sent", true)
                     } else {
+                        if (current.has("groupStore")) {
+                            check(prefs.edit().remove(key).commit())
+                            continue
+                        }
                         current.remove("managedAnswer")
                         current.remove("sent")
                         current.put("status", "pending")
@@ -610,6 +646,9 @@ internal class RemoteApprovals(private val context: Context) {
                     prefs.edit().putBoolean("ios:$channel", true).apply()
                     continue
                 }
+                val target = report["managedTarget"] as? String
+                prefs.edit().putString("managedTarget:$channel", target).apply()
+                if (target != null) continue
                 val updates = AutomaticUpdates((report["autoUpdatesVersion"] as Number).toLong(),
                     report["autoUpdates"] as Boolean)
                 if (updates.version >= childUpdates(channel).version) saveUpdates(channel, updates, pending = false)

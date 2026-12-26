@@ -121,11 +121,14 @@ class ManagedPlay:
             raise Rejected(403)
         # The parent signs the target delivered to the child by Android Device
         # Policy. Swapping two device/policy pairs in the file must fail closed.
-        payload = "\n".join(("managed-play/v1", channel, identifier, policy_target(binding.policy),
-                             package, issued, answer))
-        if not hmac.compare_digest(hmac.digest(binding.key, payload.encode(), "sha256").hex(), proof):
-            raise Rejected(403)
-        return package, proof, int(issued) / 1000
+        # A companion device has no local request. Only an explicit group
+        # signature for its own policy can authorize this kind of delivery.
+        for purpose in ("managed-play/v1", "managed-play/group/v1"):
+            payload = "\n".join((purpose, channel, identifier, policy_target(binding.policy),
+                                 package, issued, answer))
+            if hmac.compare_digest(hmac.digest(binding.key, payload.encode(), "sha256").hex(), proof):
+                return package, proof, int(issued) / 1000, purpose == "managed-play/group/v1"
+        raise Rejected(403)
 
     def record(self, channel, identifier, answer, prior, approval, now):
         """Called inside the same transaction as the encrypted answer."""
@@ -144,9 +147,13 @@ class ManagedPlay:
             if approval or prior[0] != answer:
                 raise Rejected(409)
             return
-        if approval and not db.execute("SELECT 1 FROM messages WHERE box=? AND id=?",
-                                       (channel + "/requests", identifier)).fetchone():
-            raise Rejected(422)
+        if approval:
+            requested = db.execute("SELECT 1 FROM messages WHERE box=? AND id=?",
+                                   (channel + "/requests", identifier)).fetchone()
+            if approval[3] and requested:
+                raise Rejected(409)
+            if not approval[3] and not requested:
+                raise Rejected(422)
         if db.execute("SELECT count(*) FROM play_decisions").fetchone()[0] >= 16384:
             raise Rejected(503)
         db.execute("""

@@ -93,7 +93,7 @@ class _RemainingTimeState extends State<RemainingTime> {
                   Text(
                     '${time['minutes']} min par jour',
                     style: const TextStyle(
-                      color: kidInk,
+                      color: ink,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -133,7 +133,7 @@ class _RemainingTimeState extends State<RemainingTime> {
               const Text(
                 'Ton temps restant',
                 style: TextStyle(
-                  color: kidInk,
+                  color: ink,
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
                 ),
@@ -152,7 +152,7 @@ class _RemainingTimeState extends State<RemainingTime> {
                 minHeight: 12,
                 borderRadius: BorderRadius.circular(8),
                 backgroundColor: Colors.white,
-                color: low ? const Color(0xffc95118) : kidIndigo,
+                color: low ? const Color(0xffc95118) : indigo,
                 semanticsLabel: 'Temps restant',
               ),
             ],
@@ -198,7 +198,7 @@ class _TimePart extends StatelessWidget {
         ],
       ),
       style: const TextStyle(
-        color: kidInk,
+        color: ink,
         fontSize: 38,
         height: 1.1,
         fontWeight: FontWeight.w900,
@@ -236,7 +236,7 @@ class TimeOut extends StatelessWidget {
             blocked
                 ? 'Ton parent peut te redonner accès à distance.'
                 : _renewal(time, forChild: true),
-            style: const TextStyle(color: kidInk, fontWeight: FontWeight.w600),
+            style: const TextStyle(color: ink, fontWeight: FontWeight.w600),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -244,7 +244,7 @@ class TimeOut extends StatelessWidget {
               Text(
                 blocked ? 'Accès bloqué' : 'Time Out !',
                 style: const TextStyle(
-                  color: kidInk,
+                  color: ink,
                   fontSize: 26,
                   fontWeight: FontWeight.w900,
                   letterSpacing: -.7,
@@ -257,7 +257,7 @@ class TimeOut extends StatelessWidget {
                     ? 'Ton parent a mis le téléphone en pause.'
                     : 'C’est l’heure de faire une pause.',
                 style: const TextStyle(
-                  color: kidInk,
+                  color: ink,
                   fontSize: 16,
                   height: 1.3,
                   fontWeight: FontWeight.w600,
@@ -282,7 +282,7 @@ class TimeOut extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: kidIndigo),
+                style: FilledButton.styleFrom(backgroundColor: indigo),
                 onPressed: () => onCall(number),
                 icon: const Icon(Icons.phone_in_talk_rounded),
                 label: Text(number),
@@ -331,7 +331,7 @@ class _QuizCard extends StatelessWidget {
                   Text(
                     'Gagne ${time['bonus']} min',
                     style: const TextStyle(
-                      color: kidInk,
+                      color: ink,
                       fontSize: 21,
                       fontWeight: FontWeight.w900,
                     ),
@@ -366,7 +366,7 @@ class _QuizCard extends StatelessWidget {
                       Text(
                         '$done / 5 bonnes réponses',
                         style: const TextStyle(
-                          color: kidIndigo,
+                          color: indigo,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -384,7 +384,7 @@ class _QuizCard extends StatelessWidget {
                 Text(
                   '${exercise['subject']}  ·  ${_grades[time['level'] as int]}',
                   style: const TextStyle(
-                    color: kidIndigo,
+                    color: indigo,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -392,7 +392,7 @@ class _QuizCard extends StatelessWidget {
                 Text(
                   exercise['question'] as String,
                   style: const TextStyle(
-                    color: kidInk,
+                    color: ink,
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
                   ),
@@ -418,7 +418,7 @@ class _QuizCard extends StatelessWidget {
         ? (constraints.maxWidth - 10) / 2
         : constraints.maxWidth;
     final style = OutlinedButton.styleFrom(
-      foregroundColor: kidIndigo,
+      foregroundColor: indigo,
       backgroundColor: const Color(0xfff8f7ff),
       side: const BorderSide(color: Color(0xffcac4f7), width: 1.5),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),

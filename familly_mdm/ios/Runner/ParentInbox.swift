@@ -19,6 +19,7 @@ struct ParentInbox: Codable {
     var policyVersion: Int64 = 0
     var rules: [String: Bool] = [:]
     var platform: String?
+    var managedTarget: String?
     var reportedSettings: DeviceSettings?
     var desiredSettings: DeviceSettings?
     var settingsVersion: Int64 = 0
@@ -27,7 +28,7 @@ struct ParentInbox: Codable {
 
     private enum CodingKeys: String, CodingKey {
       case name, key, items, apps, uninstall, policyVersion, rules
-      case platform, reportedSettings, desiredSettings, settingsVersion, access, updates
+      case platform, managedTarget, reportedSettings, desiredSettings, settingsVersion, access, updates
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
          uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
@@ -47,6 +48,7 @@ struct ParentInbox: Codable {
       uninstall = try values.decodeIfPresent([String].self, forKey: .uninstall) ?? []
       policyVersion = try values.decodeIfPresent(Int64.self, forKey: .policyVersion) ?? 0
       rules = try values.decodeIfPresent([String: Bool].self, forKey: .rules) ?? [:]
+      managedTarget = try values.decodeIfPresent(String.self, forKey: .managedTarget)
       platform = try values.decodeIfPresent(String.self, forKey: .platform)
       reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
@@ -153,6 +155,7 @@ struct ParentInbox: Codable {
     var answer: String?
     var approved: Bool?
     var sent = false
+    var groupStore: String?
 
     func row(channel: String, name: String) -> [String: Any] {
       var result: [String: Any] = [
@@ -163,7 +166,7 @@ struct ParentInbox: Codable {
         "status": approved.map { $0 ? "approved" : "denied" } ?? "pending", "sent": sent,
       ]
       // Managed approvals can only be delivered through the authenticated relay route.
-      if request.delivery == nil || approved != true { result["answer"] = answer }
+      if groupStore == nil && (request.delivery == nil || approved != true) { result["answer"] = answer }
       result["source"] = request.source
       result["delivery"] = request.delivery
       return result
@@ -193,6 +196,7 @@ struct ParentInbox: Codable {
   var children: [[String: Any]] {
     phones.sorted { $0.value.name < $1.value.name }
       .map { ["channel": $0.key, "name": $0.value.name, "platform": $0.value.platform ?? "android", "apps": $0.value.apps.map(\.row),
+        "managedPlay": $0.value.managedTarget != nil,
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
         "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
@@ -321,6 +325,14 @@ struct ParentInbox: Codable {
       phones[channel] = phone
       return true
     }
+    if let target = body["managedTarget"] as? String {
+      guard phone.platform != "ios", target.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+      else { throw Self.invalid }
+      guard phone.managedTarget != target else { return false }
+      phone.managedTarget = target
+      phones[channel] = phone
+      return true
+    }
     guard let time = body["time"] as? [String: Any], let minutes = time["minutes"] as? Int,
       let numbers = time["numbers"] as? [String], let level = time["level"] as? Int,
       let bonus = time["bonus"] as? Int, let repeatBonus = time["repeat"] as? Bool,
@@ -333,7 +345,8 @@ struct ParentInbox: Codable {
       let allowed = body["autoUpdates"] as? Bool {
       phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false)
     }
-    let changed = phone.reportedSettings != settings || previous != phone.updates
+    let changed = phone.reportedSettings != settings || previous != phone.updates || phone.managedTarget != nil
+    phone.managedTarget = nil
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
@@ -550,7 +563,8 @@ struct ParentInbox: Codable {
     guard decision.approved, decision.id == id, decision.sha256 == item.request.sha256 else { throw Self.invalid }
     let compactID = id.replacingOccurrences(of: "-", with: "")
     let packageName = item.request.packageName
-    let payload = "managed-play/v1\n\(channel)\n\(compactID)\n\(target)\n\(packageName)\n\(decision.issued)\n\(answer)"
+    let purpose = item.groupStore == nil ? "managed-play/v1" : "managed-play/group/v1"
+    let payload = "\(purpose)\n\(channel)\n\(compactID)\n\(target)\n\(packageName)\n\(decision.issued)\n\(answer)"
     let approvalKey = HMAC<SHA256>.authenticationCode(for: Data("familly/managed-play/v1".utf8),
       using: SymmetricKey(data: phone.key))
     let proof = HMAC<SHA256>.authenticationCode(for: Data(payload.utf8), using: SymmetricKey(data: Data(approvalKey)))
@@ -561,7 +575,7 @@ struct ParentInbox: Codable {
   private static let answerLifetime: Int64 = 604_800_000
 
   private static func decodeAnswer(_ token: String, channel: String, key: Data) throws
-    -> (id: String, sha256: String, approved: Bool, issued: Int64) {
+    -> (id: String, sha256: String, approved: Bool, issued: Int64, groupApp: String?) {
     guard token.utf8.count <= 8192 else { throw Self.invalid }
     let body = try Self.open(token, channel: channel, key: key, purpose: "answer")
     guard let id = body["id"] as? String, let sha256 = body["sha256"] as? String,
@@ -569,11 +583,12 @@ struct ParentInbox: Codable {
       let issued = body["issued"] as? Int64 else {
       throw ParentError("Réponse incorrecte ou expirée.")
     }
-    return (id, sha256, approve.boolValue, issued)
+    let groupApp = body["groupStore"] as? String == "appstore" ? body["packageName"] as? String : nil
+    return (id, sha256, approve.boolValue, issued, groupApp)
   }
 
   static func openAnswer(_ token: String, channel: String, key: Data, now: Int64) throws
-    -> (id: String, sha256: String, approved: Bool, issued: Int64) {
+    -> (id: String, sha256: String, approved: Bool, issued: Int64, groupApp: String?) {
     let decision = try decodeAnswer(token, channel: channel, key: key)
     guard (now - answerLifetime...now + 300_000).contains(decision.issued) else {
       throw ParentError("Réponse incorrecte ou expirée.")
@@ -602,9 +617,9 @@ struct ParentInbox: Codable {
     // another parent above always takes precedence over reopening the request.
     if id == nil {
       let delivered = Set(messages)
-      for index in phone.items.indices {
+      for index in phone.items.indices.reversed() {
         let item = phone.items[index]
-        guard !item.sent, item.approved == true, item.request.delivery == "managed-play",
+        guard !item.sent, item.approved == true, item.request.delivery == "managed-play" || item.groupStore != nil,
           let answer = item.answer,
           let draft = try? Self.decodeAnswer(answer, channel: channel, key: phone.key),
           draft.approved, draft.id == item.request.id, draft.sha256 == item.request.sha256,
@@ -612,6 +627,8 @@ struct ParentInbox: Codable {
         phone.items[index].answer = nil
         if delivered.contains(answer) {
           phone.items[index].sent = true
+        } else if item.groupStore != nil {
+          phone.items.remove(at: index)
         } else {
           // A fresh approval and timestamp require a new explicit decision.
           phone.items[index].approved = nil
@@ -716,19 +733,46 @@ struct ParentInbox: Codable {
         request.delivery == nil || existing.request.packageName == request.packageName else { throw Self.invalid }
       return request.id
     }
-    if phone.items.count >= 50 {
-      guard let oldest = phone.items.lastIndex(where: {
-        $0.approved != nil && ($0.request.delivery == nil || $0.sent)
-      }) else {
-        throw ParentError("Trop de demandes en attente pour cet appareil.")
-      }
-      phone.items.remove(at: oldest)
-    }
+    try Self.makeRoom(&phone)
     if request.source == "appstore" { phone.platform = "ios" }
     phone.items.append(Item(request: request))
     phone.items.sort { $0.request.createdAt > $1.request.createdAt }
     phones[channel] = phone
     return request.id
+  }
+
+  private static func makeRoom(_ phone: inout Phone) throws {
+    if phone.items.count >= 50 {
+      guard let oldest = phone.items.lastIndex(where: {
+        $0.approved != nil && (($0.request.delivery == nil && $0.groupStore == nil) || $0.sent)
+      }) else {
+        throw ParentError("Trop de demandes en attente pour cet appareil.")
+      }
+      phone.items.remove(at: oldest)
+    }
+  }
+
+  mutating func shareApproval(channel: String, from: String, id: String, managed: Bool) throws
+    -> (id: String, answer: String) {
+    guard channel != from, var phone = phones[channel], let original = phones[from]?.items.first(where: {
+      $0.request.id == id && $0.approved == true && $0.sent && $0.groupStore == nil
+    }), let store = original.request.source, store == (phone.platform == "ios" ? "appstore" : "play"),
+      managed == (phone.managedTarget != nil), !original.request.packageName.isEmpty else { throw Self.invalid }
+    let source = original.request
+    let issued = Int64(Date().timeIntervalSince1970 * 1000)
+    let request = Request(id: UUID().uuidString.lowercased(), packageName: source.packageName,
+      label: source.label, version: "", status: "pending", sha256: source.sha256, signerSha256: "",
+      source: store, delivery: managed ? "managed-play" : nil, managedTarget: phone.managedTarget,
+      createdAt: issued, size: 0)
+    guard request.valid else { throw Self.invalid }
+    var body: [String: Any] = ["id": request.id, "sha256": request.sha256, "approve": true,
+      "issued": issued, "groupStore": store, "packageName": request.packageName]
+    body["managedTarget"] = phone.managedTarget
+    let answer = try Self.seal(body, channel: channel, key: phone.key, purpose: "answer")
+    try Self.makeRoom(&phone)
+    phone.items.insert(Item(request: request, answer: answer, approved: true, groupStore: store), at: 0)
+    phones[channel] = phone
+    return (request.id, answer)
   }
 
   mutating func respond(channel: String, id: String, approve: Bool) throws -> String {

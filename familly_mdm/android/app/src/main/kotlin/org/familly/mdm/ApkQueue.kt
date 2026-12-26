@@ -78,6 +78,7 @@ class ApkQueue(private val context: Context) {
 
     fun list(): List<Map<String, Any>> = store.list()
     fun submitPlay(name: String, target: String? = null) = store.submitPlay(name, target)
+    internal fun acceptGroup(listing: GroupListing) = store.acceptGroup(listing)
     internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
         store.acceptSupervision(name, available, requested)
     fun verifiedFile(id: String): File = store.verifiedFile(id)
@@ -126,6 +127,21 @@ internal class ApkStore(private val directory: File) {
         "label" to if (name.isEmpty()) "Application non identifiée" else "Google Play",
         "sha256" to PlayStore.digest(name), "size" to 0L, "version" to "", "signerSha256" to "",
     )
+
+    // A group approval is already decided. It must never become an outgoing
+    // request, or turn a local APK or a later request into an approved one.
+    fun acceptGroup(listing: GroupListing): Boolean = synchronized(indexLock) {
+        require(listing.store == "play")
+        val rows = list()
+        if (rows.any { it["id"] == listing.id }) return false
+        check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
+        val message = if (listing.target != null)
+            "Accord reçu. Installation automatique en attente de Google Play."
+        else "Accord reçu pour tes appareils. Un parent peut continuer dans Google Play depuis l’historique."
+        val row = listing.row() + mapOf("status" to "approved", "message" to message)
+        saveHistory(listOf(row) + rows)
+        true
+    }
 
     // Resolve only the exact Play listing, including a request left pending by an
     // older version. Never turn a sign-in or service restart into a new request.

@@ -27,6 +27,31 @@ final class ChildDeviceTests: XCTestCase {
     XCTAssertFalse(decision.body.contains("Dessin"))
   }
 
+  func testAppStoreGroupApprovalWithoutASecondRequest() throws {
+    var phone = ChildDevice()
+    var tablet = ChildDevice()
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Téléphone", code: phone.pairCode())
+    try inbox.addChild(name: "Tablette", code: tablet.pairCode())
+    let source = try phone.pairing().channel
+    let peer = try tablet.pairing().channel
+    try inbox.receiveDeviceState(XCTUnwrap(tablet.outgoing.first?.message))
+    try phone.submit(link: link)
+    let id = try inbox.receive(XCTUnwrap(phone.pending.first?.envelope))
+    _ = try inbox.respond(channel: source, id: id, approve: true)
+    inbox.markSent(channel: source, id: id)
+    let shared = try inbox.shareApproval(channel: peer, from: source, id: id, managed: false)
+    XCTAssertFalse(phone.receiveBatch([shared.answer]))
+    XCTAssertTrue(tablet.receiveBatch([shared.answer, shared.answer]))
+    XCTAssertEqual(tablet.requests.count, 1)
+    XCTAssertTrue(tablet.pending.isEmpty)
+    XCTAssertEqual(try tablet.approvedListing(id: shared.id).lastPathComponent, "id12345678")
+    tablet.clearHistory()
+    tablet = try JSONDecoder().decode(ChildDevice.self, from: JSONEncoder().encode(tablet))
+    XCTAssertFalse(tablet.receiveBatch([shared.answer]))
+    XCTAssertTrue(tablet.requests.isEmpty)
+  }
+
   func testChildMessagesAreBoundToOnePhoneAndRememberedAcrossRestarts() throws {
     var child = ChildDevice()
     var inbox = ParentInbox()

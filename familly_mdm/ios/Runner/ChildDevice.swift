@@ -45,6 +45,8 @@ struct ChildDevice: Codable {
   private var report: String?
   // Optional for existing encrypted accounts.
   private var notices: [Notice]?
+  // Keep consumed decisions even when the child clears the visible history.
+  private var groupApprovals: [String: Int64]?
   var alertsEnabled: Bool?
   var recent: [Notice] {
     let cutoff = Int64(Date().timeIntervalSince1970 * 1000) - 86_400_000
@@ -79,11 +81,12 @@ struct ChildDevice: Codable {
   mutating func receiveBatch(_ answers: [String]) -> Bool {
     let before = notices
     let count = pending.count
+    let previous = groupApprovals
     for token in answers {
-      if !pending.isEmpty, (try? receive(token)) != nil { continue }
+      if (try? receive(token)) != nil { continue }
       try? receiveMessage(token)
     }
-    return before != notices || count != pending.count
+    return before != notices || count != pending.count || previous != groupApprovals
   }
 
   var linked: Bool { key != nil }
@@ -162,6 +165,7 @@ struct ChildDevice: Codable {
     key = nil
     report = nil
     notices = nil
+    groupApprovals = nil
     alertsEnabled = nil
     for index in requests.indices { requests[index].envelope = nil }
   }
@@ -187,6 +191,22 @@ struct ChildDevice: Codable {
     guard let key, token.utf8.count <= 8192 else { throw ParentError("Réponse incorrecte.") }
     let decision = try ParentInbox.openAnswer(token.trimmingCharacters(in: .whitespacesAndNewlines),
       channel: pairing().channel, key: key, now: now)
+    if let app = decision.groupApp {
+      guard decision.approved, Self.validID(app), decision.sha256 == Self.digest(app),
+        UUID(uuidString: decision.id)?.uuidString.lowercased() == decision.id,
+        groupApprovals?[decision.id] == nil, !requests.contains(where: { $0.id == decision.id })
+      else { throw ParentError("Accord de groupe déjà traité ou invalide.") }
+      if requests.count >= 50, let oldest = requests.lastIndex(where: { $0.approved != nil }) {
+        requests.remove(at: oldest)
+      }
+      groupApprovals = (groupApprovals ?? [:]).filter { $0.value >= now - 604_800_000 }
+      groupApprovals?[decision.id] = decision.issued
+      let label = "App Store · \(app)"
+      requests.insert(Request(id: decision.id, appID: app, label: label, createdAt: decision.issued,
+                              approved: true), at: 0)
+      addNotice(Notice(id: decision.id, issued: now, text: label, kind: "approved"))
+      return
+    }
     guard let item = pending.first(where: { $0.id == decision.id }),
       decision.sha256 == Self.digest(item.appID) else {
       throw ParentError("Réponse expirée, déjà traitée ou sans demande correspondante.")

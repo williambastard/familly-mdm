@@ -41,7 +41,12 @@ void main() {
     return remote;
   }
 
-  Future<void> start(WidgetTester tester, {bool conflict = false}) async {
+  Future<void> start(
+    WidgetTester tester, {
+    bool conflict = false,
+    bool onlyPhone = false,
+    bool managedTablet = false,
+  }) async {
     responses = [];
     api = FamilyApi(
       defaultFamilyServer,
@@ -56,7 +61,7 @@ void main() {
       );
     }))!;
     final requests = [
-      for (final (index, phone) in _phones.indexed)
+      for (final (index, phone) in _phones.take(onlyPhone ? 1 : 2).indexed)
         <String, Object?>{
           'channel': phone['channel'],
           'child': phone['name'],
@@ -86,7 +91,12 @@ void main() {
             'admin': unlocked,
             'relay': true,
             'familySupported': true,
-            'children': unlocked ? _phones : [],
+            'children': unlocked
+                ? [
+                    _phones.first,
+                    {..._phones.last, 'managedPlay': managedTablet},
+                  ]
+                : [],
             'requests': unlocked ? requests : [],
           };
         case 'familyRead':
@@ -97,6 +107,9 @@ void main() {
           return null;
         case 'lock':
           unlocked = false;
+          return null;
+        case 'shareApproval':
+          responses.add(call);
           return null;
         case 'respond':
           responses.add(call);
@@ -129,6 +142,66 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  for (final managed in [false, true]) {
+    testWidgets(
+      'Une demande sur le téléphone suffit pour la tablette (gérée = $managed)',
+      (tester) async {
+        await start(tester, onlyPhone: true, managedTablet: managed);
+        expect(
+          find.textContaining('Accord aussi pour Tablette'),
+          findsOneWidget,
+        );
+        await tap(tester, 'Autoriser');
+        expect(find.textContaining('Téléphone · Tablette'), findsOneWidget);
+        expect(responses, isEmpty);
+        await tap(tester, 'Autoriser sur 2 appareils');
+        expect(responses.map((c) => c.method), ['respond', 'shareApproval']);
+        expect(responses.last.arguments, {
+          'channel': _phones.last['channel'],
+          'from': _phones.first['channel'],
+          'id': responses.first.arguments['id'],
+          'managed': managed,
+        });
+        expect(find.text('En attente · 0'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('Un refus concerne uniquement la demande réelle', (tester) async {
+    await start(tester, onlyPhone: true);
+    await tap(tester, 'Refuser');
+    await tap(tester, 'Refuser');
+    expect(responses.single.method, 'respond');
+    expect(responses.single.arguments['approve'], false);
+  });
+
+  testWidgets(
+    'Un accord en conflit ne déclenche aucune installation sur la tablette',
+    (tester) async {
+      await start(tester, onlyPhone: true, conflict: true);
+      await tap(tester, 'Autoriser');
+      await tap(tester, 'Autoriser sur 2 appareils');
+      expect(responses.single.method, 'respond');
+      expect(find.textContaining('Décision à vérifier pour'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Un appareil sans demande déplacé entre-temps ne reçoit rien', (
+    tester,
+  ) async {
+    await start(tester, onlyPhone: true);
+    await tap(tester, 'Autoriser');
+    await tester.runAsync(
+      () => api.edit(
+        local,
+        (r) => r.editGroup(null, 'Lina', {_phones.last['channel']!}),
+      ),
+    );
+    await tap(tester, 'Autoriser sur 2 appareils');
+    expect(responses, isEmpty);
+    expect(find.textContaining('Vérifiez la composition'), findsOneWidget);
+  });
 
   for (final approve in [true, false]) {
     final action = approve ? 'Autoriser' : 'Refuser';

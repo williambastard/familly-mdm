@@ -129,15 +129,20 @@ List<String> additionalApprovalChannels(
   final channel = batch.first['channel'];
   final group = groupByChannel[channel];
   final platform = platformByChannel[channel];
-  if (channel is! String || !_channel.hasMatch(channel) ||
-      group == null || group.trim().isEmpty) return [];
+  if (channel is! String ||
+      !_channel.hasMatch(channel) ||
+      group == null ||
+      group.trim().isEmpty)
+    return [];
   final app = _application(batch.first, platform);
   if (app == null || app.source == 'apk') return [];
   final requested = batch.map((row) => row['channel']).toSet();
   return [
     for (final entry in groupByChannel.entries)
-      if (entry.value == group && _channel.hasMatch(entry.key) &&
-          platformByChannel[entry.key] == platform && !requested.contains(entry.key))
+      if (entry.value == group &&
+          _channel.hasMatch(entry.key) &&
+          platformByChannel[entry.key] == platform &&
+          !requested.contains(entry.key))
         entry.key,
   ];
 }

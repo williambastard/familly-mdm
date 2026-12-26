@@ -2,13 +2,11 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-const ink = Color(0xff192d54);
-const indigo = Color(0xff4c49ba);
-const lavender = Color(0xffe6e5ff);
-const forest = Color(0xff146558);
-const mint = Color(0xffcaf4e8);
-const paper = Color(0xfff5f6fc);
-const amber = Color(0xff92531a);
+import 'kid_art.dart' show FoxMascot;
+import 'palette.dart';
+
+export 'palette.dart';
+
 const space = SizedBox(height: 16);
 
 ThemeData familyTheme() {
@@ -196,6 +194,94 @@ class SectionTitle extends StatelessWidget {
   );
 }
 
+class FamilyShield extends StatelessWidget {
+  const FamilyShield({super.key, this.size = 34});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    alignment: Alignment.center,
+    children: [
+      Icon(Icons.shield_rounded, size: size, color: indigo),
+      Padding(
+        padding: EdgeInsets.only(bottom: size * .09),
+        child: Icon(
+          Icons.favorite_rounded,
+          size: size * .47,
+          color: Colors.white,
+        ),
+      ),
+    ],
+  );
+}
+
+class _RoleChoice extends StatelessWidget {
+  const _RoleChoice({
+    required this.parent,
+    required this.selected,
+    required this.onTap,
+  });
+  final bool parent;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    inMutuallyExclusiveGroup: true,
+    child: Material(
+      color: parent ? kidLilac : const Color(0xffddf4ff),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(
+          color: selected ? indigo : Colors.transparent,
+          width: 2,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (parent)
+                    const Center(child: FamilyShield(size: 62))
+                  else
+                    const Center(child: FoxMascot(size: 62)),
+                  const SizedBox(height: 4),
+                  Text(
+                    parent ? 'Parent' : 'Enfant',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 17,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (selected)
+              const Positioned(
+                top: 9,
+                right: 9,
+                child: Icon(
+                  Icons.check_circle_rounded,
+                  color: indigo,
+                  size: 20,
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 class EntryForm extends StatefulWidget {
   const EntryForm({
     super.key,
@@ -292,22 +378,22 @@ class _EntryFormState extends State<EntryForm> {
       ),
       if (chooseRole) ...[
         const SectionTitle('À qui est ce téléphone ?'),
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(
-              value: false,
-              label: Text('Enfant'),
-              icon: Icon(Icons.face_outlined),
-            ),
-            ButtonSegment(
-              value: true,
-              label: Text('Parent'),
-              icon: Icon(Icons.person_outline),
-            ),
+        Row(
+          children: [
+            for (final parent in [false, true]) ...[
+              if (parent) const SizedBox(width: 12),
+              Expanded(
+                child: _RoleChoice(
+                  parent: parent,
+                  selected: widget.parentChoice == parent,
+                  onTap: () {
+                    if (widget.parentChoice != parent)
+                      widget.onRoleChanged(parent);
+                  },
+                ),
+              ),
+            ],
           ],
-          selected: {?widget.parentChoice},
-          emptySelectionAllowed: needsRole,
-          onSelectionChanged: (v) => widget.onRoleChanged(v.single),
         ),
         const SizedBox(height: 10),
         if (widget.parentChoice case final bool parent)

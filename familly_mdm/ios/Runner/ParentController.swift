@@ -353,11 +353,20 @@ final class ParentController {
         auth: next.data.inbox.relayCredential(channel: channel), session: network)
       _ = try requireSession(started)
       return state
-    case "respond":
-      guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
+    case "respond", "shareApproval":
       let channel = try string("channel")
-      let id = try string("id")
-      let answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
+      let id, answer: String
+      if method == "shareApproval" {
+        guard next.data.relay != nil, let managed = arguments["managed"] as? Bool else {
+          throw ParentError("Synchronisez les appareils du groupe.")
+        }
+        (id, answer) = try next.data.inbox.shareApproval(channel: channel, from: string("from"),
+          id: string("id"), managed: managed)
+      } else {
+        guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
+        id = try string("id")
+        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
+      }
       let managed = try next.data.inbox.managedPlayApproval(channel: channel, id: id, answer: answer)
       guard managed == nil || next.data.relay != nil else {
         throw ParentError("Configurez le relais pour autoriser cette installation Google Play géré.")
@@ -369,7 +378,7 @@ final class ParentController {
                                    relay: relay, started: started)
         else { throw ParentError("Un autre parent a déjà répondu à cette demande.") }
       }
-      return managed == nil ? answer : nil
+      return managed == nil && method == "respond" ? answer : nil
     case "inviteScreen":
       let channel = try string("channel")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }

@@ -32,6 +32,44 @@ Map<Object?, Object?> _request(
 };
 
 void main() {
+  test(
+    'extends a single verified listing only within one group and one platform',
+    () {
+      final first = _request(_a);
+      expect(additionalApprovalChannels([first], _groups, _android), [_b]);
+      expect(
+        additionalApprovalChannels([first, _request(_b)], _groups, _android),
+        isEmpty,
+      );
+      expect(additionalApprovalChannels([first], {}, _android), isEmpty);
+      expect(
+        additionalApprovalChannels([first], _groups, {..._android, _b: 'ios'}),
+        isEmpty,
+      );
+      expect(
+        additionalApprovalChannels(
+          [_request(_a, source: 'appstore', package: '123')],
+          _groups,
+          _ios,
+        ),
+        [_b],
+      );
+      for (final row in [
+        _request(_a, source: 'apk'),
+        _request(_a, package: ''),
+        {...first, 'sha256': 'e' * 64},
+        {...first, 'status': 'denied'},
+        {...first, 'delivery': 'unknown'},
+      ]) {
+        expect(additionalApprovalChannels([row], _groups, _android), isEmpty);
+      }
+      final managed = _request(_b)..['delivery'] = 'managed-play';
+      expect(groupRequests([first, managed], _groups, _android), [
+        [first, managed],
+      ]);
+    },
+  );
+
   test('preserves order and separates repeated requests on each device', () {
     final first = _request(_a);
     final otherChild = _request(_c);

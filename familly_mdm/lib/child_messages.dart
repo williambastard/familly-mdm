@@ -7,7 +7,7 @@ import 'requests.dart';
 
 const _slate = Color(0xff52627b);
 const _title = TextStyle(
-  color: kidInk,
+  color: ink,
   fontSize: 22,
   height: 1.15,
   fontWeight: FontWeight.w800,
@@ -91,7 +91,7 @@ class _MessageComposerState extends State<MessageComposer> {
           children: [
             CircleAvatar(
               backgroundColor: kidLilac,
-              foregroundColor: kidIndigo,
+              foregroundColor: indigo,
               child: Icon(Icons.mark_chat_unread_outlined, size: 21),
             ),
             SizedBox(width: 12),
@@ -116,7 +116,7 @@ class _MessageComposerState extends State<MessageComposer> {
                       child: Text(
                         widget.devices.single['name'] as String,
                         style: const TextStyle(
-                          color: kidInk,
+                          color: ink,
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
                         ),
@@ -167,7 +167,7 @@ class _MessageComposerState extends State<MessageComposer> {
                 const Text(
                   'Messages rapides',
                   style: TextStyle(
-                    color: kidInk,
+                    color: ink,
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
                   ),
@@ -184,7 +184,7 @@ class _MessageComposerState extends State<MessageComposer> {
                         label: Text(text),
                         backgroundColor: kidLilac,
                         labelStyle: const TextStyle(
-                          color: kidIndigo,
+                          color: indigo,
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
                         ),
@@ -241,7 +241,7 @@ class _MessageComposerState extends State<MessageComposer> {
           FilledButton.icon(
             style: FilledButton.styleFrom(
               foregroundColor: Colors.white,
-              backgroundColor: kidIndigo,
+              backgroundColor: indigo,
             ),
             onPressed:
                 selected == null ||
@@ -306,7 +306,7 @@ class ChildNoticeDialog extends StatelessWidget {
               child: Icon(first.icon, size: 36),
             )
           else
-            const Icon(Icons.notifications_rounded, color: kidIndigo, size: 34),
+            const Icon(Icons.notifications_rounded, color: indigo, size: 34),
           const SizedBox(height: 8),
           Text(
             history
@@ -340,7 +340,7 @@ class ChildNoticeDialog extends StatelessWidget {
           width: 390,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: kidIndigo,
+              backgroundColor: indigo,
               foregroundColor: Colors.white,
               shape: const StadiumBorder(),
             ),
@@ -391,7 +391,7 @@ class ChildNoticeDialog extends StatelessWidget {
                       Text(
                         style.title,
                         style: const TextStyle(
-                          color: kidInk,
+                          color: ink,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -407,7 +407,7 @@ class ChildNoticeDialog extends StatelessWidget {
             item['text'] as String,
             textAlign: single ? TextAlign.center : TextAlign.start,
             style: TextStyle(
-              color: kidInk,
+              color: ink,
               fontSize: single ? 20 : 17,
               height: 1.35,
               fontWeight: single ? FontWeight.w700 : FontWeight.w500,
@@ -444,7 +444,7 @@ class ChildNoticeDialog extends StatelessWidget {
     title: 'Message de ton parent',
     icon: Icons.chat_bubble_rounded,
     tint: kidLilac,
-    ink: kidIndigo,
+    ink: indigo,
   ),
 };
 
@@ -474,7 +474,7 @@ class ParentOverview extends StatelessWidget {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [kidInk, Color(0xff333d8b), kidIndigo],
+          colors: [ink, Color(0xff333d8b), indigo],
         ),
         borderRadius: BorderRadius.circular(26),
         boxShadow: const [
@@ -564,7 +564,7 @@ class ParentOverview extends StatelessWidget {
           FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: Colors.white,
-              foregroundColor: kidIndigo,
+              foregroundColor: indigo,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             ),
             icon: Icon(

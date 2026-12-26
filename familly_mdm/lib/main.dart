@@ -915,7 +915,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   List<String> approvalPeers(List<RowData> batch) {
     final current = roster;
     if (!parent || !online || current == null) return [];
-    return additionalApprovalChannels(batch, current.assignments, current.platforms);
+    return additionalApprovalChannels(
+      batch,
+      current.assignments,
+      current.platforms,
+    );
   }
 
   Future<void> decide(List<RowData> batch, bool approve) async {
@@ -934,8 +938,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
     final play = item['source'] == 'play';
     final appStore = item['source'] == 'appstore';
-    final managed = batch.where(managedPlayRequest).length +
-        children.where((d) => peers.contains(d['channel']) && d['managedPlay'] == true).length;
+    final managed =
+        batch.where(managedPlayRequest).length +
+        children
+            .where(
+              (d) => peers.contains(d['channel']) && d['managedPlay'] == true,
+            )
+            .length;
     final choice = await prompt(
       Prompt(
         !approve
@@ -1001,7 +1010,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 'channel': peer,
                 'from': approved['channel'],
                 'id': approved['id'],
-                'managed': children.any((d) => d['channel'] == peer && d['managedPlay'] == true),
+                'managed': children.any(
+                  (d) => d['channel'] == peer && d['managedPlay'] == true,
+                ),
               });
               continue;
             }
@@ -2057,10 +2068,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             children: [
               Row(
                 children: [
-                  Icon(
-                    child['platform'] == 'ios'
-                        ? Icons.phone_iphone_rounded
-                        : Icons.phone_android_rounded,
+                  CircleAvatar(
+                    backgroundColor: kidLilac,
+                    foregroundColor: indigo,
+                    child: Icon(
+                      child['platform'] == 'ios'
+                          ? Icons.phone_iphone_rounded
+                          : Icons.phone_android_rounded,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -2255,7 +2270,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     String? subtitle,
   ]) => Panel(
     child: ListTile(
-      leading: Icon(icon, color: forest),
+      leading: CircleAvatar(
+        backgroundColor: kidLilac,
+        foregroundColor: indigo,
+        child: Icon(icon, size: 21),
+      ),
       title: Text(title),
       onTap: action,
       subtitle: subtitle == null ? null : Text(subtitle),
@@ -2599,20 +2618,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     color: Color(0xffed9222),
                   )
                 else
-                  const Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Icon(Icons.shield_rounded, size: 34, color: indigo),
-                      Padding(
-                        padding: EdgeInsets.only(bottom: 3),
-                        child: Icon(
-                          Icons.favorite_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
+                  const FamilyShield(),
                 const SizedBox(width: 7),
                 Text(
                   childHome ? 'Mon espace' : 'Familly MDM',
@@ -2652,7 +2658,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   onPressed: () => setState(() => unlocking = true),
                   style: TextButton.styleFrom(
                     backgroundColor: Colors.white,
-                    foregroundColor: kidInk,
+                    foregroundColor: ink,
                     side: const BorderSide(color: Color(0xffeae3db)),
                     textStyle: const TextStyle(
                       fontFamily: 'Nunito',

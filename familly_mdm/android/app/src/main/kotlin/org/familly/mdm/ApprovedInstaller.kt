@@ -29,6 +29,36 @@ class ApprovedInstaller(private val context: Context) {
         }
     }
 
+    internal fun approveGroup(listing: GroupListing) {
+        val consumed = context.getSharedPreferences("group_approvals", Context.MODE_PRIVATE)
+        if (consumed.contains(listing.id)) return
+        if (listing.target != null) {
+            queue.acceptGroup(listing)
+            ManagedPlay.reconcile(context, queue)
+        } else {
+            val policy = FamilyPolicy(context)
+            if (!policy.owner || !policy.enabled) return
+            check(policy.tryInstall {
+                check(policy.guarded) { "Protection des installations inactive." }
+                if (queue.acceptGroup(listing)) restore(listing.id, listing.name, policy)
+            }) { "Installation différée pendant la connexion Google." }
+        }
+        // History can be cleared before the relay expires the decision.
+        val edit = consumed.edit()
+        val cutoff = System.currentTimeMillis() - 7 * ChildNotice.DAY
+        consumed.all.forEach { (id, issued) -> if (issued is Long && issued < cutoff) edit.remove(id) }
+        check(edit.putLong(listing.id, listing.issued).commit())
+        queue.list().firstOrNull { it["id"] == listing.id }?.let { row ->
+            ChildNotice.decision(row)?.let { ChildAlerts.receive(context, listOf(it)) }
+        }
+    }
+
+    private fun restore(id: String, name: String, policy: FamilyPolicy) {
+        if (policy.restorePlayApp(name)) {
+            queue.transition(id, "approved", "installed", "Application disponible sur ce téléphone.")
+        }
+    }
+
     private fun applyDecision(id: String, approve: Boolean) {
         if (!approve) {
             check(queue.transition(id, "pending", "denied")) { "Demande déjà traitée." }
@@ -64,10 +94,7 @@ class ApprovedInstaller(private val context: Context) {
                 "Application à télécharger. Un parent peut continuer dans Google Play depuis l’historique.")) {
                 "Partagez la fiche Google Play avant de donner votre accord."
             }
-            val name = request["packageName"] as String
-            if (policy.restorePlayApp(name)) {
-                queue.transition(id, "approved", "installed", "Application disponible sur ce téléphone.")
-            }
+            restore(id, request["packageName"] as String, policy)
             return
         }
         val apk = try {

@@ -1,12 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'components.dart' show indigo, ink;
-
-const kidPaper = Color(0xfffff9ef);
-const kidInk = ink;
-const kidIndigo = indigo;
-const kidGold = Color(0xffffbe41);
-const kidLilac = Color(0xffedeaff);
+import 'palette.dart';
 
 /// The sky and the character are decorative. Text stays in a separate,
 /// unconstrained column so that larger type can increase the height.
@@ -231,7 +225,7 @@ class _FoxPainter extends CustomPainter {
         ..lineTo(102, 132)
         ..quadraticBezierTo(98, 119, 83, 115)
         ..close(),
-      kidIndigo,
+      indigo,
     );
     line(
       Path()
@@ -240,7 +234,7 @@ class _FoxPainter extends CustomPainter {
       const Color(0xffffda61),
       4,
     );
-    oval(74, 107, 34, 11, kidIndigo);
+    oval(74, 107, 34, 11, indigo);
     oval(74, 103, 34, 10, const Color(0xff7367e7));
     oval(74, 112, 6, 6, kidGold);
     oval(72, 110, 2, 2, cream);
@@ -371,7 +365,7 @@ class _FoxPainter extends CustomPainter {
             ..lineTo(x + r, y - r)
             ..lineTo(x - r, y + r)
             ..lineTo(x + r, y + r),
-          kidIndigo,
+          indigo,
           3,
         );
       }
@@ -422,7 +416,7 @@ class KidWelcome extends StatelessWidget {
             fontWeight: FontWeight.w900,
             fontSize: 21,
             height: 1.15,
-            color: kidInk,
+            color: ink,
           ),
         ),
         const SizedBox(height: 8),
@@ -435,7 +429,7 @@ class KidWelcome extends StatelessWidget {
               ? 'Demande une appli et retrouve les réponses de ton parent ici.'
               : 'Tu peux demander une appli. Les installations restent possibles sans accord.',
           style: const TextStyle(
-            color: kidInk,
+            color: ink,
             height: 1.35,
             fontWeight: FontWeight.w700,
           ),
@@ -539,7 +533,7 @@ class KidTile extends StatelessWidget {
                           Text(
                             title,
                             style: const TextStyle(
-                              color: kidInk,
+                              color: ink,
                               fontWeight: FontWeight.w900,
                               fontSize: 16.5,
                               letterSpacing: -.3,
