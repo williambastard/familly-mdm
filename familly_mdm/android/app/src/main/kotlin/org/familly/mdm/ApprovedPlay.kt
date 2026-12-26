@@ -3,6 +3,7 @@ package org.familly.mdm
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
@@ -29,9 +30,13 @@ internal object ApprovedPlay {
         val id = waiting ?: return
         val app = context.applicationContext
         MainActivity.worker.execute {
-            if (waiting != id || !ready(app)) return@execute
-            waiting = null
-            runCatching { open(app, id) }.onFailure {
+            if (waiting != id) return@execute
+            runCatching {
+                if (!ready(app)) return@execute
+                waiting = null
+                open(app, id)
+            }.onFailure {
+                waiting = null
                 Log.w("FamillyMDM", "Ouverture de la fiche Play indisponible.", it)
                 main.post {
                     Toast.makeText(app, "Accord reçu. Ouvre Google Play depuis l’historique de Familly.",
@@ -45,11 +50,11 @@ internal object ApprovedPlay {
         ScreenTime.interactive(context) && ScreenTime.allowedDuringTimeout(context) == null &&
         context.getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL
 
-    private fun boot(context: Context) = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
+    private fun boot(context: Context) = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 
     private fun deadline(row: Map<String, Any>, boot: Int): Long {
         val saved = row["playUntil"] as? String ?: return SystemClock.elapsedRealtime() + WINDOW_MS
-        if (!saved.startsWith("$boot:")) return 0L
+        if (boot < 0 || !saved.startsWith("$boot:")) return 0L
         return saved.substringAfter(':').toLongOrNull() ?: 0L
     }
 
@@ -66,7 +71,7 @@ internal object ApprovedPlay {
             if (!seen.add(name) || !approved(row, name) || name in GoogleSupervision.packages && !admin) row
             else if (deadline(row, boot) <= SystemClock.elapsedRealtime())
                 row + mapOf("playAction" to "renew", "message" to "Le délai d’installation est écoulé.")
-            else row + mapOf("playAction" to "open", "message" to "Dans le Play Store, touche « Installer ».")
+            else row + mapOf("playAction" to "open", "message" to "Touche « Installer » dans les cinq minutes après la première ouverture.")
         }
     }
 
@@ -88,16 +93,16 @@ internal object ApprovedPlay {
         val view = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$name"))
             .setPackage(PlayStore.STORE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pm = app.packageManager
-        val play = pm.resolveActivity(view, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+        val play = pm.resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
         check(play != null && play.packageName == PlayStore.STORE &&
             play.applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 &&
             !pm.isPackageSuspended(PlayStore.STORE)) { "Google Play est indisponible sur ce téléphone." }
 
         val policy = FamilyPolicy(app)
         if (waiting == id) waiting = null
-        queue.startPlayWindow(id, "$boot:$until")
         policy.openApprovedPlay(id, name, until) {
             check(ready(app)) { "Google Play est indisponible pour le moment." }
+            queue.startPlayWindow(id, "$boot:$until")
             app.startActivity(view)
         }
     }

@@ -41,7 +41,7 @@ class ApprovedInstaller(private val context: Context) {
             check(policy.tryInstall {
                 check(policy.guarded) { "Protection des installations inactive." }
                 if (queue.acceptGroup(listing)) restore(listing.id, listing.name, policy)
-            }) { "Installation différée pendant la connexion Google." }
+            }) { "Installation différée pendant l’utilisation de Google Play ou la configuration Google." }
         }
         // History can be cleared before the relay expires the decision.
         val edit = consumed.edit()
@@ -81,7 +81,7 @@ class ApprovedInstaller(private val context: Context) {
         // Fail before consuming the pending row. The subscription will retry
         // the same authenticated answer without advancing its mailbox tag.
         check(policy.tryInstall { applyApproval(id, policy) }) {
-            "Installation différée pendant la connexion Google."
+            "Installation différée pendant l’utilisation de Google Play ou la configuration Google."
         }
     }
 

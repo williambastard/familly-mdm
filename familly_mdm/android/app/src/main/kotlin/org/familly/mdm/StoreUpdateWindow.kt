@@ -153,7 +153,7 @@ internal class StoreUpdateWindow(private val context: Context) {
                 if (identity !in before || name in pending) checkNewPackage(name)
             }
             edit.putStringSet(PENDING, sessions.mapNotNull { it.appPackageName }.toSet() - after.keys)
-            if (target != null && target !in after) {
+            if (target != null && target !in after && observer != null) {
                 val existing = state.getStringSet(EXISTING_SESSIONS, null).orEmpty()
                 val requestId = checkNotNull(state.getString(REQUEST, null))
                 val started = sessions.filter { it.installerPackageName == PlayStore.STORE &&
@@ -168,10 +168,25 @@ internal class StoreUpdateWindow(private val context: Context) {
 
     fun packageAdded(name: String) {
         val pending = state.getStringSet(PENDING, null).orEmpty()
-        if (active || name in pending || pendingPlay(name) != null) checkNewPackage(name)
+        val delayed = pendingPlay(name) != null
+        val before = state.getStringSet(BASELINE, null)
+        val identity = if (before == null) null else try {
+            "$name:${pm.getPackageInfo(name, 0).firstInstallTime}"
+        } catch (_: PackageManager.NameNotFoundException) {
+            return
+        }
+        if (delayed || name in pending || before != null && identity != null && identity !in before) {
+            checkNewPackage(name)
+        }
         val remaining = playSessions.filterNot { it.substringAfter(':').substringBefore(':') == name }.toSet()
         if (name in pending || remaining.size != playSessions.size) {
-            check(state.edit().putStringSet(PENDING, pending - name).putStringSet(PLAY_SESSIONS, remaining).commit())
+            val edit = state.edit().putStringSet(PENDING, pending - name).putStringSet(PLAY_SESSIONS, remaining)
+            // A late Play download can finish in a different window. Its closing
+            // inventory must not suspend this exact install after consuming the session.
+            if (delayed && before != null && identity != null && installedFromPlay(name)) {
+                edit.putStringSet(BASELINE, before + identity)
+            }
+            check(edit.commit())
             stopObservingIfIdle()
         }
     }
@@ -182,6 +197,7 @@ internal class StoreUpdateWindow(private val context: Context) {
     fun pendingPlay(name: String): String? {
         if (playSessions.isEmpty()) return null
         observeSessions()
+        stopObservingIfIdle()
         return playSessions.firstOrNull { it.substringAfter(':').substringBefore(':') == name }
             ?.substringAfterLast(':')
     }
@@ -189,13 +205,21 @@ internal class StoreUpdateWindow(private val context: Context) {
     private fun observeSessions() {
         if (observer != null) return
         val callback = PlayObserver(context.applicationContext)
-        pm.packageInstaller.registerSessionCallback(callback, Handler(Looper.getMainLooper()))
+        try {
+            pm.packageInstaller.registerSessionCallback(callback, Handler(Looper.getMainLooper()))
+        } catch (e: RuntimeException) {
+            // Keep the normal monitoring of pending packages, without granting an exception.
+            state.edit().remove(PLAY_SESSIONS).apply()
+            Log.w("FamillyMDM", "Suivi de la session Google Play indisponible.", e)
+            return
+        }
+        observer = callback
+        if (playSessions.isEmpty()) return
         // After a process restart only a session still known to Android can retain its approval.
         val live = pm.packageInstaller.allSessions.filter { it.installerPackageName == PlayStore.STORE }
             .map { "${it.sessionId}:${it.appPackageName}" }.toSet()
         val valid = playSessions.filter { it.substringBeforeLast(':') in live }.toSet()
         if (valid.size != playSessions.size) check(state.edit().putStringSet(PLAY_SESSIONS, valid).commit())
-        observer = callback
     }
 
     private fun stopObservingIfIdle() {
@@ -211,11 +235,14 @@ internal class StoreUpdateWindow(private val context: Context) {
         override fun onBadgingChanged(sessionId: Int) = Unit
         override fun onActiveChanged(sessionId: Int, active: Boolean) = Unit
         override fun onProgressChanged(sessionId: Int, progress: Float) = Unit
-        override fun onFinished(sessionId: Int, success: Boolean) = synchronized(FamilyPolicy::class.java) {
+        override fun onFinished(sessionId: Int, success: Boolean): Unit = synchronized(FamilyPolicy::class.java) {
+            if (observer !== this) return@synchronized
             val store = StoreUpdateWindow(app)
             val entry = store.playSessions.firstOrNull { it.startsWith("$sessionId:") } ?: return@synchronized
             try {
                 if (success) FamilyPolicy(app).packageAdded(entry.substringAfter(':').substringBefore(':'))
+            } catch (e: RuntimeException) {
+                Log.e("FamillyMDM", "Vérification de l’installation Google Play impossible.", e)
             } finally {
                 if (entry in store.playSessions) {
                     store.state.edit().putStringSet(PLAY_SESSIONS, store.playSessions - entry).apply()

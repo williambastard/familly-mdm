@@ -966,7 +966,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         devices +
             (managed > 0 && approve
                 ? "${item['packageName']}\n\nLe relais recevra l’identifiant de l’application et demandera immédiatement son installation à Google. L’enfant ne pourra pas la désinstaller tant que cette règle restera active."
-                      "${managed < targets.length ? '\n\nSur les autres appareils, Android tentera une restauration. Un nouveau téléchargement nécessite Google Play.' : ''}"
+                      "${managed < targets.length ? '\n\nSur les autres appareils, l’enfant pourra ouvrir la fiche et toucher « Installer » dans Google Play.' : ''}"
                 : fdroidRequest(item) && approve
                 ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nL’appareil a vérifié et préparé l’APK de F-Droid. Cette version peut différer de celle de Google Play. Votre accord lance automatiquement l’installation de ce fichier."
                 : appStore
@@ -974,7 +974,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
                 : play
                 ? "${item['label']}\n${item['packageName']}\n\n"
-                      "${approve ? 'Android tentera de restaurer l’application sur chaque appareil. Si un téléchargement est nécessaire, un parent pourra poursuivre dans Google Play sur cet appareil. Cette étape ouvre les installations pendant cinq minutes maximum.' : 'La demande sera clôturée sans installation.'}"
+                      "${approve ? 'Si un téléchargement est nécessaire, Familly ouvrira la fiche sur l’appareil de l’enfant. Il lui restera à toucher « Installer ». Android autorise temporairement les installations depuis les boutiques pendant cinq minutes maximum. Familly tente de suspendre les autres nouvelles applications.' : 'La demande sera clôturée sans installation.'}"
                 : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
                       '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}'),
         const [],
@@ -1442,7 +1442,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'Demander sur Google Play',
         managedPlay
             ? 'Dans le Play Store, ouvre la fiche de l’application, puis choisis Partager et copie le lien.'
-            : 'Colle le lien de la fiche du Play Store. Si une version compatible existe sur F-Droid, Familly la téléchargera et la vérifiera avant de demander l’accord. Utilise de préférence le Wi-Fi.',
+            : 'Colle le lien de la fiche du Play Store. Dès que ton parent accepte, la fiche s’ouvre et tu peux toucher « Installer ».',
         const ['Lien de la fiche Google Play'],
         allowPaste: true,
         action: managedPlay ? 'Continuer' : 'Demander',
@@ -1453,7 +1453,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> submitPlay(String link) async {
+  Future<void> submitPlay(String link, {bool fdroid = false}) async {
     final managed = managedPlay;
     if (managed) {
       final started = epoch;
@@ -1472,7 +1472,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     await execute('requestPlay', {
       'link': link,
       if (managed) 'managedConsent': true,
-      if (!managed) 'prepareApk': true,
+      if (!managed && fdroid) 'prepareApk': true,
     });
   }
 
@@ -1494,7 +1494,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               const Prompt(
                 'Signaler les tentatives Google Play',
                 'Le service d’accessibilité de Familly MDM lit les libellés des clics du Play Store pour repérer « Installer ». Il enregistre la tentative et, si disponible, l’identifiant de l’application. Le relais transmet la demande chiffrée au parent associé. Le service ne lit pas les fenêtres et ne clique pas à votre place.\n\n'
-                    'Pour une application identifiée, Familly consulte le catalogue signé de F-Droid et télécharge la version compatible avant votre accord. F-Droid verra le fichier demandé. L’installation nécessite votre autorisation. Des données mobiles peuvent être utilisées.\n\n'
+                    'Si vous acceptez une demande identifiée, Familly ouvre la fiche correspondante dans Google Play. L’enfant doit alors toucher « Installer ».\n\n'
                     'Pour accepter, activez « Familly MDM · Demandes Play Store » dans les réglages Android. Vous pourrez désactiver le service au même endroit.',
                 [],
                 action: 'Accepter et continuer',
@@ -1510,6 +1510,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final appStore = item['source'] == 'appstore';
     if (appStore && ios && !parent && item['status'] == 'approved') {
       return () => execute('openAppStore', {'id': item['id']});
+    }
+    if (!parent &&
+        !ios &&
+        item['source'] == 'play' &&
+        item['status'] == 'approved' &&
+        !managedPlayRequest(item)) {
+      if (item['playAction'] == 'open') {
+        return () => execute('openApprovedPlay', {'id': item['id']});
+      }
+      if (item['playAction'] == 'renew' && childHome && guarded) {
+        return () => submitPlay(
+          'https://play.google.com/store/apps/details?id=${item['packageName']}',
+        );
+      }
+      return null;
     }
     if (!admin ||
         (!appStore && item['source'] != 'play') ||
@@ -1978,7 +1993,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     Text(name),
                     if (!managedPlay)
                       const Text(
-                        'Si une version compatible existe sur F-Droid, Familly la téléchargera avant de demander l’accord. Utilise de préférence le Wi-Fi.',
+                        'Quand ton parent accepte, le Play Store s’ouvre. Tu as cinq minutes pour toucher « Installer ».',
                       ),
                     space,
                     FilledButton(
@@ -1993,6 +2008,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                         child: const Text(
                           'Choisir son APK pour l’installation automatique',
                         ),
+                      ),
+                    if (!managedPlay)
+                      TextButton(
+                        onPressed: () => submitPlay(
+                          'https://play.google.com/store/apps/details?id=$name',
+                          fdroid: true,
+                        ),
+                        child: const Text('Télécharger un APK depuis F-Droid'),
                       ),
                     TextButton(
                       onPressed: () => execute('dismissPlay'),
@@ -2074,16 +2097,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ? ValueKey((item['channel'], item['id']))
               : ValueKey(item['id']),
           openPlay: playListing(item),
-          prepareApk:
-              childHome &&
-                  guarded &&
-                  item['source'] == 'play' &&
-                  !managedPlayRequest(item) &&
-                  item['status'] == 'approved'
-              ? () => submitPlay(
-                  'https://play.google.com/store/apps/details?id=${item['packageName']}',
-                )
-              : null,
           checkDelivery:
               parent &&
                   online &&
@@ -2128,7 +2141,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               Text(details['error'] as String),
               space,
               FilledButton(
-                onPressed: () => submitPlay(link),
+                onPressed: () => submitPlay(link, fdroid: true),
                 child: const Text('Réessayer'),
               ),
               OutlinedButton(
@@ -2140,7 +2153,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 child: const Text('Demander seulement l’accord Google Play'),
               ),
               const Text(
-                'Avec cet accord seul, un parent devra terminer le téléchargement dans Google Play.',
+                'Après l’accord, touche « Installer » dans Google Play.',
               ),
             ] else ...[
               Text(

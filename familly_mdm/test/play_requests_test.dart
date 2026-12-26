@@ -176,7 +176,7 @@ void main() {
     expect(find.text(_package), findsOneWidget);
     await _tap(tester, 'Demander cette application');
     expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-    expect(calls.first.arguments, {'link': _link, 'prepareApk': true});
+    expect(calls.first.arguments, {'link': _link});
     expect(find.text('Autoriser'), findsNothing);
     expect(find.text('Demander cette application'), findsNothing);
   });
@@ -209,10 +209,22 @@ void main() {
     await tester.enterText(find.byType(TextField), _link);
     await _tap(tester, 'Demander');
     expect(calls.single.method, 'requestPlay');
-    expect(calls.single.arguments, {'link': _link, 'prepareApk': true});
+    expect(calls.single.arguments, {'link': _link});
   });
 
-  testWidgets('Après un échec F-Droid, l’accord Play seul évite un nouvel essai', (
+  testWidgets('Le choix F-Droid prépare l’APK avant la synchronisation', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'playShare': _package,
+    }, playResult: 'preparing');
+    await _tap(tester, 'Télécharger un APK depuis F-Droid');
+    expect(calls.single.method, 'requestPlay');
+    expect(calls.single.arguments, {'link': _link, 'prepareApk': true});
+    expect(find.text('Demande enregistrée sur ce téléphone.'), findsNothing);
+  });
+
+  testWidgets('L’accord Play seul ne relance pas F-Droid après un échec', (
     tester,
   ) async {
     final calls = await _start(tester, {
@@ -227,7 +239,7 @@ void main() {
     expect(calls.first.arguments, {'link': _link});
   });
 
-  testWidgets('Managed Google Play attend le consentement sans préparer d’APK', (
+  testWidgets('Managed Google Play exige un accord sans préparer d’APK', (
     tester,
   ) async {
     final calls = await _start(tester, {

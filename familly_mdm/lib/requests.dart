@@ -83,7 +83,6 @@ class AppRequest extends StatelessWidget {
     this.share,
     this.openPlay,
     this.checkDelivery,
-    this.prepareApk,
     this.limited = false,
   });
   final RowData item;
@@ -91,7 +90,6 @@ class AppRequest extends StatelessWidget {
   final VoidCallback? share;
   final VoidCallback? openPlay;
   final VoidCallback? checkDelivery;
-  final VoidCallback? prepareApk;
   final bool limited;
 
   @override
@@ -251,34 +249,32 @@ class AppRequest extends StatelessWidget {
                 )
               else if (!managed && item['status'] == 'pending')
                 const Text(
-                  'Après accord, Android tentera de restaurer cette application. Un nouveau téléchargement nécessite Google Play.',
+                  'Après accord, si un téléchargement est nécessaire, la fiche s’ouvre sur le téléphone de l’enfant. Il reste à toucher « Installer ».',
                 )
               else if (!managed &&
                   item['status'] == 'approved' &&
                   item['child'] != null)
                 const Text(
-                  'Accord donné. Si Android ne peut pas restaurer cette application, terminez son installation dans Google Play sur le téléphone de l’enfant.',
+                  'Accord donné. Si un téléchargement est nécessaire, l’enfant peut toucher « Installer » dans Google Play.',
                 ),
-              if (openPlay != null)
+              if (openPlay != null &&
+                  item['status'] == 'approved' &&
+                  item['child'] == null)
+                FilledButton.icon(
+                  onPressed: openPlay,
+                  icon: const Icon(Icons.shop_rounded),
+                  label: Text(
+                    item['playAction'] == 'renew'
+                        ? 'Redemander l’accord'
+                        : 'Ouvrir Google Play',
+                  ),
+                )
+              else if (openPlay != null)
                 TextButton.icon(
                   onPressed: openPlay,
                   icon: const Icon(Icons.open_in_new),
-                  label: Text(
-                    item['status'] == 'approved' && item['child'] == null
-                        ? 'Continuer l’installation'
-                        : 'Vérifier la fiche dans Google Play',
-                  ),
+                  label: const Text('Vérifier la fiche dans Google Play'),
                 ),
-            ],
-            if (prepareApk != null) ...[
-              const Text(
-                'Tu peux rechercher et télécharger une version F-Droid. Ton parent devra approuver ce nouveau fichier.',
-              ),
-              TextButton.icon(
-                onPressed: prepareApk,
-                icon: const Icon(Icons.download_outlined),
-                label: const Text('Rechercher sur F-Droid'),
-              ),
             ],
             if (fdroidRequest(item))
               Padding(
