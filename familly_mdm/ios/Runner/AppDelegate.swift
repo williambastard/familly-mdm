@@ -111,7 +111,7 @@ import UserNotifications
         reply(parent.parentRemaining(activity: call.method == "parentActivity" &&
           UIApplication.shared.applicationState == .active))
       default:
-        let readOnly = call.method == "screenFrame" || call.method == "subscribe"
+        let readOnly = ["screenFrame", "screenReply", "subscribe"].contains(call.method)
         // A foreground action can interrupt a mailbox sync. Wait for its
         // cancellation to finish before entering the controller's single writer.
         let previous = readOnly ? nil : operation

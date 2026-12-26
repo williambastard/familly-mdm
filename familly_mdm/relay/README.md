@@ -112,6 +112,8 @@ Ces lectures et suppressions sont sans paramètres ni corps. En mode **Jusqu’a
 
 Le relais accepte 32 canaux de consultation simultanés, y compris en attente. Quatre lectures au maximum peuvent attendre la première image afin de laisser des places aux envois. Déployez le relais avant la mise à jour Android. Si la route `/screen/viewer` est absente, le partage prolongé s’arrête. Le mode de deux minutes ne dépend pas de cette route.
 
+La demande de partage utilise l’identifiant fixe `5c000000000000000000000000000001` dans `answers` et sa réponse utilise le même emplacement dans `requests`. Chaque enveloppe chiffrée contient un identifiant de demande distinct. Android ignore une demande traitée ou vieille de deux minutes. Les réponses réveillent les abonnements sans déclencher d’alerte d’installation. Seule la confirmation locale dans Android autorise une nouvelle capture.
+
 Le relais accepte jusqu’à 32 canaux de partage simultanés (8 Mio d’images au maximum) et huit transferts d’images à la fois. Si un plafond est atteint, la suppression d’une image reste disponible. L’arrêt du partage sur le téléphone émetteur doit interrompre la capture et les envois avant la requête de suppression. Le relais ne peut pas déclencher une capture et ne conserve aucun historique du partage.
 
 L’identifiant `device` est aléatoire et stable sur le téléphone du parent. Aucune route ne permet de lire les inscriptions. Elles expirent après 90 jours sans renouvellement. Le relais accepte huit appareils par canal et 1 024 inscriptions au total.

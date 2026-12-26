@@ -18,6 +18,60 @@ const _statuses = {
   'denied': ('Refusée', Color(0xff9a3024)),
 };
 
+class MailboxActions extends StatelessWidget {
+  const MailboxActions({
+    super.key,
+    required this.parent,
+    this.onImport,
+    this.sync,
+  });
+  final bool parent;
+  final VoidCallback? onImport;
+  final VoidCallback? sync;
+
+  @override
+  Widget build(BuildContext context) {
+    final buttons = [
+      if (onImport != null)
+        _action(
+          Icons.mark_email_unread_outlined,
+          parent ? 'Recevoir une demande' : 'Recevoir une réponse',
+          onImport!,
+        ),
+      if (sync != null)
+        _action(Icons.sync_rounded, 'Synchroniser maintenant', sync!),
+    ];
+    if (buttons.length == 1 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: buttons,
+      );
+    }
+    return Row(
+      children: [
+        Expanded(child: buttons.first),
+        const SizedBox(height: 32, child: VerticalDivider(width: 14)),
+        Expanded(child: buttons.last),
+      ],
+    );
+  }
+
+  Widget _action(IconData icon, String label, VoidCallback action) =>
+      TextButton.icon(
+        onPressed: action,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        icon: Icon(icon, size: 21),
+        label: Text(label, style: const TextStyle(fontSize: 13.5, height: 1.2)),
+      );
+}
+
 class AppRequest extends StatelessWidget {
   const AppRequest(
     this.item, {
@@ -57,22 +111,57 @@ class AppRequest extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (item['child'] != null) ...[
-              Text(
-                '${item['child']}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: forest,
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
             Row(
               children: [
-                const CircleAvatar(
-                  backgroundColor: paper,
-                  foregroundColor: forest,
-                  child: Icon(Icons.apps_rounded),
+                if (item['child'] != null) ...[
+                  const Icon(Icons.person_rounded, size: 18, color: indigo),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      '${item['child']}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: indigo,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Flexible(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: .1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: color,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: play ? mint : lavender,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    play ? Icons.shop_rounded : Icons.apps_rounded,
+                    color: play ? forest : indigo,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -86,8 +175,8 @@ class AppRequest extends StatelessWidget {
                             ? 'Demande Google Play'
                             : '${item['label']}',
                         style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 18,
                         ),
                       ),
                       if (appStore || !unidentified && play)
@@ -103,7 +192,10 @@ class AppRequest extends StatelessWidget {
                       if (!unidentified)
                         Text(
                           '${item['packageName']}',
-                          style: const TextStyle(fontSize: 13),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Color(0xff52627b),
+                          ),
                         ),
                     ],
                   ),
@@ -167,19 +259,19 @@ class AppRequest extends StatelessWidget {
                         : 'Vérifier la fiche dans Google Play',
                   ),
                 ),
-            ] else
-              Text('Version ${item['version']}  ·  $size Mio'),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 10,
-              runSpacing: 4,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(color: color, fontWeight: FontWeight.bold),
-                ),
-                Text(time),
-              ],
+            ],
+            DefaultTextStyle.merge(
+              style: const TextStyle(color: Color(0xff52627b), fontSize: 13),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 5,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  if (!play && !appStore)
+                    Text('Version ${item['version']}  ·  $size Mio'),
+                  Text(time),
+                ],
+              ),
             ),
             if ((item['message'] as String? ?? '').isNotEmpty)
               Text('${item['message']}'),

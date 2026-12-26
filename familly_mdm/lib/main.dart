@@ -98,6 +98,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   FamilyError? familyError;
   void familySetState(VoidCallback change) => setState(change);
   final subscriptions = <String, Timer>{};
+  final screenRequests = <String, ScreenRequest>{};
   int get syncSeconds => state?['syncSeconds'] as int? ?? 5;
   bool get ios => state?['ios'] == true;
   bool get parent => state?['parent'] == true;
@@ -911,20 +912,30 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<List<String>?> prompt(Prompt content) =>
       showDialog<List<String>>(context: context, builder: (context) => content);
 
-  Future<void> decide(
-    RowData item,
-    bool approve, [
-    List<RowData>? batch,
-  ]) async {
-    final grouped = batch != null && batch.length > 1;
+  List<String> approvalPeers(List<RowData> batch) {
+    final current = roster;
+    if (!parent || !online || current == null) return [];
+    return additionalApprovalChannels(batch, current.assignments, current.platforms);
+  }
+
+  Future<void> decide(List<RowData> batch, bool approve) async {
+    final item = batch.first;
+    final peers = approve ? approvalPeers(batch) : <String>[];
+    final targets = [
+      for (final request in batch) request['child'],
+      for (final peer in peers) roster!.names[peer],
+    ];
+    final grouped = targets.length > 1;
     final started = epoch;
     final version = roster?.version;
     final devices = grouped
-        ? "${roster?.childOf(item['channel'] as String)} · ${batch.length} appareils\n${batch.map((e) => e['child']).join(' · ')}\n\n"
+        ? "${roster?.childOf(item['channel'] as String)} · ${targets.length} appareils\n${targets.join(' · ')}\n\n"
         : '';
 
     final play = item['source'] == 'play';
     final appStore = item['source'] == 'appstore';
+    final managed = batch.where(managedPlayRequest).length +
+        children.where((d) => peers.contains(d['channel']) && d['managedPlay'] == true).length;
     final choice = await prompt(
       Prompt(
         !approve
@@ -933,8 +944,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             ? 'Autoriser cette application ?'
             : 'Autoriser cette version ?',
         devices +
-            (managedPlayRequest(item) && approve
+            (managed > 0 && approve
                 ? "${item['packageName']}\n\nLe relais recevra l’identifiant de l’application et demandera immédiatement son installation à Google. L’enfant ne pourra pas la désinstaller tant que cette règle restera active."
+                      "${managed < targets.length ? '\n\nSur les autres appareils, Android tentera une restauration. Un nouveau téléchargement nécessite Google Play.' : ''}"
                 : appStore
                 ? "${item['label']} · App Store ${item['packageName']}\n\n"
                       "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
@@ -945,7 +957,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}'),
         const [],
         action: grouped
-            ? "${approve ? 'Autoriser' : 'Refuser'} sur ${batch.length} appareils"
+            ? "${approve ? 'Autoriser' : 'Refuser'} sur ${targets.length} appareils"
             : approve
             ? 'Autoriser'
             : 'Refuser',
@@ -966,6 +978,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           );
           return;
         }
+        RowData? approved;
         for (final request in batch) {
           if (!active(started) || !admin) return;
           try {
@@ -974,14 +987,33 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               'id': request['id'],
               'approve': approve,
             });
+            if (approve) approved ??= request;
           } on PlatformException {
             failed.add(request['child'].toString());
           }
         }
+        // Never propagate an unconfirmed decision (e.g. another parent refused).
+        for (final peer in peers) {
+          if (!active(started) || !admin) return;
+          try {
+            if (approved != null) {
+              await channel.invokeMethod<void>('shareApproval', {
+                'channel': peer,
+                'from': approved['channel'],
+                'id': approved['id'],
+                'managed': children.any((d) => d['channel'] == peer && d['managedPlay'] == true),
+              });
+              continue;
+            }
+          } on PlatformException {
+            // Report the affected device and continue with the other peers.
+          }
+          failed.add(roster!.names[peer]!);
+        }
         if (active(started)) {
           notify(
             failed.isEmpty
-                ? 'Décision envoyée aux ${batch.length} appareils.'
+                ? 'Décision envoyée aux ${targets.length} appareils.'
                 : 'Décision à vérifier pour ${failed.join(', ')}.',
           );
         }
@@ -1471,7 +1503,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       await execute('startScreenShare', {
         'untilLock': duration == ShareDuration.untilLock,
-        if (inviteId != null) 'inviteId': inviteId,
+        'inviteId': ?inviteId,
       });
     }
   }
@@ -1484,23 +1516,27 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       );
       return;
     }
+    final device = child['channel'] as String;
+    screenRequests.removeWhere((_, request) => request.pending == null);
+    final request = screenRequests.putIfAbsent(device, ScreenRequest.new);
     await Navigator.of(context).push<void>(
       PageRouteBuilder<void>(
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,
         pageBuilder: (_, _, _) => SharedScreen(
           name: child['name'] as String,
+          request: request,
           invite: () async => (await channel.invokeMethod<String>(
             'inviteScreen',
-            {'channel': child['channel']},
+            {'channel': device},
           ))!,
           readReply: (id) => channel.invokeMethod<bool>('screenReply', {
-            'channel': child['channel'],
+            'channel': device,
             'id': id,
           }),
           readFrame: () => channel.invokeMapMethod<Object?, Object?>(
             'screenFrame',
-            {'channel': child['channel']},
+            {'channel': device},
           ),
         ),
       ),
@@ -1690,6 +1726,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       roster?.platforms ?? {},
     );
     final history = requests.where((r) => r['status'] != 'pending');
+    final canImport = parent ? children.isNotEmpty : linked && !managedPlay;
     return [
       if (screenInvite case final String id)
         ScreenInvitationCard(
@@ -1916,19 +1953,16 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             Text(message, style: const TextStyle(color: amber)),
         ],
       ],
-      if ((parent && children.isNotEmpty) ||
-          (!parent && linked && !managedPlay))
-        TextButton.icon(
-          onPressed: importMessage,
-          icon: const Icon(Icons.mark_email_unread_outlined),
-          label: Text(parent ? 'Recevoir une demande' : 'Recevoir une réponse'),
-        ),
-      if (online)
-        TextButton.icon(
-          icon: const Icon(Icons.sync),
-          onPressed: () =>
-              execute('sync', ios && parent ? {'refreshRequests': true} : null),
-          label: const Text('Synchroniser maintenant'),
+      if (online || canImport)
+        MailboxActions(
+          parent: parent,
+          onImport: canImport ? importMessage : null,
+          sync: online
+              ? () => execute(
+                  'sync',
+                  ios && parent ? {'refreshRequests': true} : null,
+                )
+              : null,
         ),
       SectionTitle('En attente · ${batches.length}'),
       if (waiting.isEmpty)
@@ -1937,7 +1971,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             padding: EdgeInsets.all(22),
             child: Row(
               children: [
-                Icon(Icons.inbox_outlined, color: forest, size: 30),
+                CircleAvatar(
+                  backgroundColor: mint,
+                  foregroundColor: forest,
+                  child: Icon(Icons.done_all_rounded),
+                ),
                 SizedBox(width: 14),
                 Expanded(child: Text('Aucune demande en attente.')),
               ],
@@ -1983,7 +2021,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Widget pendingCard(List<RowData> batch) {
     final item = batch.first;
     final child = roster?.groups[roster?.assignments[item['channel']]];
-    final title = batch.length == 1
+    final peers = approvalPeers(batch);
+    final title = peers.isNotEmpty
+        ? "Demande sur ${batch.map((e) => e['child']).join(' · ')}\nAccord aussi pour ${peers.map((id) => roster!.names[id]).join(' · ')}"
+        : batch.length == 1
         ? item['child']
         : "${batch.length} appareils · ${batch.map((e) => e['child']).join(' · ')}";
     return AppRequest(
@@ -1994,7 +2035,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       limited: !parent && !guarded && !ios,
       openPlay: playListing(item),
       decide: admin && (parent || !managedPlayRequest(item))
-          ? (approve) => decide(item, approve, batch)
+          ? (approve) => decide(batch, approve)
           : null,
       share: !parent && linked && !managedPlayRequest(item)
           ? () => execute('request', {'id': item['id']})

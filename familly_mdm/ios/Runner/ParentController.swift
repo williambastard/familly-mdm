@@ -18,6 +18,7 @@ final class ParentController {
   private var operation: String?
   private var changingAccess = false
   private var screenRead: Task<Data?, Error>?
+  private var replyRead: Task<[String], Error>?
   private var subscriptions = [String: Task<String?, Error>]()
   private var requestTags = [String: String]()
   private var expiresAt: TimeInterval = 0
@@ -42,8 +43,7 @@ final class ParentController {
     generation += 1
     authentication?.invalidate()
     authentication = nil
-    screenRead?.cancel()
-    cancelSubscriptions()
+    suspendReads()
     expiry?.cancel()
     expiry = nil
     session = nil
@@ -58,8 +58,7 @@ final class ParentController {
 
   private func beginAccessChange() {
     changingAccess = true
-    screenRead?.cancel()
-    cancelSubscriptions()
+    suspendReads()
   }
 
   private func open(_ newSession: ParentStore.Session) {
@@ -91,6 +90,7 @@ final class ParentController {
 
   func suspendReads() {
     screenRead?.cancel()
+    replyRead?.cancel()
     cancelSubscriptions()
   }
 
@@ -194,6 +194,21 @@ final class ParentController {
     // Polls are read-only and independent of request synchronization and decisions.
     if method == "screenFrame" {
       return try await screenFrame(channel: string("channel"), started: started)
+    }
+    if method == "screenReply" {
+      let channel = try string("channel")
+      let data = try requireSession(started).data
+      guard let relay = data.relay, !changingAccess, replyRead == nil else { return nil }
+      let auth = try data.inbox.relayCredential(channel: channel)
+      let read = Task { [network] in
+        try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
+      }
+      replyRead = read
+      defer { replyRead = nil }
+      let messages = try await read.value
+      let active = try requireSession(started).data
+      guard !read.isCancelled, active.relay?.server == relay.server else { throw CancellationError() }
+      return try active.inbox.screenReply(channel: channel, id: string("id"), messages: messages)
     }
     if method == "subscribe" {
       if let child {
@@ -355,15 +370,10 @@ final class ParentController {
         else { throw ParentError("Un autre parent a déjà répondu à cette demande.") }
       }
       return managed == nil ? answer : nil
-    case "inviteScreen", "screenReply":
+    case "inviteScreen":
       let channel = try string("channel")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
       let auth = try next.data.inbox.relayCredential(channel: channel)
-      if method == "screenReply" {
-        let messages = try await relay.get(channel: channel, direction: "requests", auth: auth, session: network)
-        let inbox = try requireSession(started).data.inbox
-        return try inbox.screenReply(channel: channel, id: string("id"), messages: messages)
-      }
       let invitation = try next.data.inbox.screenInvitation(channel: channel)
       try await relay.put(channel: channel, id: "5c000000000000000000000000000001",
         message: invitation.message, auth: auth, session: network)

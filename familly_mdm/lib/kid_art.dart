@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'components.dart' show indigo, ink;
+
 const kidPaper = Color(0xfffff9ef);
-const kidInk = Color(0xff192d54);
-const kidIndigo = Color(0xff4c49ba);
+const kidInk = ink;
+const kidIndigo = indigo;
 const kidGold = Color(0xffffbe41);
 const kidLilac = Color(0xffedeaff);
 

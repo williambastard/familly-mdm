@@ -169,6 +169,11 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     fun readDeviceState(token: String): Map<String, Any> {
         val body = open("device-state", token)
         if (body.optString("platform") == "ios") return mapOf("platform" to "ios")
+        if (body.has("managedTarget")) {
+            val target = body.get("managedTarget")
+            require(target is String && targetDigest.matches(target))
+            return mapOf("managedTarget" to target)
+        }
         val time = body.getJSONObject("time")
         val numbers = time.getJSONArray("numbers")
         require(numbers.length() <= 20)
@@ -317,6 +322,8 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
                 request.optString("sha256") == PlayStore.digest(name)) { invalid }
         }
         // Fields describing a parent's reply must only originate from a validated decision.
+        request.remove("groupStore")
+        request.remove("managedAnswer")
         request.remove("answer")
         request.remove("sent")
         return request
@@ -332,6 +339,19 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             .put("issued", now))
     }
 
+    fun groupAnswer(listing: GroupListing): String = seal("answer", JSONObject()
+        .put("id", listing.id).put("approve", true).put("issued", listing.issued)
+        .put("groupStore", listing.store).put("packageName", listing.name)
+        .put("sha256", listing.digest).put("managedTarget", listing.target))
+
+    fun readGroupPlay(token: String, target: String?, now: Long = System.currentTimeMillis()): GroupListing {
+        val body = open("answer", token)
+        require(body.opt("groupStore") == "play" && body.opt("approve") == true &&
+            body.opt("managedTarget") == target) { invalid }
+        return GroupListing(body.getString("id"), "play", body.getString("packageName"),
+            body.getString("sha256"), issuedAt(body, now), target)
+    }
+
     class ExpiredManagedApproval : IllegalArgumentException("Accord Google Play géré expiré.")
 
     // Reconstruct from the exact stored ciphertext, including its original issuance time on retries.
@@ -342,7 +362,12 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         require(body.opt("id") == id && body.opt("sha256") == PlayStore.digest(name) &&
             body.opt("approve") == true) { invalid }
         val issued = issuedAt(body, now, managed = true)
-        val message = listOf("managed-play/v1", channel, id.replace("-", ""), target, name, issued.toString(), answer)
+        val protocol = if (body.has("groupStore")) {
+            require(body.opt("groupStore") == "play" && body.opt("managedTarget") == target &&
+                body.opt("packageName") == name) { invalid }
+            "managed-play/group/v1"
+        } else "managed-play/v1"
+        val message = listOf(protocol, channel, id.replace("-", ""), target, name, issued.toString(), answer)
             .joinToString("\n")
         return issued to hmac(approvalKey, message).hex()
     }

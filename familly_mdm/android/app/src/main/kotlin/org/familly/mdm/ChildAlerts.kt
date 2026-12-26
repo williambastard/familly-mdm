@@ -65,11 +65,11 @@ internal object ChildAlerts {
                 val intent = Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 val public = Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_family).setContentTitle("Familly MDM")
+                    .setSmallIcon(R.drawable.ic_child_notice).setContentTitle("Familly MDM")
                     .setContentText("Tu as une nouvelle notification.").build()
                 val privateText = ScreenTime.interactive(context)
                 val notification = Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_family)
+                    .setSmallIcon(R.drawable.ic_child_notice)
                     .setCategory(Notification.CATEGORY_MESSAGE)
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
                     .setContentIntent(PendingIntent.getActivity(context, ID, intent, PendingIntent.FLAG_IMMUTABLE))
@@ -136,7 +136,7 @@ class ChildMessageActivity : Activity() {
                 }
                 dialog?.dismiss()
                 dialog = AlertDialog.Builder(this)
-                    .setIcon(R.drawable.ic_family)
+                    .setIcon(R.drawable.ic_child_fox)
                     .setTitle(if (messages.size == 1) "Message de ton parent" else "Messages de ton parent")
                     .setMessage(messages.joinToString("\n\n") { it.text })
                     .setPositiveButton("J’ai lu") { _, _ ->

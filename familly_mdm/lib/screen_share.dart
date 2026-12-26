@@ -34,7 +34,10 @@ class ScreenInvitationCard extends StatelessWidget {
             spacing: 10,
             runSpacing: 8,
             children: [
-              OutlinedButton(onPressed: onDecline, child: const Text('Refuser')),
+              OutlinedButton(
+                onPressed: onDecline,
+                child: const Text('Refuser'),
+              ),
               FilledButton(onPressed: onAccept, child: const Text('Accepter')),
             ],
           ),
@@ -85,15 +88,41 @@ class ScreenShareDialog extends StatelessWidget {
 
 enum _InvitationStatus {
   sending('Envoi de la demande…', 'Connexion au relais familial.'),
-  waiting('Demande envoyée', 'Votre enfant peut accepter ou refuser dans Familly. La demande expire au bout de 2 minutes.'),
+  waiting(
+    'Demande envoyée',
+    'Votre enfant peut accepter ou refuser dans Familly. La demande expire au bout de 2 minutes.',
+  ),
   accepted('Partage accepté', 'Le direct s’affichera dès la première image.'),
   declined('Partage refusé', 'Votre enfant n’a pas autorisé le partage.'),
   expired('Demande expirée', 'Aucune réponse reçue dans les 2 minutes.'),
-  failed('Échec de l’envoi', 'Vérifiez la connexion au relais familial et réessayez.');
+  failed(
+    'Échec de l’envoi',
+    'Vérifiez la connexion au relais familial et réessayez.',
+  );
 
   const _InvitationStatus(this.title, this.message);
   final String title;
   final String message;
+}
+
+/// One pending request per phone. The parent may have to unlock again to see the reply.
+class ScreenRequest {
+  Future<String>? _id;
+  DateTime? _deadline;
+
+  Duration get remaining =>
+      _deadline?.difference(DateTime.now()) ?? Duration.zero;
+  Future<String>? get pending => remaining > Duration.zero ? _id : null;
+
+  Future<String> send(Future<String> Function() invite) {
+    _deadline = DateTime.now().add(const Duration(minutes: 2));
+    return _id = invite();
+  }
+
+  void clear() {
+    _id = null;
+    _deadline = null;
+  }
 }
 
 /// Frames belong to this unlocked view only. Never put them into the image cache.
@@ -102,12 +131,14 @@ class SharedScreen extends StatefulWidget {
     super.key,
     required this.name,
     required this.readFrame,
+    required this.request,
     required this.invite,
     required this.readReply,
   });
 
   final String name;
   final Future<Map<Object?, Object?>?> Function() readFrame;
+  final ScreenRequest request;
   final Future<String> Function() invite;
   final Future<bool?> Function(String id) readReply;
 
@@ -132,12 +163,18 @@ class _SharedScreenState extends State<SharedScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => refresh());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (closed) return;
+      final pending = widget.request.pending;
+      if (pending != null) unawaited(waitForReply(pending));
+      unawaited(refresh());
+    });
   }
 
   void stop() {
     closed = true;
-    clearInvitation();
+    replyPoll?.cancel();
+    inviteExpiry?.cancel();
     next?.cancel();
     expiry?.cancel();
     image?.dispose();
@@ -145,6 +182,7 @@ class _SharedScreenState extends State<SharedScreen>
   }
 
   void clearInvitation() {
+    widget.request.clear();
     replyPoll?.cancel();
     inviteExpiry?.cancel();
     inviteId = null;
@@ -154,17 +192,21 @@ class _SharedScreenState extends State<SharedScreen>
   bool get requesting =>
       status == _InvitationStatus.sending || inviteId != null;
 
-  Future<void> requestShare() async {
+  void requestShare() {
     if (closed || requesting || image != null) return;
+    unawaited(waitForReply(widget.request.send(widget.invite)));
+  }
+
+  Future<void> waitForReply(Future<String> sent) async {
     setState(() => status = _InvitationStatus.sending);
     try {
-      final id = await widget.invite();
+      final id = await sent;
       if (closed || status != _InvitationStatus.sending) return;
       setState(() {
         inviteId = id;
         status = _InvitationStatus.waiting;
       });
-      inviteExpiry = Timer(const Duration(minutes: 2), () {
+      inviteExpiry = Timer(widget.request.remaining, () {
         if (closed || inviteId != id) return;
         setState(() {
           final accepted = status == _InvitationStatus.accepted;
@@ -175,6 +217,7 @@ class _SharedScreenState extends State<SharedScreen>
       await checkReply(id);
     } catch (_) {
       if (!closed && status == _InvitationStatus.sending) {
+        widget.request.clear();
         setState(() => status = _InvitationStatus.failed);
       }
     }
@@ -310,9 +353,10 @@ class _SharedScreenState extends State<SharedScreen>
                     SectionTitle(
                       error != null
                           ? 'Partage indisponible'
-                          : status?.title ?? (lastFrame == null
-                          ? 'Aucun partage en cours'
-                          : 'Partage interrompu'),
+                          : status?.title ??
+                                (lastFrame == null
+                                    ? 'Aucun partage en cours'
+                                    : 'Partage interrompu'),
                     ),
                     Text(
                       error ?? status?.message ?? 'Demandez à votre enfant de partager son écran. Le direct s’affichera ici après sa confirmation dans Android.',

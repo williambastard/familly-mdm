@@ -109,9 +109,12 @@ Le blocage interrompt le partage d’écran et met le compteur en pause. Les app
 
 ## Consulter l’écran d’un téléphone associé
 
-1. [Associez les deux téléphones](#donner-son-accord-à-distance) et configurez le même relais familial. Pour le partage prolongé, mettez à jour le [relais](relay/README.md#contrat-http) et l’application Android de l’enfant. Le mode de deux minutes reste compatible avec les relais qui prennent déjà en charge les images.
-2. Sur l’Android de l’enfant, touchez **Partager mon écran** puis **Jusqu’au verrouillage** ou **Pendant 2 minutes**. Autorisez les notifications si nécessaire et confirmez le partage dans Android. Choisissez une seule application si possible, puis ouvrez le contenu à montrer. Les écrans protégés peuvent apparaître en noir.
-3. Sur l’iPhone ou l’Android du parent, ouvrez **Téléphones → Voir l’écran** sous le nom de l’enfant. Le direct s’affiche en lecture seule, sans son. Pendant le même partage, les parents associés peuvent fermer et rouvrir cette vue sans nouvelle confirmation sur le téléphone de l’enfant. Le direct ne prolonge pas les 30 secondes d’inactivité du parent.
+1. Mettez à jour Familly sur les deux téléphones et le [relais](relay/README.md#contrat-http). [Associez les téléphones](#donner-son-accord-à-distance) et configurez le même relais familial.
+2. Sur l’iPhone ou l’Android du parent, ouvrez **Téléphones → Voir l’écran** sous le nom de l’enfant. Si aucun partage n’est actif, touchez **Demander le partage**. La demande expire au bout de deux minutes. Le parent peut rouvrir la vue pour vérifier la réponse.
+3. Sur l’Android de l’enfant, ouvrez la notification ou l’accueil de Familly. La demande propose **Refuser** ou **Accepter**. En cas d’accord, choisissez **Jusqu’au verrouillage** ou **Pendant 2 minutes**, autorisez les notifications si nécessaire et confirmez dans Android. L’enfant peut aussi commencer de lui-même avec **Partager mon écran**.
+4. Choisissez une seule application si possible, puis ouvrez le contenu à montrer. Le direct s’affiche chez le parent en lecture seule, sans son. Les écrans protégés peuvent apparaître en noir. Pendant le même partage, les parents associés peuvent fermer et rouvrir la vue sans nouvelle confirmation. Le direct ne prolonge pas le délai de verrouillage automatique du parent.
+
+La demande et la réponse nécessitent une connexion au relais. Si la notification tarde à arriver, ouvrez Familly sur le téléphone de l’enfant. Une demande sans réponse ne déclenche aucun partage.
 
 En mode **Jusqu’au verrouillage**, l’envoi des images se suspend quelques secondes après la fermeture de la dernière vue. La notification reste visible et permet d’arrêter le partage. Pour y mettre fin, touchez **Arrêter** dans la notification, **Arrêter le partage** dans Familly ou éteignez l’écran de l’enfant. Le verrouillage, une perte de connexion ou la fin du temps d’écran peuvent aussi interrompre le partage. [Android demande un nouvel accord à chaque nouvelle session](https://developer.android.com/media/grow/media-projection#user_consent). Le déverrouillage ne relance jamais une capture.
 

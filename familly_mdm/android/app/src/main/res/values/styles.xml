@@ -3,7 +3,22 @@
     <style name="ChildMessageTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:colorAccent">#143E37</item>
+        <item name="android:colorAccent">#4C49BA</item>
+        <item name="android:alertDialogTheme">@style/ChildMessageDialog</item>
+    </style>
+    <style name="ChildMessageDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#4C49BA</item>
+        <item name="android:colorBackground">#FFF9EF</item>
+        <item name="android:textColorPrimary">#192D54</item>
+        <item name="android:dialogCornerRadius">28dp</item>
+        <item name="android:buttonBarPositiveButtonStyle">@style/ChildMessageButton</item>
+    </style>
+    <style name="ChildMessageButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">96dp</item>
     </style>
     <!-- Theme applied to the Android Window while the process is starting when the OS's Dark Mode setting is off -->
     <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">

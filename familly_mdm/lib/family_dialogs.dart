@@ -563,7 +563,7 @@ class _FamilyGroupState extends State<_FamilyGroup> {
           ),
           space,
           const Text(
-            'Regroupez ses appareils pour répondre en une fois aux demandes d’installation identiques.',
+            'Un seul accord autorise une application de la boutique sur tous les appareils compatibles de cet enfant.',
           ),
           if (widget.names.isEmpty) ...[
             space,

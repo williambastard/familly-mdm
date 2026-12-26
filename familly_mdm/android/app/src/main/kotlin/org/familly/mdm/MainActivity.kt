@@ -823,6 +823,7 @@ class MainActivity : FlutterActivity() {
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
                 "respond" -> remote.respond(string("channel"), string("id"), bool("approve"))
+                "shareApproval" -> remote.shareApproval(string("channel"), string("from"), string("id"), bool("managed"))
                 "managedPlayStatus" -> remote.managedPlayStatus(string("channel"), string("id"))
                 "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
                 "inviteScreen" -> remote.inviteScreen(string("channel"))
