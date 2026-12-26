@@ -1,5 +1,6 @@
 package org.familly.mdm
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -7,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 
@@ -18,6 +20,16 @@ class ApkStoreTest {
         store.submit({ "abc".byteInputStream() }) { mapOf("packageName" to name) }
         return store.list().first()["id"] as String
     }
+
+    private fun listing(name: String, issued: Long) = GroupListing(
+        UUID.randomUUID().toString(), "play", name, PlayStore.digest(name), issued, null,
+    )
+
+    private fun archive(name: String, issued: Long) = mapOf(
+        "id" to UUID.randomUUID().toString(), "packageName" to name, "label" to name,
+        "archiveGroup" to "true", "createdAt" to issued, "sha256" to "a".repeat(64),
+        "signerSha256" to "b".repeat(64), "version" to "1", "size" to 3L,
+    )
 
     @Test fun preservesSnapshotAcrossInstancesAndDetectsContentChanges() {
         val id = submit()
@@ -145,5 +157,139 @@ class ApkStoreTest {
         assertFalse(file.exists())
         submit()
         assertEquals(8, store.list().count { it["status"] == "pending" })
+    }
+
+    @Test fun uninstallRevokesPrivateApksAndLateAnswersButAllowsANewRequest() {
+        val name = "org.example.app"
+        val other = submit("org.example.other")
+        for (status in listOf("pending", "installing")) {
+            val id = submit(name)
+            val file = store.verifiedFile(id)
+            if (status == "installing") assertTrue(store.transition(id, "pending", status, automatic = true))
+            store.withdraw(name)
+            assertFalse(file.exists())
+            assertThrows(IllegalStateException::class.java) { store.verifiedFile(id) }
+            assertFalse(store.transition(id, "pending", "installing"))
+            assertFalse(store.transition(id, "installing", "installed"))
+            assertThrows(IllegalStateException::class.java) {
+                store.commitInstalling(id) { throw AssertionError("A withdrawn session must not be committed") }
+            }
+            val row = ApkStore(folder.root).list().first()
+            assertEquals("withdrawn", row["status"])
+            assertEquals("true", row["withdrawn"])
+            assertTrue(row["message"].toString().contains("nouvel accord"))
+        }
+        val fresh = submit(name)
+        store.clearHistory()
+        assertEquals(listOf(fresh, other), store.list().map { it["id"] })
+        assertTrue(store.verifiedFile(other).exists())
+        assertTrue(store.transition(fresh, "pending", "installing"))
+        var committed = false
+        store.commitInstalling(fresh) { committed = true }
+        assertTrue(committed)
+    }
+
+    @Test fun uninstallClosesPlayWindowAndRevokesAllEarlierDecisionsAndPendingRequests() {
+        val name = "org.example.app"
+        val installed = listing(name, 100)
+        val approved = listing(name, 200)
+        assertTrue(store.acceptGroup(installed))
+        assertTrue(store.markPlayInstalled(name))
+        assertTrue(store.acceptGroup(approved))
+        store.startPlayWindow(approved.id, "1:123", "missing")
+        store.submitPlay(name)
+        val pending = store.list().first()["id"] as String
+        store.withdraw(name)
+
+        assertTrue(store.list().all {
+            it["status"] == "withdrawn" && it["withdrawn"] == "true" &&
+                "playUntil" !in it && "playFor" !in it
+        })
+        assertFalse(store.markPlayInstalled(name))
+        assertFalse(store.transition(pending, "pending", "approved"))
+        assertFalse(store.transition(approved.id, "approved", "installed"))
+        assertThrows(IllegalStateException::class.java) { store.startPlayWindow(approved.id, "1:456", "missing") }
+        store.submitPlay(name)
+        val fresh = store.list().first()["id"] as String
+        assertTrue(store.transition(fresh, "pending", "approved"))
+        store.startPlayWindow(fresh, "1:789", "missing")
+        assertTrue(store.markPlayInstalled(name))
+    }
+
+    @Test fun uninstallCutoffSurvivesHistoryClearingAndOutOfOrderGroupDeliveries() {
+        val name = "org.example.app"
+        store.withdraw(name, 200)
+        store.withdraw(name, 100)
+        store.clearHistory()
+        val restored = ApkStore(folder.root)
+        assertFalse(restored.acceptGroup(listing(name, 200)))
+        restored.acceptArchive(archive(name, 199))
+        assertTrue(restored.list().isEmpty())
+        assertTrue(restored.acceptGroup(listing(name, 201)))
+        restored.withdraw(name, 199)
+        assertEquals("approved", restored.list().single()["status"])
+        restored.clearHistory()
+        restored.acceptArchive(archive(name, 200))
+        assertTrue(restored.list().isEmpty())
+        restored.acceptArchive(archive(name, 202))
+        assertEquals("approved", restored.list().single()["status"])
+        assertTrue(restored.acceptGroup(listing("org.example.other", 100)))
+    }
+
+    @Test fun oldFlaggedApprovalCannotBeReactivatedOrReplayedAfterAnUpgrade() {
+        val name = "org.example.app"
+        val old = listing(name, 100)
+        val row = old.row() + mapOf(
+            "status" to "approved", "withdrawn" to "true", "playUntil" to "1:123", "playFor" to "missing",
+        )
+        folder.root.resolve("requests.json").writeText(JSONArray(listOf(row)).toString())
+        val restored = store.list().single()
+        assertEquals("withdrawn", restored["status"])
+        assertFalse("playUntil" in restored)
+        assertFalse(store.markPlayInstalled(name))
+        store.clearHistory()
+        assertFalse(ApkStore(folder.root).acceptGroup(old))
+        assertTrue(store.acceptGroup(listing(name, 101)))
+    }
+
+    @Test fun remoteBackupRemovalOnlyRevokesTheNamedGrantEvenAfterClearingHistory() {
+        val name = "org.example.app"
+        val older = listing(name, 100)
+        val current = listing(name, 200)
+        assertTrue(store.acceptGroup(older))
+        assertTrue(store.acceptGroup(current))
+        store.startPlayWindow(current.id, "1:123", "missing")
+        store.withdrawGrant(current.id)
+        assertEquals(listOf("withdrawn", "approved"), store.list().map { it["status"] })
+        assertFalse(store.markPlayInstalled(name))
+        assertThrows(IllegalStateException::class.java) { store.startPlayWindow(current.id, "1:456", "missing") }
+        store.clearHistory()
+
+        val restored = ApkStore(folder.root)
+        assertFalse(restored.acceptGroup(current))
+        val apk = archive(name, 150)
+        restored.acceptArchive(apk)
+        val id = apk["id"] as String
+        assertTrue(restored.transition(id, "approved", "installed"))
+        restored.withdrawGrant(id)
+        val row = restored.list().single()
+        assertEquals("withdrawn", row["status"])
+        assertFalse(row["message"].toString().contains("désinstallée"))
+        restored.clearHistory()
+        restored.acceptArchive(apk)
+        assertTrue(restored.list().isEmpty())
+        assertTrue(restored.acceptGroup(listing(name, 300)))
+    }
+
+    @Test fun uninstallAndRemoteRemovalLeaveSupervisionAndManagedPlayAlone() {
+        val managed = listing("org.example.app", 100).copy(target = "a".repeat(64))
+        assertTrue(store.acceptGroup(managed))
+        store.acceptSupervision(GoogleSupervision.HELPER, available = false, requested = true)
+        for (row in store.list()) {
+            store.withdraw(row["packageName"] as String)
+            store.withdrawGrant(row["id"] as String)
+        }
+        assertTrue(store.list().all { it["status"] == "approved" && "withdrawn" !in it })
+        assertTrue(store.transition(managed.id, "approved", "installed"))
     }
 }

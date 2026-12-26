@@ -212,6 +212,114 @@ void main() {
     expect(calls.single.arguments, {'link': _link});
   });
 
+  testWidgets('Un accord Play retiré exige une nouvelle demande', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'requests': [
+        {
+          'id': 'ancienne-demande',
+          'source': 'play',
+          'packageName': _package,
+          'status': 'withdrawn',
+          'playAction': 'renew',
+          'archiveAction': 'install',
+        },
+      ],
+    });
+    await tester.scrollUntilVisible(find.text('Redemander l’accord'), 200);
+    expect(find.text('Accord retiré'), findsOneWidget);
+    expect(find.text('Installer'), findsNothing);
+    await _tap(tester, 'Redemander l’accord');
+    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+    expect(calls.first.arguments, {'link': _link});
+  });
+
+  testWidgets('Un APK retiré doit être sélectionné de nouveau', (tester) async {
+    final calls = await _start(tester, {
+      'requests': [
+        {
+          'id': 'ancien-apk',
+          'packageName': _package,
+          'status': 'installed',
+          'withdrawn': 'true',
+          'archiveAction': 'pick',
+        },
+      ],
+    });
+    const action = 'Choisir un nouveau fichier APK';
+    await tester.scrollUntilVisible(find.text(action), 200);
+    expect(find.text('Accord retiré'), findsOneWidget);
+    expect(find.text('Installer'), findsNothing);
+    await _tap(tester, action);
+    expect(calls.map((c) => c.method), ['pick', 'sync']);
+    expect(calls.first.arguments, {'packageName': _package});
+  });
+
+  testWidgets('La suppression de la sauvegarde laisse l’application en place', (
+    tester,
+  ) async {
+    const message = 'L’application reste installée sur cet appareil.';
+    final calls = await _start(tester, {
+      'requests': [
+        {
+          'source': 'play',
+          'packageName': _package,
+          'status': 'approved',
+          'withdrawn': 'true',
+          'playAction': 'open',
+          'archiveAction': 'update',
+          'message': message,
+        },
+        {'status': 'withdrawn'},
+      ],
+    });
+    await tester.scrollUntilVisible(find.text('Application'), 200);
+    expect(find.text(message), findsOneWidget);
+    expect(find.text('Accord retiré'), findsNWidgets(2));
+    expect(find.text('Redemander l’accord'), findsNothing);
+    expect(find.textContaining('Installer'), findsNothing);
+    expect(find.text('Choisir un nouveau fichier APK'), findsNothing);
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('La confirmation précise le sort de la sauvegarde partagée', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'parent': true,
+      'admin': true,
+      'owner': false,
+      'children': [
+        {
+          ..._child,
+          'platform': 'android',
+          'apps': [
+            {'label': 'Dessin', 'packageName': _package},
+          ],
+        },
+      ],
+    });
+    await _tap(tester, 'Téléphones');
+    final remove = find.byTooltip('Désinstaller à distance');
+    await tester.scrollUntilVisible(remove, 200);
+    await tester.ensureVisible(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('sauvegarde partagée sera effacée'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('restera installée sur les autres appareils'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('nécessitera un nouvel accord'), findsOneWidget);
+    await _tap(tester, 'Annuler');
+    expect(calls, isEmpty);
+  });
+
   testWidgets('Le choix F-Droid prépare l’APK avant la synchronisation', (
     tester,
   ) async {

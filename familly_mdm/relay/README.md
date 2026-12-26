@@ -69,8 +69,8 @@ docker run --rm --name familly-relay --read-only --cap-drop=ALL \
 
 Pour la variante avec push Apple, ajoutez les variables APNs et montez le fichier `.p8` en lecture seule.
 
-- Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
-- Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur ces routes. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets par défaut. Il accepte 262 144 octets pour les images et le registre familial, 66 560 pour la publication d’une archive et 4 194 332 pour chaque morceau. Si un autre proxy précède Caddy, appliquez les mêmes limites et transmettez aussi `X-Familly-Archive`.
+- Transmettez les requêtes `GET` et `PUT`, ainsi que `DELETE` pour le partage d’écran et les archives, avec le champ `Authorization` et une longueur explicite pour les envois. Utilisez un certificat valide et reconnu par les téléphones. Le jeton du relais ne doit apparaître ni dans une URL ni dans l’image Docker.
+- Désactivez la mise en cache et la journalisation des chemins, en-têtes et corps sur ces routes. Limitez le débit, les connexions simultanées et le temps de lecture. Le [Caddyfile fourni](../deploy/apk/Caddyfile) limite les corps à 8 192 octets par défaut. Il accepte 262 144 octets pour les images et le registre familial, 66 560 pour la publication d’une archive et 4 194 332 pour chaque morceau. Si un autre proxy précède Caddy, appliquez les mêmes limites et transmettez aussi `X-Familly-Archive`, `X-Familly-Approval` et `X-Familly-Removed`.
 - Le serveur repose sur [http.server](https://docs.python.org/3/library/http.server), réservé ici à un usage familial privé derrière le proxy. Le proxy fourni désactive ses journaux afin de ne pas conserver les identifiants de canal présents dans les chemins.
 - Protégez les volumes et leurs sauvegardes. Chaque canal est initialisé avec une preuve HMAC dérivée de la clé QR/code d’association. Le relais ne stocke que son empreinte. Les anciennes installations peuvent encore s’authentifier avec un jeton global. L’application authentifie chaque décision et la rattache à la demande.
 
@@ -93,28 +93,36 @@ Le relais voit les identifiants de transfert, le numéro de version, les tailles
 
 L’adresse de base est `/v1/{channel}/apks/{slot}`. Les identifiants `channel`, `slot` et `upload` comportent chacun 32 chiffres hexadécimaux minuscules. Chaque nouvel envoi utilise un identifiant `upload` aléatoire. Les écritures exigent une longueur explicite, sans compression ni `Transfer-Encoding`.
 
+Les téléphones indiquent la date de l’accord parental dans `X-Familly-Approval`. Pour un même envoi, tous les morceaux et la publication utilisent la même date. Les anciens clients peuvent omettre cet en-tête sur `GET` et `PUT`. Le relais attribue alors la valeur interne zéro, comme pour les archives antérieures à la migration. Toute date transmise doit être un entier décimal strictement positif en millisecondes Unix, avec au plus cinq minutes d’avance sur le relais.
+
 | Méthode et chemin relatif | Comportement |
 | --- | --- |
 | `PUT /{upload}/{index}` | Dépose un morceau chiffré `application/octet-stream` de 1 à 4 194 332 octets, avec un index de 0 à 127. Renvoie 201 au premier dépôt, 204 pour une reprise identique avant publication ou 409 pour une tentative de remplacement. |
 | `PUT` à l’adresse de base | Publie un objet `application/json` de 66 560 octets au maximum. Renvoie 201 à la création ou 204 au remplacement. |
 | `GET` à l’adresse de base | Renvoie 200 et le dernier objet publié, ou 404 si aucune version n’est disponible. |
 | `GET /{upload}/{index}` | Renvoie 200 et le morceau binaire de la version courante. Les morceaux absents, incomplets ou remplacés renvoient 404. |
+| `DELETE` à l’adresse de base | Après désinstallation, supprime les archives couvertes par la date de retrait. Les deux en-têtes de date sont obligatoires. La requête est sans corps et renvoie 204, y compris si elle est répétée. |
 
-L’objet de publication contient exactement `version` (entier positif signé sur 64 bits), `upload`, `chunks` (de 1 à 128) et `manifest` (texte base64url canonique sans remplissage de 1 à 65 535 caractères). Le relais vérifie que tous les index de zéro à `chunks - 1` sont présents, sans supplément. La version doit être strictement supérieure à celle déjà publiée. La publication et la suppression des morceaux précédents se font dans une même transaction. Les identifiants d’envois publiés restent réservés.
+L’objet de publication contient exactement `version` (entier positif signé sur 64 bits), `upload`, `chunks` (de 1 à 128) et `manifest` (texte base64url canonique sans remplissage de 1 à 65 535 caractères). Le relais vérifie que tous les index de zéro à `chunks - 1` sont présents, sans supplément. La version doit être strictement supérieure à celle déjà publiée. La publication et la suppression des morceaux précédents se font dans une même transaction. Les identifiants d’envois publiés restent réservés jusqu’à l’effacement de leur historique.
+
+Lors d’une désinstallation, l’appareil envoie `X-Familly-Approval` et `X-Familly-Removed`. La date de retrait doit être égale ou postérieure à la date de l’accord. Le relais efface les morceaux, les publications et l’historique de cet emplacement pour tous les accords antérieurs ou égaux à la date de retrait, y compris les envois incomplets. Une suppression transmise en différé préserve les envois liés à un accord plus récent que le retrait.
+
+Le relais conserve durablement la date de retrait la plus récente de chaque emplacement, même vide. Un `GET` ou un `PUT` provenant de n’importe quel canal avec un accord absent ou trop ancien reçoit **410**. Un nouvel accord postérieur au retrait est nécessaire. Le contrôle a lieu dans la transaction d’écriture, y compris pour un morceau en cours de transfert au moment de la suppression. Les sauvegardes hors ligne du volume conservent leur état antérieur. Restaurer un instantané plus ancien peut rétablir les archives et annuler des révocations ultérieures.
 
 | Limite | Valeur |
 | --- | --- |
 | Archive Android | 512 Mio avant chiffrement, répartis sur 128 morceaux au maximum, avec 28 octets supplémentaires par morceau |
 | Morceaux publiés | 6 Gio au total, 1 024 emplacements et 4 096 publications cumulées par emplacement |
+| Emplacements suivis | 16 384 emplacements distincts, en comptant les publications, les envois incomplets et les révocations. Au plafond, le relais réserve encore la possibilité de supprimer un emplacement existant. |
 | Envois incomplets | 2 Gio au total, 64 envois dont 3 au maximum par emplacement |
 | Transferts HTTP d’archives | 4 à la fois, lectures et écritures confondues |
 | Fichier SQLite des archives | 9 Gio au maximum, hors journaux et base principale |
 
 Les envois incomplets expirent 24 heures après le premier morceau. Le nettoyage s’exécute au démarrage puis à intervalles d’une minute. Si les trois places d’un même emplacement sont occupées, une nouvelle tentative peut remplacer l’envoi incomplet le moins récemment actif après cinq minutes d’inactivité. Chaque morceau accepté, y compris la reprise à l’identique, relance ce délai de cinq minutes. Si les trois envois sont encore actifs, le relais renvoie 429.
 
-La version publiée reste disponible jusqu’à son remplacement par une version complète plus récente. La suppression d’une association ne purge pas cette archive. Aucune route de suppression d’archive n’est exposée.
+La version publiée reste disponible jusqu’à son remplacement ou à la réception d’une suppression autorisée. La suppression d’une association seule ne purge pas l’archive.
 
-En cas de réponse **403**, vérifiez la preuve d’archive. Après un **409** ou la disparition d’un morceau en cours de lecture, relisez la version publiée avant de reprendre le transfert. Un **429** indique un plafond de transferts, d’envois, d’emplacements ou de versions. Un **507** indique un quota de stockage atteint ou un manque d’espace. Surveillez aussi l’espace libre du volume. Pour accepter un morceau, le relais réserve, en plus de sa taille, 128 Mio et deux fois la taille de la plus grande archive, en tenant compte de l’envoi en cours. Cette marge sert aux journaux et à la réorganisation de SQLite.
+En cas de réponse **403**, vérifiez la preuve d’archive. Après un **409** ou la disparition d’un morceau en cours de lecture, relisez la version publiée avant de reprendre le transfert. Un **429** indique un plafond de transferts, d’envois, d’emplacements ou de versions. Un **507** indique un quota de stockage atteint ou un manque d’espace. Surveillez aussi l’espace libre du volume. Pour accepter un morceau, le relais réserve, en plus de sa taille, 128 Mio et deux fois la taille cumulée des envois de l’emplacement le plus volumineux, en tenant compte du morceau reçu. Cette marge sert aux journaux et à la réorganisation de SQLite.
 
 ### Registre familial
 

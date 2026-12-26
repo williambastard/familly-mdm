@@ -664,9 +664,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_archive(self, route):
         _, slot, upload, index = route.groups()
-        if self.command not in ("GET", "PUT"):
+        deleting = self.command == "DELETE"
+        if deleting and upload is not None:
             return self.reply(405)
         if "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers:
+            return self.reply(400)
+        archives = self.server.archives
+        try:
+            issued, removed = apk_archive.timestamps(self.headers, deleting, archives.clock())
+        except ValueError:
             return self.reply(400)
         content_type = "application/json" if upload is None else "application/octet-stream"
         if upload is not None:
@@ -681,12 +687,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400)
 
         # Bound both buffering and slow clients. No network I/O under the archive lock.
-        archives = self.server.archives
         if not archives.transfers.acquire(blocking=False):
             return self.reply(429)
         try:
+            if deleting:
+                return self.reply(archives.delete(slot, issued, removed))
             if self.command == "GET":
-                body = archives.get(slot, upload, index)
+                body = archives.get(slot, upload, index, issued)
                 return self.reply(200, body, content_type) if body is not None else self.reply(404)
             data = bytearray()
             deadline = time.monotonic() + 120
@@ -698,12 +705,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(408)
                 data.extend(block)
             if upload is not None:
-                return self.reply(archives.put_chunk(slot, upload, index, data))
+                return self.reply(archives.put_chunk(slot, upload, index, data, issued))
             try:
                 publication = apk_archive.decode(data)
             except (ValueError, RecursionError):
                 return self.reply(400)
-            return self.reply(archives.publish(slot, publication))
+            return self.reply(archives.publish(slot, publication, issued))
+        except apk_archive.Revoked:
+            return self.reply(410)
         except sqlite3.Error as error:
             return self.reply(507 if getattr(error, "sqlite_errorname", "") == "SQLITE_FULL" else 503)
         except (ConnectionError, TimeoutError):

@@ -166,7 +166,7 @@ class ApprovedInstaller(private val context: Context) {
                     mutable or PendingIntent.FLAG_UPDATE_CURRENT)
                 check(policy.guarded)
                 if (update != null) check(policy.automaticUpdates.permitsApk(current(name), update))
-                session.commit(result.intentSender)
+                queue.commitInstalling(id) { session.commit(result.intentSender) }
             }
         } catch (e: Exception) {
             if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
@@ -175,9 +175,25 @@ class ApprovedInstaller(private val context: Context) {
         }
     }
 
+    internal fun cancelWithdrawn(ids: Set<String>) {
+        for (id in ids) {
+            val sessionId = sessions.getInt(id, -1)
+            if (sessionId < 0) continue
+            // Android may already have finished a committed session. Never
+            // uninstall the package in response to an archive revocation.
+            runCatching { installer.abandonSession(sessionId) }
+            sessions.edit().remove(id).apply()
+        }
+    }
+
     // Recover uncommitted sessions left behind by a process death.
     fun recover() {
-        for (entry in queue.list().filter { it["status"] == "installing" }) {
+        val known = sessions.all.keys
+        val installing = queue.list().filter { it["status"] == "installing" }
+        // The process may have died after persisting a withdrawal but before
+        // abandoning its session. History can also have been cleared since.
+        cancelWithdrawn(known - installing.map { it["id"] as String }.toSet())
+        for (entry in installing) {
             val id = entry["id"] as String
             val sessionId = sessions.getInt(id, -1)
             val info = if (sessionId >= 0) installer.getSessionInfo(sessionId) else null
@@ -208,9 +224,9 @@ class ApprovedInstaller(private val context: Context) {
     }
 
     private fun finish(id: String, success: Boolean, message: String) {
-        queue.transition(id, "installing", if (success) "installed" else "failed", message)
+        val accepted = queue.transition(id, "installing", if (success) "installed" else "failed", message)
         sessions.edit().remove(id).apply()
-        if (success) queue.list().firstOrNull { it["id"] == id }?.let {
+        if (success && accepted) queue.list().firstOrNull { it["id"] == id }?.let {
             ArchiveSync.changed(context, it["packageName"] as String)
         }
     }

@@ -9,7 +9,6 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.URI
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -18,7 +17,6 @@ import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import javax.net.ssl.HttpsURLConnection
 
 internal data class ArchiveRelease(
     val name: String,
@@ -40,7 +38,7 @@ internal data class ArchiveInfo(
  * credential goes to the relay, along with public transfer metadata. */
 internal class ApkArchiveClient(
     private val server: String, private val link: FamilyLink, private val secret: ByteArray,
-    private val relay: FamilyRelay,
+    private val relay: FamilyRelay, issued: Long,
 ) {
     private companion object {
         const val CHUNK = 4 * 1024 * 1024
@@ -78,15 +76,8 @@ internal class ApkArchiveClient(
     }
 
     private val key = SecretKeySpec(derive("encryption"), "AES")
-    private val credential = derive("authentication")
-    private val archiveHeader = credential.updateHex()
-    private val slot = sha256().digest(credential).updateHex().take(32)
-    private val root = URI(server).run {
-        require(scheme.equals("https", true) && !host.isNullOrBlank() && rawUserInfo == null &&
-            rawQuery == null && rawFragment == null && !rawAuthority.endsWith(':') &&
-            (port == -1 || port in 1..65535)) { "Adresse du relais invalide." }
-        toASCIIString().trimEnd('/') + "/v1/${link.channel}/apks/$slot"
-    }
+    val endpoint = ArchiveEndpoint(server, link.channel, derive("authentication"), issued)
+    private val slot = endpoint.slot
 
     // The slot identifies the family and package across different authorized channels.
     private fun cipher(mode: Int, nonce: ByteArray, transfer: Transfer, piece: String): Cipher {
@@ -299,7 +290,7 @@ internal class ApkArchiveClient(
     // null means only a missing root on GET or a version conflict on PUT.
     private fun exchange(path: String = "", body: ByteArray? = null, expected: Int? = null): ByteArray? {
         val type = if (path.isEmpty()) "application/json" else "application/octet-stream"
-        val connection = URI(root + path).toURL().openConnection() as HttpsURLConnection
+        val connection = endpoint.connect(path, relay.authorization(server, link.relayCredential))
         val start = System.nanoTime()
         fun checkTime() {
             if (Thread.currentThread().isInterrupted || System.nanoTime() - start > 120_000_000_000L) {
@@ -308,14 +299,7 @@ internal class ApkArchiveClient(
         }
         try {
             checkTime()
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 30_000
             connection.requestMethod = if (body == null) "GET" else "PUT"
-            connection.setRequestProperty("Authorization", relay.authorization(server, link.relayCredential))
-            connection.setRequestProperty("X-Familly-Archive", archiveHeader)
-            connection.setRequestProperty("Accept-Encoding", "identity")
             connection.setRequestProperty("Accept", type)
             if (body != null) {
                 connection.doOutput = true
@@ -332,6 +316,7 @@ internal class ApkArchiveClient(
                 }
             }
             val status = connection.responseCode
+            if (status == 410) throw ArchiveRevoked()
             if (body != null) {
                 if (status == 409) return null
                 if (status == 201 || status == 204) return ByteArray(0)
@@ -358,6 +343,8 @@ internal class ApkArchiveClient(
             check(used > 0 && (declared == -1L || declared == used.toLong()) &&
                 (expected == null || used == expected)) { INVALID }
             return if (used == max) result else result.copyOf(used)
+        } catch (e: ArchiveRevoked) {
+            throw e
         } catch (e: ArchiveIssue) {
             throw e
         } catch (e: InterruptedIOException) {

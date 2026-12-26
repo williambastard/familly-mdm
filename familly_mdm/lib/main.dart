@@ -570,7 +570,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if ((sharing || screenInvite != null) &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         refresh = Timer(const Duration(seconds: 1), load);
-      } else if (requests.any((r) => r['status'] == 'installing')) {
+      } else if (requests.any((r) => requestStatus(r) == 'installing')) {
         refresh = Timer(const Duration(seconds: 2), load);
       }
     } on MissingPluginException {
@@ -681,6 +681,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         notify('Partage annulé.');
       }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'uninstallChildApp') {
+        notify('Commande de désinstallation envoyée.');
+      }
       if (method == 'restoreAccess') notify(result as String);
       if (method == 'factoryReset') {
         notify('Réinitialisation demandée à Android.');
@@ -1054,7 +1057,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             .where(
               (candidate) =>
                   candidate['channel'] == peer &&
-                  candidate['status'] == 'pending' &&
+                  requestStatus(candidate) == 'pending' &&
                   candidate['packageName'] == item['packageName'],
             )
             .toList();
@@ -1203,8 +1206,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       Prompt(
         'Désinstaller cette application à distance ?',
         '${child['name']}\n\n${app['label']}\n${app['packageName']}\n\n'
-            'Android supprimera l’application et ses données sur le téléphone de l’enfant. '
-            'La commande sera exécutée à sa prochaine synchronisation.',
+            'À sa prochaine synchronisation, cet appareil supprimera l’application et ses données. '
+            'La sauvegarde partagée sera effacée. L’application restera installée sur les autres appareils. '
+            'Toute réinstallation nécessitera un nouvel accord.',
         const [],
         action: 'Désinstaller',
       ),
@@ -1214,7 +1218,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'channel': child['channel'],
       'packageName': app['packageName'],
     });
-    if (mounted) notify('Commande de désinstallation envoyée.');
   }
 
   bool canResetChild(RowData child) =>
@@ -1595,25 +1598,30 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   VoidCallback? playListing(RowData item) {
     final appStore = item['source'] == 'appstore';
-    if (appStore && ios && !parent && item['status'] == 'approved') {
+    final status = requestStatus(item);
+    if (appStore && ios && !parent && status == 'approved') {
       return () => execute('openAppStore', {'id': item['id']});
     }
     if (!parent &&
         !ios &&
         item['source'] == 'play' &&
-        (item['status'] == 'approved' || item['status'] == 'installed') &&
+        (status == 'approved' ||
+            status == 'installed' ||
+            status == 'withdrawn') &&
         !managedPlayRequest(item)) {
-      if (item['playAction'] == 'open' || item['playAction'] == 'check') {
-        return () => execute('openApprovedPlay', {'id': item['id']});
-      }
       if (item['playAction'] == 'renew' && childHome && guarded) {
         return () => submitPlay(
           'https://play.google.com/store/apps/details?id=${item['packageName']}',
         );
       }
+      if (status != 'withdrawn' &&
+          (item['playAction'] == 'open' || item['playAction'] == 'check')) {
+        return () => execute('openApprovedPlay', {'id': item['id']});
+      }
       return null;
     }
     if (!admin ||
+        status == 'withdrawn' ||
         (!appStore && item['source'] != 'play') ||
         item['packageName'] == '') {
       return null;
@@ -1629,6 +1637,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     if (appStore || managedPlayRequest(item)) return null;
     return () => execute('openPlay', {'packageName': packageName});
+  }
+
+  VoidCallback? archiveAction(RowData item) {
+    if (parent || ios || !guarded || managedPlayRequest(item)) return null;
+    if (item['archiveAction'] == 'pick' && item['source'] == null) {
+      return () => execute('pick', {'packageName': item['packageName']});
+    }
+    if (requestStatus(item) == 'withdrawn') return null;
+    if (item['archiveAction'] == 'install' ||
+        item['archiveAction'] == 'update') {
+      return () => execute('installArchive', {'id': item['id']});
+    }
+    return null;
   }
 
   Future<void> changePassword() async {
@@ -1894,13 +1915,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   List<Widget> get dashboard {
     final locked = admin && !parent && time?['locked'] == true;
-    final waiting = requests.where((r) => r['status'] == 'pending').toList();
+    final waiting = requests
+        .where((r) => requestStatus(r) == 'pending')
+        .toList();
     final batches = groupRequests(
       waiting,
       parent && online ? roster?.assignments ?? {} : {},
       roster?.platforms ?? {},
     );
-    final history = requests.where((r) => r['status'] != 'pending');
+    final history = requests.where((r) => requestStatus(r) != 'pending');
     final canImport = parent ? children.isNotEmpty : linked && !managedPlay;
     return [
       if (screenInvite case final String id)
@@ -2157,22 +2180,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       for (final item in history)
         AppRequest(
           item,
-          key: parent
+          key: item['id'] == null
+              ? null
+              : parent
               ? ValueKey((item['channel'], item['id']))
               : ValueKey(item['id']),
           openPlay: playListing(item),
-          installArchive:
-              !parent && !ios && guarded && item['archiveAction'] != null
-              ? item['archiveAction'] == 'pick'
-                    ? () =>
-                          execute('pick', {'packageName': item['packageName']})
-                    : () => execute('installArchive', {'id': item['id']})
-              : null,
+          installArchive: archiveAction(item),
           checkDelivery:
               parent &&
                   online &&
                   managedPlayRequest(item) &&
-                  item['status'] == 'approved' &&
+                  requestStatus(item) == 'approved' &&
                   item['sent'] == true
               ? () => execute('managedPlayStatus', {
                   'channel': item['channel'],
@@ -2998,10 +3017,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     NavigationDestination(
                       icon: Badge.count(
                         count: requests
-                            .where((r) => r['status'] == 'pending')
+                            .where((r) => requestStatus(r) == 'pending')
                             .length,
                         isLabelVisible: requests.any(
-                          (r) => r['status'] == 'pending',
+                          (r) => requestStatus(r) == 'pending',
                         ),
                         child: const Icon(Icons.inbox_outlined),
                       ),

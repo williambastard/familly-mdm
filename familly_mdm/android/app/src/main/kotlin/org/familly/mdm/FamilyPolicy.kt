@@ -369,9 +369,11 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
-    internal fun closeApprovedPlay() = synchronized(FamilyPolicy::class.java) {
+    internal fun closeApprovedPlay(onlyPackage: String? = null, onlyRequest: String? = null) = synchronized(FamilyPolicy::class.java) {
         val name = playInstall.getString("packageName", null) ?: return@synchronized
         val id = playInstall.getString("requestId", null)
+        if (onlyPackage != null && name != onlyPackage || onlyRequest != null && id != onlyRequest)
+            return@synchronized
         if (owner) {
             if (storeUpdates.approvedPlay != null) storeUpdates.close(enabled)
             else if (enabled && !guarded) applyRestrictions()
@@ -490,9 +492,8 @@ class RemoteUninstallReceiver : BroadcastReceiver() {
             Log.w("FamillyMDM", "La désinstallation distante n’a pas abouti.")
         } else {
             val name = intent.data?.schemeSpecificPart ?: return
-            ApkQueue(context).withdraw(name)
-            ArchiveSync.changed(context, name)
-            MainActivity.foreground?.requestsChanged()
+            val pending = goAsync()
+            ArchiveSync.removed(context.applicationContext, name, done = pending::finish)
         }
     }
 }
@@ -501,6 +502,7 @@ class PolicyRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val policy = FamilyPolicy(context)
+        ArchiveRemovalJob.schedule(context)
         ScreenTimeService.refresh(context)
         runCatching { policy.restore() }.onFailure {
             Log.e("FamillyMDM", "Échec de la restauration de la politique.", it)

@@ -140,13 +140,6 @@ class ScreenTimeService : Service() {
     private val packages = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val name = intent.data?.schemeSpecificPart ?: return
-            if (intent.action == Intent.ACTION_PACKAGE_REMOVED) {
-                if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
-                    ArchiveSync.removed(applicationContext, name)
-                    MainActivity.foreground?.requestsChanged()
-                }
-                return
-            }
             if (intent.action != Intent.ACTION_PACKAGE_ADDED) return
             runCatching {
                 if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) installations.packageAdded(name)
@@ -197,7 +190,6 @@ class ScreenTimeService : Service() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, filter)
         val added = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
-            addAction(Intent.ACTION_PACKAGE_REMOVED)
             addDataScheme("package")
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(packages, added, RECEIVER_NOT_EXPORTED)

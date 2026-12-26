@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -21,15 +22,30 @@ internal object ArchiveSync {
     private val worker = Executors.newSingleThreadScheduledExecutor()
     // Completing a broadcast must never wait for a long upload or download.
     private val callbacks = Executors.newSingleThreadExecutor()
+    private val grants = Any()
     private val main = Handler(Looper.getMainLooper())
     private var timer: ScheduledFuture<*>? = null
     private val work = ArchiveWork()
     private const val INTERVAL = 15 * 60_000L
     private fun prefs(context: Context) = context.getSharedPreferences("apk_archives", Context.MODE_PRIVATE)
-    private fun refresh() = main.post { MainActivity.foreground?.requestsChanged() }
+    internal fun refresh() = main.post { MainActivity.foreground?.requestsChanged() }
 
-    fun clear(context: Context) {
-        prefs(context).edit().clear().commit()
+    fun clear(context: Context) = synchronized(grants) {
+        check(prefs(context).edit().clear().commit())
+        ArchiveReceipts(context).clearActive()
+    }
+
+    private fun client(server: String, link: FamilyLink, grant: JSONObject, relay: FamilyRelay): ApkArchiveClient {
+        val key = grant.getString("archiveKey").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return ApkArchiveClient(server, link, key, relay, grant.getLong("issued"))
+    }
+
+    private fun remember(context: Context, link: FamilyLink, grant: JSONObject, relay: FamilyRelay) {
+        val server = relay.server
+        val endpoint = client(server, link, grant, relay).endpoint
+        ArchiveReceipts(context).remember(grant.getString("packageName"), grant.getString("id"), endpoint) {
+            relay.authorization(server, link.relayCredential)
+        }
     }
 
     private fun current(context: Context, name: String, id: String): Map<String, Any>? =
@@ -38,15 +54,16 @@ internal object ArchiveSync {
                 it["status"] in setOf("approved", "installed", "installing")
         }
 
-    fun receive(context: Context, link: FamilyLink, answers: List<String>) {
-        if (!ScreenTime.managed(context) || !FamilyPolicy(context).enabled) return
+    fun receive(context: Context, link: FamilyLink, answers: List<String>) = synchronized(grants) {
+        if (!ScreenTime.managed(context) || !FamilyPolicy(context).enabled) return@synchronized
         val relay = FamilyRelay(context)
-        if (!relay.configured) return
+        if (!relay.configured) return@synchronized
         val p = prefs(context)
         for (answer in answers) {
             val grant = runCatching { link.archiveGrant(answer) }.getOrNull() ?: continue
             val id = grant.getString("id")
             val name = grant.getString("packageName")
+            if (p.contains("removed:$name")) continue
             if (p.contains("token:$id")) continue
             if (grant.optString("groupStore") == "apk") {
                 val size = grant.optLong("size")
@@ -66,6 +83,7 @@ internal object ArchiveSync {
                 row["signerSha256"] != grant.optString("archiveSigner") ||
                 (row["source"] == "play") != grant.optString("archiveSigner").isEmpty()) continue
             // Revalidate the exact approval and origin again before every transfer.
+            remember(context, link, grant, relay)
             check(p.edit().putString("token:$id", answer).putString("server:$id", relay.server)
                 .putString("app:$name", id).putLong("since:$id", System.currentTimeMillis()).commit())
             changed(context, name)
@@ -76,6 +94,13 @@ internal object ArchiveSync {
     fun start(context: Context) {
         if (timer != null) return
         val app = context.applicationContext
+        // Only this worker creates restore directories. Clear interrupted downloads
+        // before any further work, including those from previous releases.
+        worker.execute {
+            app.cacheDir.listFiles().orEmpty().filter {
+                it.name.startsWith("restore-") && FamilyLink.managedRequestId.matches(it.name.removePrefix("restore-"))
+            }.forEach { it.deleteRecursively() }
+        }
         refreshAll(app)
         timer = worker.scheduleWithFixedDelay({
             runCatching {
@@ -100,6 +125,11 @@ internal object ArchiveSync {
     fun refreshAll(context: Context) {
         val app = context.applicationContext
         val p = prefs(app)
+        ArchiveRemovalJob.schedule(app, immediate = true)
+        for ((key, through) in p.all) {
+            if (key.startsWith("removed:") && through is Long)
+                removed(app, key.removePrefix("removed:"), through) {}
+        }
         for (key in p.all.keys.filter { it.startsWith("app:") }) {
             val id = p.getString(key, null) ?: continue
             enqueue(app, key.removePrefix("app:"), id)
@@ -111,18 +141,96 @@ internal object ArchiveSync {
         enqueue(context.applicationContext, name, id, changed = true)
     }
 
-    fun removed(context: Context, name: String) {
+    fun removed(context: Context, name: String, retry: Long? = null, done: () -> Unit) {
+        val now = retry ?: System.currentTimeMillis()
+        callbacks.execute {
+            try {
+                if (!PlayStore.validPackage(name) || name in GoogleSupervision.packages || name == PlayStore.STORE)
+                    return@execute
+                val changed = synchronized(grants) {
+                    if (retry != null && prefs(context).getLong("removed:$name", -1L) != retry) return@execute
+                    removeLocal(context, name, now)
+                }
+                if (changed) {
+                    ArchiveRemovalJob.schedule(context, immediate = true)
+                    FamilyPolicy(context).closeApprovedPlay(onlyPackage = name)
+                    refresh()
+                }
+            } catch (_: Exception) {
+                android.util.Log.w("FamillyMDM", "Retrait de la sauvegarde à reprendre.")
+            } finally {
+                done()
+            }
+        }
+    }
+
+    private fun removeLocal(context: Context, name: String, now: Long): Boolean {
         val p = prefs(context)
-        val id = p.getString("app:$name", null) ?: return
-        p.edit().putBoolean("seen:$id", true).apply()
-        changed(context, name)
+        val queue = ApkQueue(context)
+        val through = p.getLong("removed:$name", now)
+        val ids = queue.list().filter { it["packageName"] == name && it["delivery"] == null &&
+            it["createdAt"] as Long <= through && it["status"] in setOf("approved", "pending", "installed", "installing")
+        }.mapTo(mutableSetOf()) { it["id"] as String }
+        val receipts = ArchiveReceipts(context)
+        val active = p.getString("app:$name", null)
+        if (ids.isEmpty() && active == null && !receipts.contains(name) && !p.contains("removed:$name")) {
+            // A group approval may still be in transit to this managed Android.
+            if (ScreenTime.managed(context)) queue.withdraw(name, through)
+            return false
+        }
+        check(p.edit().putLong("removed:$name", through).commit())
+        queue.withdraw(name, through)
+        // Upgrade existing grants before discarding their encrypted answers.
+        val remote = RemoteApprovals(context)
+        if (remote.linked && remote.relay.configured) {
+            val link = remote.local()
+            for ((key, token) in p.all) {
+                if (!key.startsWith("token:") || token !is String) continue
+                val grant = runCatching { link.archiveGrant(token, stored = true) }.getOrNull() ?: continue
+                if (grant.getString("packageName") != name) continue
+                val id = grant.getString("id")
+                ids.add(id)
+                if (p.getString("server:$id", null) == remote.relay.server)
+                    remember(context, link, grant, remote.relay)
+            }
+        }
+        if (active != null) ids.add(active)
+        ids.addAll(receipts.queue(name, through))
+        forget(context, name, ids)
+        check(p.edit().remove("removed:$name").commit())
+        return true
+    }
+
+    private fun forget(context: Context, name: String, ids: Set<String>) {
+        val p = prefs(context)
+        val sessions = ids.map { p.getInt("session:$it", -1) }.filter { it >= 0 }
+        val edit = p.edit()
+        if (p.getString("app:$name", null) in ids) edit.remove("app:$name")
+        p.all.keys.filter { it.substringAfter(':') in ids }.forEach { edit.remove(it) }
+        check(edit.commit())
+        sessions.forEach { runCatching { context.packageManager.packageInstaller.abandonSession(it) } }
+        ApprovedInstaller(context).cancelWithdrawn(ids)
+        ids.filter(FamilyLink.managedRequestId::matches).forEach {
+            File(context.cacheDir, "restore-$it").deleteRecursively()
+        }
+    }
+
+    private fun revoked(context: Context, name: String, id: String) {
+        synchronized(grants) {
+            if (!prefs(context).contains("token:$id")) return
+            ApkQueue(context).withdrawGrant(id)
+            ArchiveReceipts(context).forget(name, id)
+            forget(context, name, setOf(id))
+        }
+        FamilyPolicy(context).closeApprovedPlay(name, id)
+        refresh()
     }
 
     fun manual(context: Context, id: String, auth: AdminAuth) {
         val row = checkNotNull(ApkQueue(context).list().firstOrNull { it["id"] == id })
         val name = row["packageName"] as String
         check(current(context, name, id) != null && id == prefs(context).getString("app:$name", null) &&
-            ScreenTime.managed(context) && ScreenTime.allowedDuringTimeout(context) == null &&
+            !prefs(context).contains("removed:$name") && ScreenTime.managed(context) && ScreenTime.allowedDuringTimeout(context) == null &&
             FamilyPolicy(context).guarded) { "Cette installation n’est pas disponible." }
         val installed = ArchiveInstaller(context).installed(name)
         check(prefs(context).getLong("version:$id", 0L) > (installed?.version ?: 0L)) {
@@ -158,6 +266,8 @@ internal object ArchiveSync {
                 if (!p.contains("token:$id")) return@execute
                 p.edit().putLong("next:$id", System.currentTimeMillis() + INTERVAL).apply()
                 synchronize(context, name, id, auth)
+            } catch (_: ArchiveRevoked) {
+                revoked(context, name, id)
             } catch (error: Exception) {
                 if (p.contains("token:$id")) {
                     message(context, id, when (error) {
@@ -179,28 +289,38 @@ internal object ArchiveSync {
         val p = prefs(context)
         val remote = RemoteApprovals(context)
         val policy = FamilyPolicy(context)
-        val row = current(context, name, id)
-        if (row == null) {
-            // A freshly imported APK may still become a same-signer automatic update.
-            if (ApkQueue(context).list().firstOrNull { it["packageName"] == name }?.get("status") == "pending") return
-            val edit = p.edit()
-            p.all.keys.filter { it.endsWith(":$id") }.forEach { edit.remove(it) }
-            if (p.getString("app:$name", null) == id) edit.remove("app:$name")
-            edit.apply()
-            return
-        }
+        if (p.contains("removed:$name")) return
         if (!remote.linked || !remote.relay.configured || !policy.enabled) return
         val link = remote.local()
         val server = remote.relay.server
         val token = p.getString("token:$id", null) ?: return
         val grant = link.archiveGrant(token, stored = true)
+        if (grant.getString("packageName") != name || grant.getString("id") != id ||
+            p.getString("server:$id", null) != server) return
+        val client = client(server, link, grant, remote.relay)
+        val receipts = ArchiveReceipts(context)
+        synchronized(grants) {
+            if (p.getString("token:$id", null) != token || p.contains("removed:$name")) return
+            receipts.remember(name, id, client.endpoint) { remote.relay.authorization(server, link.relayCredential) }
+        }
+        val row = current(context, name, id)
+        if (row == null) {
+            // A freshly imported APK may still become a same-signer automatic update.
+            if (ApkQueue(context).list().firstOrNull { it["packageName"] == name }?.get("status") == "pending") return
+            synchronized(grants) { forget(context, name, setOf(id)) }
+            return
+        }
         val groupStore = grant.optString("groupStore")
-        fun allowed() = p.getString("app:$name", null) == id && p.getString("server:$id", null) == server &&
+        fun allowed() = !p.contains("removed:$name") && p.getString("app:$name", null) == id && p.getString("server:$id", null) == server &&
             remote.linked && remote.local().channel == link.channel && remote.relay.configured &&
             remote.relay.server == server && policy.enabled && current(context, name, id) != null
-        if (!allowed() || grant.getString("packageName") != name || grant.getString("id") != id) return
-        val key = grant.getString("archiveKey").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val client = ApkArchiveClient(server, link, key, remote.relay)
+        if (!allowed()) return
+        if (receipts.hasPending(client.endpoint.slot)) {
+            ArchiveRemovalJob.schedule(context)
+            p.edit().putLong("next:$id", System.currentTimeMillis() + 30_000).apply()
+            message(context, id, "Suppression de l’ancienne sauvegarde en attente sur le relais.")
+            return
+        }
         val installer = ArchiveInstaller(context)
         val local = try {
             installer.installed(name)
@@ -291,7 +411,7 @@ internal object ArchiveSync {
         }
         if (context.cacheDir.usableSpace <= 2 * latest.size + 32L * 1024 * 1024)
             throw ArchiveIssue("Espace insuffisant pour télécharger et installer la sauvegarde sur cet appareil.")
-        val temp = File(context.cacheDir, "restore-${UUID.randomUUID()}")
+        val temp = File(context.cacheDir, "restore-$id")
         try {
             message(context, id, "Téléchargement de la sauvegarde…")
             fun mayInstall() = allowed() && !ScreenTimeService.configuring && ScreenTimeService.monitoring &&
@@ -299,13 +419,18 @@ internal object ArchiveSync {
                 (if (update) policy.automaticUpdates.allowed || auth?.unlocked == true
                 else manual || !p.getBoolean("seen:$id", false))
             val candidate = client.download(latest, temp, ::mayInstall)
+            // A sibling may have removed the publication during the download.
+            if (!mayInstall() || client.latest() != latest) return
             val intent = Intent(context, ArchiveResultReceiver::class.java)
                 .setData(Uri.fromParts("familly-archive", id, UUID.randomUUID().toString()))
             val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val callback = PendingIntent.getBroadcast(context, id.hashCode(), intent, flags)
             try {
                 installer.install(candidate, callback.intentSender, onSession = { session ->
-                    check(p.edit().putInt("session:$id", session).putLong("installing:$id", latest.version).commit())
+                    synchronized(grants) {
+                        check(allowed())
+                        check(p.edit().putInt("session:$id", session).putLong("installing:$id", latest.version).commit())
+                    }
                     message(context, id, "Installation de la sauvegarde…")
                 }) {
                     mayInstall() && policy.guarded && installer.installed(name)?.version == local?.version
@@ -364,5 +489,18 @@ class ArchiveResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         ArchiveSync.complete(context.applicationContext, intent, pending::finish)
+    }
+}
+
+/** Fully removed excludes updates, suspension and hiding. A manifest receiver
+ * also receives the system event while the monitoring service is stopped. */
+class ApplicationRemovedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_PACKAGE_FULLY_REMOVED || intent.data?.scheme != "package" ||
+            intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) ||
+            Build.VERSION.SDK_INT >= 35 && intent.getBooleanExtra(Intent.EXTRA_ARCHIVAL, false)) return
+        val name = intent.data?.schemeSpecificPart ?: return
+        val pending = goAsync()
+        ArchiveSync.removed(context.applicationContext, name, done = pending::finish)
     }
 }

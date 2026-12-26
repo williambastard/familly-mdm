@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import org.json.JSONArray
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.IOException
@@ -118,9 +119,15 @@ class ApkQueue(private val context: Context) {
     internal fun acceptSupervision(name: String, available: Boolean, requested: Boolean) =
         store.acceptSupervision(name, available, requested)
     fun verifiedFile(id: String): File = store.verifiedFile(id)
+    internal fun commitInstalling(id: String, commit: () -> Unit) = store.commitInstalling(id, commit)
     fun transition(id: String, from: String, to: String, message: String = "", automatic: Boolean = false): Boolean =
         store.transition(id, from, to, message, automatic)
-    fun withdraw(name: String) = store.withdraw(name)
+    fun withdraw(name: String, through: Long = System.currentTimeMillis()) {
+        if (!ManagedPlay.enabled(context)) store.withdraw(name, through)
+    }
+    fun withdrawGrant(id: String) {
+        if (!ManagedPlay.enabled(context)) store.withdrawGrant(id)
+    }
     fun markPlayInstalled(packageName: String): Boolean = store.markPlayInstalled(packageName)
     fun clearHistory() = store.clearHistory()
 }
@@ -131,28 +138,58 @@ private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 internal class ApkStore(private val directory: File) {
     private companion object {
         const val MIB = 1024L * 1024L
-        val terminal = setOf("denied", "failed", "installed", "approved")
+        const val REMOVED = "Application désinstallée. Demande un nouvel accord pour la réinstaller."
+        val terminal = setOf("denied", "failed", "installed", "approved", "withdrawn")
+        val revocable = setOf("pending", "installing", "approved", "installed")
         val indexLock = Any()
         val importLock = Any()
     }
 
     private val index = File(directory, "requests.json")
 
-    fun list(): List<Map<String, Any>> = synchronized(indexLock) {
-        if (!index.exists()) return emptyList()
-        val rows = JSONArray(index.readText())
-        List(rows.length()) { i ->
-            val row = rows.getJSONObject(i)
-            row.keys().asSequence().associateWith { key ->
-                if (key == "size" || key == "createdAt") row.getLong(key) else row.getString(key)
-            }
-        }
+    // Keep revocations outside the bounded history, but commit both in one rename.
+    private class Snapshot(val rows: List<Map<String, Any>>, val withdrawals: JSONObject) {
+        fun revoked(name: String, id: String, issued: Long) =
+            withdrawals.has("id:$id") || issued <= withdrawals.optLong("through:$name", -1L)
     }
 
-    private fun save(rows: List<Map<String, Any>>) {
+    private fun Map<String, Any>.withdrawn(message: String) = this - "playUntil" - "playFor" + mapOf(
+        "status" to "withdrawn", "withdrawn" to "true", "message" to message,
+    )
+
+    fun list(): List<Map<String, Any>> = synchronized(indexLock) { load().rows }
+
+    private fun load(): Snapshot {
+        if (!index.exists()) return Snapshot(emptyList(), JSONObject())
+        val text = index.readText().trimStart()
+        // Existing installations stored just the array of requests.
+        val state = if (text.startsWith("[")) null else JSONObject(text)
+        val rows = state?.getJSONArray("requests") ?: JSONArray(text)
+        val withdrawals = state?.getJSONObject("withdrawals") ?: JSONObject()
+        val requests = List(rows.length()) { i ->
+            val row = rows.getJSONObject(i)
+            val request = row.keys().asSequence().associateWith { key ->
+                if (key == "size" || key == "createdAt") row.getLong(key) else row.getString(key)
+            }
+            // Older versions only flagged removed approvals. Their request date
+            // is the latest lower bound we have for the uninstall.
+            if (state == null && request["withdrawn"] == "true" && request["status"] in revocable &&
+                request["delivery"] == null && request["packageName"] !in GoogleSupervision.packages) {
+                val key = "through:${request["packageName"]}"
+                withdrawals.put(key, maxOf(row.getLong("createdAt"), withdrawals.optLong(key, -1L)))
+                request.withdrawn(REMOVED)
+            } else request
+        }
+        return Snapshot(requests, withdrawals)
+    }
+
+    private fun Snapshot.save(rows: List<Map<String, Any>>) {
         val temp = File(directory, "requests.tmp")
+        val data = JSONArray(rows)
+        val text = if (withdrawals.length() == 0) data.toString() else
+            JSONObject().put("requests", data).put("withdrawals", withdrawals).toString()
         temp.outputStream().use {
-            it.write(JSONArray(rows).toString().toByteArray())
+            it.write(text.toByteArray())
             it.fd.sync()
         }
         check(temp.renameTo(index)) { "Impossible d’enregistrer la demande." }
@@ -169,7 +206,9 @@ internal class ApkStore(private val directory: File) {
     // request, or turn a local APK or a later request into an approved one.
     fun acceptGroup(listing: GroupListing): Boolean = synchronized(indexLock) {
         require(listing.store == "play")
-        val rows = list()
+        val state = load()
+        if (listing.target == null && state.revoked(listing.name, listing.id, listing.issued)) return false
+        val rows = state.rows
         if (rows.any { it["id"] == listing.id }) return false
         val latest = rows.firstOrNull { it["packageName"] == listing.name }
         if (latest != null && (latest["status"] !in terminal ||
@@ -179,26 +218,30 @@ internal class ApkStore(private val directory: File) {
             "Accord reçu. Installation automatique en attente de Google Play."
         else "Accord reçu pour tes appareils. Ouvre Google Play et touche « Installer »."
         val row = listing.row() + mapOf("status" to "approved", "message" to message)
-        saveHistory(listOf(row) + rows)
+        state.saveHistory(listOf(row) + rows)
         true
     }
 
     // A group APK has a separate authenticated grant, not a Play listing or a local import.
     fun acceptArchive(row: Map<String, Any>) = synchronized(indexLock) {
-        val rows = list()
+        val state = load()
+        if (state.revoked(row["packageName"] as String, row["id"] as String, row["createdAt"] as Long))
+            return@synchronized
+        val rows = state.rows
         if (rows.any { it["id"] == row["id"] }) return@synchronized
         check(directory.isDirectory || directory.mkdirs())
         val latest = rows.firstOrNull { it["packageName"] == row["packageName"] }
         if (latest != null && (latest["status"] !in terminal ||
             latest["createdAt"] as Long >= row["createdAt"] as Long)) return@synchronized
-        saveHistory(listOf(row + ("status" to "approved")) + rows)
+        state.saveHistory(listOf(row + ("status" to "approved")) + rows)
     }
 
     // Resolve only the exact Play listing, including a request left pending by an
     // older version. Never turn a sign-in or service restart into a new request.
     fun acceptSupervision(name: String, available: Boolean, requested: Boolean) = synchronized(indexLock) {
         require(name in GoogleSupervision.packages)
-        val rows = list()
+        val state = load()
+        val rows = state.rows
         val existing = rows.firstOrNull {
             it["source"] == "play" && it["packageName"] == name &&
                 it["sha256"] == PlayStore.digest(name) && (it["status"] == "pending" || it["status"] == "approved")
@@ -214,10 +257,10 @@ internal class ApkStore(private val directory: File) {
                 else "Supervision Google autorisée. Un parent peut terminer le téléchargement dans Google Play.",
         )
         // Write the decision atomically. No intermediate pending item can reach the relay.
-        saveHistory(if (existing == null) listOf(row) + rows else rows.map { if (it === existing) row else it })
+        state.saveHistory(if (existing == null) listOf(row) + rows else rows.map { if (it === existing) row else it })
     }
 
-    private fun saveHistory(rows: List<Map<String, Any>>) {
+    private fun Snapshot.saveHistory(rows: List<Map<String, Any>>) {
         var historyCount = 0
         save(rows.filter { it["status"] !in terminal || ++historyCount <= 50 })
     }
@@ -229,7 +272,8 @@ internal class ApkStore(private val directory: File) {
         }
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
         synchronized(indexLock) {
-            val rows = list()
+            val state = load()
+            val rows = state.rows
             val active = rows.filter { it["status"] !in terminal }
             require(active.none { it["packageName"] == name }) {
                 "Une demande est déjà en cours pour cette application."
@@ -238,7 +282,7 @@ internal class ApkStore(private val directory: File) {
             val request = playRequest(name)
             val row = if (target == null) request else request +
                 mapOf("delivery" to FamilyLink.MANAGED_PLAY, "managedTarget" to target)
-            save(listOf(row) + rows)
+            state.save(listOf(row) + rows)
         }
     }
 
@@ -286,12 +330,13 @@ internal class ApkStore(private val directory: File) {
                 "size" to file.length(), "sha256" to digest,
             )
             synchronized(indexLock) {
-                val rows = list()
+                val state = load()
+                val rows = state.rows
                 require(rows.none {
                     it["packageName"] == request["packageName"] && it["status"] !in terminal
                 }) { "Une demande est déjà en cours pour cette application." }
                 check(stillAllowed()) { "Les demandes d’installation ne sont plus autorisées." }
-                save(listOf(request) + rows)
+                state.save(listOf(request) + rows)
             }
             id
         } catch (e: Exception) {
@@ -319,7 +364,9 @@ internal class ApkStore(private val directory: File) {
     }
 
     fun verifiedFile(id: String): File {
-        val row = checkNotNull(list().find { it["id"] == id && it["status"] == "pending" }) {
+        val row = checkNotNull(list().find {
+            it["id"] == id && it["status"] == "pending" && it["withdrawn"] != "true"
+        }) {
             "Cette demande n’est plus en attente."
         }
         check(row["source"] != "play") { "Cette demande ne contient aucun APK." }
@@ -333,10 +380,12 @@ internal class ApkStore(private val directory: File) {
 
     fun transition(id: String, from: String, to: String, message: String = "", automatic: Boolean = false): Boolean =
         synchronized(indexLock) {
-            val rows = list().toMutableList()
+            val state = load()
+            val rows = state.rows.toMutableList()
             val position = rows.indexOfFirst { it["id"] == id && it["status"] == from }
             if (position == -1) return false
             val row = rows[position]
+            if (row["withdrawn"] == "true") return false
             val valid = when {
                 row["source"] == "play" -> when {
                     from == "pending" -> to == "denied" ||
@@ -358,15 +407,25 @@ internal class ApkStore(private val directory: File) {
                 else -> row
             }
             rows[position] = old + mapOf("status" to to, "message" to message.take(240))
-            saveHistory(rows)
+            state.saveHistory(rows)
             if (to in terminal) File(directory, "$id.apk").delete()
             true
         }
 
+    // The APK copy can overlap a withdrawal. Serialize just the final Android
+    // handoff with withdrawals, never the copy or a wait for the installer result.
+    fun commitInstalling(id: String, commit: () -> Unit) = synchronized(indexLock) {
+        check(load().rows.any { it["id"] == id && it["status"] == "installing" && it["withdrawn"] != "true" }) {
+            "Cette installation n’est plus autorisée."
+        }
+        commit()
+    }
+
     // Keep the first deadline on the approved row, including after leaving Play.
     // Returning to the listing must never grant another five minutes.
     fun startPlayWindow(id: String, deadline: String, version: String) = synchronized(indexLock) {
-        val rows = list().toMutableList()
+        val state = load()
+        val rows = state.rows.toMutableList()
         val index = rows.indexOfFirst { it["id"] == id }
         check(index >= 0)
         val row = rows[index]
@@ -375,28 +434,62 @@ internal class ApkStore(private val directory: File) {
             rows.take(index).none { it["packageName"] == row["packageName"] && it["automaticUpdate"] != "true" })
         if (row["playUntil"] == null || row["playFor"] != null && row["playFor"] != version) {
             rows[index] = row + mapOf("playUntil" to deadline, "playFor" to version)
-            save(rows)
+            state.save(rows)
         } else check(row["playUntil"] == deadline)
     }
 
-    fun markPlayInstalled(packageName: String): Boolean {
-        val request = list().firstOrNull {
-            it["source"] == "play" && it["packageName"] == packageName && it["status"] == "approved"
+    fun markPlayInstalled(packageName: String): Boolean = synchronized(indexLock) {
+        val request = load().rows.firstOrNull {
+            it["packageName"] == packageName && it["automaticUpdate"] != "true"
         } ?: return false
-        return transition(request["id"] as String, "approved", "installed", "Installée depuis Google Play.")
+        if (request["source"] != "play" || request["delivery"] != null) return false
+        transition(request["id"] as String, "approved", "installed", "Installée depuis Google Play.")
     }
 
-    // A parent's remote removal supersedes earlier grants for this package.
-    fun withdraw(name: String) = synchronized(indexLock) {
-        val rows = list()
-        if (rows.any { it["packageName"] == name }) save(rows.map { row ->
-            if (row["packageName"] == name && row["status"] in setOf("approved", "installed"))
-                row + mapOf("withdrawn" to "true", "message" to "Application retirée par le parent.")
-            else row
-        })
+    // A local uninstall invalidates earlier requests even if the group approval
+    // has not yet arrived. A delayed uninstall must not revoke a newer request.
+    fun withdraw(name: String, through: Long = System.currentTimeMillis()) = synchronized(indexLock) {
+        if (name.isBlank() || name in GoogleSupervision.packages) return@synchronized
+        val state = load()
+        val key = "through:$name"
+        if (through <= state.withdrawals.optLong(key, -1L)) return@synchronized
+        state.withdrawals.put(key, through)
+        state.withdrawMatching(REMOVED) {
+            it["packageName"] == name && it["createdAt"] as Long <= through
+        }
+    }
+
+    // A different device can revoke the backup without uninstalling the app here.
+    fun withdrawGrant(id: String) = synchronized(indexLock) {
+        val state = load()
+        if (state.withdrawals.has("id:$id")) return@synchronized
+        val row = state.rows.firstOrNull { it["id"] == id }
+        if (row != null && (row["delivery"] != null || row["packageName"] in GoogleSupervision.packages))
+            return@synchronized
+        state.withdrawals.put("id:$id", true)
+        state.withdrawMatching("Sauvegarde retirée. Demande un nouvel accord pour réinstaller l’application.") {
+            it["id"] == id
+        }
+    }
+
+    private fun Snapshot.withdrawMatching(message: String, matches: (Map<String, Any>) -> Boolean) {
+        val files = mutableListOf<File>()
+        val updated = rows.map { row ->
+            if (row["delivery"] != null || row["status"] !in revocable || !matches(row)) return@map row
+            val id = row["id"] as String
+            if (row["source"] != "play" && row["archiveGroup"] != "true" && FamilyLink.managedRequestId.matches(id))
+                files.add(File(directory, "$id.apk"))
+            row.withdrawn(message)
+        }
+        check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
+        saveHistory(updated)
+        files.forEach { it.delete() }
     }
 
     fun clearHistory() = synchronized(indexLock) {
-        if (index.exists()) save(list().filter { it["status"] !in terminal })
+        if (index.exists()) {
+            val state = load()
+            state.save(state.rows.filter { it["status"] !in terminal })
+        }
     }
 }

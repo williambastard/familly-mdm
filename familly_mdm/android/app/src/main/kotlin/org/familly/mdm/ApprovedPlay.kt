@@ -64,11 +64,12 @@ internal object ApprovedPlay {
             PlayStore.validPackage(name) && row["sha256"] == PlayStore.digest(name)
 
     @Suppress("DEPRECATION")
-    private fun installed(context: Context, name: String): Long? = try {
+    private fun installed(context: Context, name: String, includeRestricted: Boolean = false): Long? = try {
         val pm = context.packageManager
-        val info = pm.getPackageInfo(name, 0)
-        check(info.applicationInfo?.enabled == true && !pm.isPackageSuspended(name))
-        info.longVersionCode
+        val info = pm.getPackageInfo(name, if (includeRestricted) PackageManager.MATCH_UNINSTALLED_PACKAGES else 0)
+        val app = checkNotNull(info.applicationInfo)
+        if (!includeRestricted) check(app.enabled && !pm.isPackageSuspended(name))
+        info.longVersionCode.takeIf { app.flags and ApplicationInfo.FLAG_INSTALLED != 0 }
     } catch (_: PackageManager.NameNotFoundException) {
         null
     }
@@ -79,15 +80,33 @@ internal object ApprovedPlay {
         val seen = mutableSetOf<String>()
         val boot = boot(context)
         val updates = FamilyPolicy(context).automaticUpdates.allowed
+        val deleting by lazy { ArchiveReceipts(context).pendingIds() }
         return rows.map { row ->
-            val name = row["packageName"] as String
+            val name = row["packageName"] as? String ?: return@map row
+            val withdrawn = row["withdrawn"] == "true" || row["status"] == "withdrawn"
             if (row["automaticUpdate"] == "true" || !seen.add(name) || !PlayStore.validPackage(name) ||
-                row["withdrawn"] == "true" || row["delivery"] != null ||
-                row["status"] !in setOf("approved", "installed") ||
+                row["delivery"] != null || (!withdrawn && row["status"] !in setOf("approved", "installed")) ||
                 name in GoogleSupervision.packages && !admin) return@map row
             val result = row.toMutableMap()
-            val local = runCatching { installed(context, name) }.getOrElse { return@map row }
+            val local = runCatching { installed(context, name, includeRestricted = withdrawn) }
+                .getOrElse { return@map row }
             val missing = local == null
+            if (withdrawn) {
+                // A shared backup can be removed while this device still has the app.
+                // Never reuse the old approval, its Play window or its archive.
+                result["status"] = "withdrawn"
+                if (!missing) {
+                    result["message"] = "L’application reste installée sur cet appareil. Sa réinstallation nécessitera un nouvel accord."
+                } else if (row["source"] == "play" && row["sha256"] == PlayStore.digest(name)) {
+                    result["playAction"] = "renew"
+                } else if (row["source"] == null && row["signerSha256"] is String) {
+                    result["archiveAction"] = "pick"
+                }
+                if (missing && row["id"] in deleting) {
+                    result["message"] = "Accord retiré. Suppression de la sauvegarde en attente sur le relais."
+                }
+                return@map result
+            }
             val archive = ArchiveSync.status(context, row["id"] as String)
             result["status"] = if (missing) "approved" else "installed"
             if (archive != null) {

@@ -22,14 +22,18 @@ internal class FamilyStorage(
         { create -> deviceKey(create, if (notices) "org.familly.mdm.notices.v1" else ALIAS) },
     )
 
-    private companion object {
-        const val ALIAS = "org.familly.mdm.family.v1"
-        const val STORE = "AndroidKeyStore"
-        const val LIMIT = 120_000
-        const val IV_BYTES = 12
-        const val TAG_BYTES = 16
+    companion object {
+        private const val ALIAS = "org.familly.mdm.family.v1"
+        private const val STORE = "AndroidKeyStore"
+        private const val LIMIT = 120_000
+        private const val IV_BYTES = 12
+        private const val TAG_BYTES = 16
 
-        fun deviceKey(create: Boolean, alias: String): SecretKey {
+        fun archiveReceipt(file: File) = FamilyStorage(file) { create ->
+            deviceKey(create, "org.familly.mdm.archive-removal.v1")
+        }
+
+        private fun deviceKey(create: Boolean, alias: String): SecretKey {
             val store = KeyStore.getInstance(STORE).apply { load(null) }
             (store.getKey(alias, null) as? SecretKey)?.let { return it }
             check(create)
