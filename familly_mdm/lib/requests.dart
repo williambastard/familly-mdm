@@ -44,19 +44,39 @@ class MailboxActions extends StatelessWidget {
       if (sync != null)
         _action(Icons.sync_rounded, 'Synchroniser maintenant', sync!),
     ];
-    if (buttons.length == 1 ||
-        MediaQuery.textScalerOf(context).scale(14) > 18) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: buttons,
-      );
-    }
-    return Row(
-      children: [
-        Expanded(child: buttons.first),
-        const SizedBox(height: 32, child: VerticalDivider(width: 14)),
-        Expanded(child: buttons.last),
-      ],
+    if (buttons.isEmpty) return const SizedBox.shrink();
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (buttons.length == 1) return buttons.single;
+            final font = MediaQuery.textScalerOf(context).scale(14);
+            if (constraints.maxWidth < 104 + 15 * font) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  buttons.first,
+                  const Divider(height: 1, indent: 12, endIndent: 12),
+                  buttons.last,
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: buttons.first),
+                const SizedBox(height: 32, child: VerticalDivider(width: 8)),
+                Expanded(child: buttons.last),
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -65,13 +85,13 @@ class MailboxActions extends StatelessWidget {
         onPressed: action,
         style: TextButton.styleFrom(
           minimumSize: const Size(48, 48),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
         ),
         icon: Icon(icon, size: 21),
-        label: Text(label, style: const TextStyle(fontSize: 13.5, height: 1.2)),
+        label: Text(label, style: const TextStyle(fontSize: 14, height: 1.25)),
       );
 }
 
@@ -116,50 +136,50 @@ class AppRequest extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
               children: [
-                if (item['child'] != null) ...[
-                  const Icon(Icons.person_rounded, size: 18, color: indigo),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      '${item['child']}',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: indigo,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                Flexible(
-                  child: Align(
-                    alignment: item['child'] != null
-                        ? Alignment.centerRight
-                        : Alignment.centerLeft,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: color.withValues(alpha: .1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: color,
-                          fontWeight: FontWeight.w800,
+                if (item['child'] != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.person_rounded, size: 18, color: indigo),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          '${item['child']}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: indigo,
+                          ),
                         ),
                       ),
+                    ],
+                  ),
+                Container(
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: .1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: color,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            space,
             Row(
               children: [
                 Container(
@@ -177,6 +197,7 @@ class AppRequest extends StatelessWidget {
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
                     children: [
                       Text(
                         managed
@@ -212,113 +233,120 @@ class AppRequest extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            if (appStore) ...[
-              if (item['status'] == 'pending')
-                const Text(
-                  'L’accord permet d’ouvrir la fiche. Le téléchargement se fait dans l’App Store.',
-                ),
-              if (openPlay != null)
-                TextButton.icon(
-                  onPressed: openPlay,
-                  icon: const Icon(Icons.open_in_new),
-                  label: Text(
-                    item['child'] != null
-                        ? 'Vérifier la fiche App Store'
-                        : 'Ouvrir dans l’App Store',
+            space,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                if (appStore) ...[
+                  if (item['status'] == 'pending')
+                    const Text(
+                      'L’accord permet d’ouvrir la fiche. Le téléchargement se fait dans l’App Store.',
+                    ),
+                  if (openPlay != null)
+                    TextButton.icon(
+                      onPressed: openPlay,
+                      icon: const Icon(Icons.open_in_new),
+                      label: Text(
+                        item['child'] != null
+                            ? 'Vérifier la fiche App Store'
+                            : 'Ouvrir dans l’App Store',
+                      ),
+                    ),
+                ] else if (unidentified)
+                  Text(
+                    item['status'] != 'pending'
+                        ? 'Tentative Google Play'
+                        : decide != null
+                        ? 'Clic sur « Installer » dans le Play Store. Pour autoriser l’application, demandez à l’enfant de partager sa fiche avec Familly MDM.'
+                        : 'Dans le Play Store, partage la fiche avec Familly MDM pour demander l’accord.',
+                  )
+                else if (play) ...[
+                  if (managed && item['status'] == 'pending')
+                    const Text(
+                      'Après accord, Google Play installera automatiquement cette application sur l’appareil géré.',
+                    )
+                  else if (managed &&
+                      item['status'] == 'approved' &&
+                      item['child'] != null)
+                    Text(
+                      item['sent'] == true
+                          ? 'Le relais a reçu l’accord. Le téléphone de l’enfant confirmera l’installation dans son historique.'
+                          : 'Accord enregistré sur ce téléphone. Synchronisez à nouveau pour lancer l’installation.',
+                    )
+                  else if (!managed && item['status'] == 'pending')
+                    const Text(
+                      'Après accord, si un téléchargement est nécessaire, la fiche s’ouvre sur le téléphone de l’enfant. Il reste à toucher « Installer ».',
+                    )
+                  else if (!managed &&
+                      item['status'] == 'approved' &&
+                      item['child'] != null)
+                    const Text(
+                      'Accord donné. Si un téléchargement est nécessaire, l’enfant peut toucher « Installer » dans Google Play.',
+                    ),
+                  if (openPlay != null &&
+                      item['child'] == null &&
+                      item['playAction'] == 'open' &&
+                      installArchive == null)
+                    FilledButton.icon(
+                      onPressed: openPlay,
+                      icon: const Icon(Icons.download_rounded),
+                      label: const Text('Installer'),
+                    )
+                  else if (openPlay != null)
+                    TextButton.icon(
+                      onPressed: openPlay,
+                      icon: const Icon(Icons.open_in_new),
+                      label: Text(switch (item['playAction']) {
+                        'renew' => 'Redemander l’accord',
+                        'open' => 'Ouvrir Google Play',
+                        'check' => 'Vérifier les mises à jour sur Google Play',
+                        _ => 'Vérifier la fiche dans Google Play',
+                      }),
+                    ),
+                ],
+                if (item['archiveMessage'] case final String message)
+                  Text(message),
+                if (installArchive != null)
+                  FilledButton.icon(
+                    onPressed: installArchive,
+                    icon: const Icon(Icons.download_rounded),
+                    label: Text(
+                      item['archiveAction'] == 'update'
+                          ? 'Installer la mise à jour'
+                          : 'Installer',
+                    ),
+                  ),
+                if (fdroidRequest(item))
+                  Text(
+                    item['status'] == 'pending'
+                        ? 'APK F-Droid vérifié et prêt. Installation automatique dès l’accord du parent.'
+                        : 'Source du fichier · F-Droid',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                DefaultTextStyle.merge(
+                  style: const TextStyle(
+                    color: Color(0xff52627b),
+                    fontSize: 13,
+                  ),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 5,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      if (!play && !appStore)
+                        Text('Version ${item['version']}  ·  $size Mio'),
+                      Text(time),
+                    ],
                   ),
                 ),
-            ] else if (unidentified)
-              Text(
-                item['status'] != 'pending'
-                    ? 'Tentative Google Play'
-                    : decide != null
-                    ? 'Clic sur « Installer » dans le Play Store. Pour autoriser l’application, demandez à l’enfant de partager sa fiche avec Familly MDM.'
-                    : 'Dans le Play Store, partage la fiche avec Familly MDM pour demander l’accord.',
-              )
-            else if (play) ...[
-              if (managed && item['status'] == 'pending')
-                const Text(
-                  'Après accord, Google Play installera automatiquement cette application sur l’appareil géré.',
-                )
-              else if (managed &&
-                  item['status'] == 'approved' &&
-                  item['child'] != null)
-                Text(
-                  item['sent'] == true
-                      ? 'Le relais a reçu l’accord. Le téléphone de l’enfant confirmera l’installation dans son historique.'
-                      : 'Accord enregistré sur ce téléphone. Synchronisez à nouveau pour lancer l’installation.',
-                )
-              else if (!managed && item['status'] == 'pending')
-                const Text(
-                  'Après accord, si un téléchargement est nécessaire, la fiche s’ouvre sur le téléphone de l’enfant. Il reste à toucher « Installer ».',
-                )
-              else if (!managed &&
-                  item['status'] == 'approved' &&
-                  item['child'] != null)
-                const Text(
-                  'Accord donné. Si un téléchargement est nécessaire, l’enfant peut toucher « Installer » dans Google Play.',
-                ),
-              if (openPlay != null &&
-                  item['child'] == null &&
-                  item['playAction'] == 'open' &&
-                  installArchive == null)
-                FilledButton.icon(
-                  onPressed: openPlay,
-                  icon: const Icon(Icons.download_rounded),
-                  label: const Text('Installer'),
-                )
-              else if (openPlay != null)
-                TextButton.icon(
-                  onPressed: openPlay,
-                  icon: const Icon(Icons.open_in_new),
-                  label: Text(switch (item['playAction']) {
-                    'renew' => 'Redemander l’accord',
-                    'open' => 'Ouvrir Google Play',
-                    'check' => 'Vérifier les mises à jour sur Google Play',
-                    _ => 'Vérifier la fiche dans Google Play',
-                  }),
-                ),
-            ],
-            if (item['archiveMessage'] case final String message) Text(message),
-            if (installArchive != null)
-              FilledButton.icon(
-                onPressed: installArchive,
-                icon: const Icon(Icons.download_rounded),
-                label: Text(
-                  item['archiveAction'] == 'update'
-                      ? 'Installer la mise à jour'
-                      : 'Installer',
-                ),
-              ),
-            if (fdroidRequest(item))
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text(
-                  item['status'] == 'pending'
-                      ? 'APK F-Droid vérifié et prêt. Installation automatique dès l’accord du parent.'
-                      : 'Source du fichier · F-Droid',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-            DefaultTextStyle.merge(
-              style: const TextStyle(color: Color(0xff52627b), fontSize: 13),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 5,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  if (!play && !appStore)
-                    Text('Version ${item['version']}  ·  $size Mio'),
-                  Text(time),
-                ],
-              ),
+                if ((item['message'] as String? ?? '').isNotEmpty)
+                  Text('${item['message']}'),
+                if (item['sent'] == true &&
+                    !(managed && item['status'] == 'approved'))
+                  const Text('Réponse transmise au relais.'),
+              ],
             ),
-            if ((item['message'] as String? ?? '').isNotEmpty)
-              Text('${item['message']}'),
-            if (item['sent'] == true &&
-                !(managed && item['status'] == 'approved'))
-              const Text('Réponse transmise au relais.'),
             if (decide != null) ...[
               if (!play && !appStore)
                 ExpansionTile(
@@ -339,24 +367,34 @@ class AppRequest extends StatelessWidget {
                     ),
                   ],
                 ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => decide!(false),
-                      child: const Text('Refuser'),
-                    ),
-                  ),
-                  if (!unidentified) const SizedBox(width: 10),
-                  if (!unidentified)
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: limited ? null : () => decide!(true),
-                        child: const Text('Autoriser'),
-                      ),
-                    ),
-                ],
+              const SizedBox(height: 12),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final refuse = OutlinedButton(
+                    onPressed: () => decide!(false),
+                    child: const Text('Refuser'),
+                  );
+                  if (unidentified) return refuse;
+                  final approve = FilledButton(
+                    onPressed: limited ? null : () => decide!(true),
+                    child: const Text('Autoriser'),
+                  );
+                  final font = MediaQuery.textScalerOf(context).scale(15);
+                  if (constraints.maxWidth < 76 + 12 * font) {
+                    return Column(
+                      spacing: 12,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [refuse, approve],
+                    );
+                  }
+                  return Row(
+                    spacing: 12,
+                    children: [
+                      Expanded(child: refuse),
+                      Expanded(child: approve),
+                    ],
+                  );
+                },
               ),
             ],
             if (checkDelivery != null)

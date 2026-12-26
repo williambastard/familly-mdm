@@ -53,12 +53,11 @@ class AutomaticUpdatesTile extends StatelessWidget {
         else if (!protected)
           'Activez le contrôle des installations pour appliquer ce choix.'
         else if (!allowed)
-          'Les mises à jour automatiques seront bloquées, y compris pour les applications Google et Familly MDM. '
-              'Celles déjà lancées peuvent se terminer.'
+          'Mises à jour automatiques bloquées, y compris pour les applications Google et Familly MDM. '
+              'Celles en cours peuvent se terminer.'
         else
-          'Pendant la charge, écran éteint, les boutiques peuvent mettre à jour les applications installées, y compris les applications Google. '
-              'Familly tente de suspendre toute nouvelle application non autorisée après son installation. '
-              'Ce choix permet aussi les mises à jour de Familly MDM.',
+          'En charge, écran éteint, les mises à jour sont autorisées, y compris pour les applications Google et Familly MDM. '
+              'Familly tente de suspendre toute nouvelle appli non autorisée après son installation.',
       ].join('\n'),
     ),
     value: allowed,

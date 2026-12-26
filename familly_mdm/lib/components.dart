@@ -581,11 +581,17 @@ class _PromptState extends State<Prompt> {
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.title),
     scrollable: true,
+    insetPadding: const EdgeInsets.all(16),
+    actionsOverflowButtonSpacing: 8,
     content: Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(widget.description),
-        ?widget.option,
+        if (widget.option case final option?) ...[
+          const SizedBox(height: 12),
+          option,
+        ],
         for (final (i, label) in widget.fields.indexed) ...[
           space,
           TextField(

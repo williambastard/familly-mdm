@@ -74,6 +74,10 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.text('Autoriser')).dy,
+        greaterThan(tester.getBottomLeft(find.text('Refuser')).dy),
+      );
       await tap(tester, 'Refuser');
       expect(
         find.descendant(
