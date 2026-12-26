@@ -212,7 +212,7 @@ void main() {
       expect(find.text('Message de ton parent'), findsOneWidget);
       await changed(tester);
       expect(find.byType(AlertDialog), findsOneWidget);
-      notices.add({
+      notices.insert(0, {
         ...message,
         'id': 'answer',
         'text': 'Dessin',
@@ -227,12 +227,35 @@ void main() {
       await tap(tester, 'J’ai lu');
       await changed(tester);
       expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Demande refusée · Dessin'), findsOneWidget);
       await tap(tester, 'Mes notifications');
       expect(find.text('Dessin'), findsOneWidget);
       await tap(tester, 'Fermer');
       expect(calls.where((c) => c.method == 'readChildNotices'), hasLength(2));
     });
   }
+
+  testWidgets('La fin du quota ne coupe pas la lecture du message', (
+    tester,
+  ) async {
+    await start(tester);
+    notices.add({...message});
+    await changed(tester);
+    expect(find.text('J’ai lu'), findsOneWidget);
+    state['time'] = {...time, 'locked': true, 'remaining': 0};
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('timeChanged', state['time']),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, 'J’ai lu');
+    expect(find.text('Time Out !'), findsOneWidget);
+    expect(find.text('Demander une application'), findsNothing);
+    expect(notices.single['read'], isTrue);
+  });
 
   testWidgets(
     'Le message reste lisible en pause sans déverrouiller le téléphone',

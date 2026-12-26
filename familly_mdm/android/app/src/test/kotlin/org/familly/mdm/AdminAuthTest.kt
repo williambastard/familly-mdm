@@ -16,8 +16,8 @@ class AdminAuthTest {
     private val password = "café voyage 42"
     private fun auth(boot: Int = 1) = AdminAuth(file, { now }, boot)
 
-    @Test fun onlyInputExtendsAnExplicitParentDeadlineAndExpiredSessionsStayLocked() {
-        val auth = AdminAuth(file, { now }, 1, { true }) { true }
+    @Test fun onlyInputExtendsTheDefaultParentDeadlineAndExpiredSessionsStayLocked() {
+        val auth = AdminAuth(file, { now }, 1) { true }
         auth.create(password)
         repeat(5) {
             now += 29_999
@@ -36,9 +36,11 @@ class AdminAuthTest {
     }
 
     @Test fun parentCanChooseManualLockThenReenableTheDeadline() {
-        var autoLock = false
+        var autoLock = true
         val auth = AdminAuth(file, { now }, 1, { autoLock }) { true }
         auth.create(password)
+        autoLock = false
+        auth.refreshSessionPolicy()
         repeat(5) {
             now += 300_000
             assertEquals(-1L, auth.parentRemaining())

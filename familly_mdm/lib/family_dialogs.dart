@@ -7,6 +7,11 @@ import 'pairing.dart';
 
 typedef FamilySetupInput = ({String name, String code, String server});
 
+// The dialog returns a custom family code through the existing input record.
+// Valid invitation codes cannot contain this prefix, so the caller can tell a
+// custom family creation from joining an existing family.
+const familyCreationCodePrefix = 'new-family:';
+
 Future<FamilySetupInput?> familySetupDialog(
   BuildContext context, {
   required bool parent,
@@ -82,6 +87,7 @@ class _FamilySetupState extends State<_FamilySetup> {
   bool advanced = false;
   bool submitting = false;
   bool confirmed = false;
+  bool customCodeEnabled = false;
   bool get needsConfirmation => widget.previousName != null && !confirmed;
   String? relayError;
   String? nameError;
@@ -129,7 +135,9 @@ class _FamilySetupState extends State<_FamilySetup> {
       nameError = error.message;
     }
     try {
-      key = create ? '' : FamilyApi.checkedCode(code.text);
+      key = create && code.text.trim().isEmpty
+          ? ''
+          : FamilyApi.checkedCode(code.text);
     } on FamilyError catch (error) {
       codeError = error.message;
     }
@@ -143,7 +151,11 @@ class _FamilySetupState extends State<_FamilySetup> {
       setState(() {});
       return;
     }
-    final input = (name: label, code: key, server: address);
+    final input = (
+      name: label,
+      code: create && key.isNotEmpty ? '$familyCreationCodePrefix$key' : key,
+      server: address,
+    );
     FocusScope.of(context).unfocus();
     setState(() {
       submitting = true;
@@ -168,6 +180,7 @@ class _FamilySetupState extends State<_FamilySetup> {
       confirmed = false;
       scanned = false;
       showCode = false;
+      customCodeEnabled = false;
       codeError = null;
       relayError = null;
       code.clear();
@@ -188,7 +201,7 @@ class _FamilySetupState extends State<_FamilySetup> {
           children: [
             Text(
               create
-                  ? 'Nommez ce téléphone pour générer le QR code et le code Famille de 20 caractères.'
+                  ? 'Nommez ce téléphone. Vous pouvez choisir le code Famille ou laisser le champ vide pour en générer un.'
                   : widget.parent
                   ? 'Scannez ou saisissez le code d’un autre parent. Ce parent devra valider votre accès.'
                   : 'Sur le téléphone parent, ouvrez Téléphones → Code Famille. Scannez le QR code ou saisissez le code ici.',
@@ -225,6 +238,57 @@ class _FamilySetupState extends State<_FamilySetup> {
               },
               onSubmitted: create && !advanced ? (_) => submit() : null,
             ),
+            if (create && !customCodeEnabled)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => customCodeEnabled = true),
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Choisir un code Famille personnalisé'),
+                ),
+              ),
+            if (create && customCodeEnabled) ...[
+              space,
+              TextField(
+                controller: code,
+                obscureText: !showCode,
+                maxLines: showCode ? null : 1,
+                keyboardType: TextInputType.visiblePassword,
+                textCapitalization: TextCapitalization.characters,
+                textInputAction: advanced
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                inputFormatters: [_codeFormatter],
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                autocorrect: false,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 16),
+                decoration: InputDecoration(
+                  labelText: 'Code Famille personnalisé (facultatif)',
+                  helperText:
+                      '20 caractères · Laissez vide pour générer un code.',
+                  helperMaxLines: 2,
+                  errorText: codeError,
+                  errorMaxLines: 3,
+                  suffixIcon: IconButton(
+                    tooltip: showCode ? 'Masquer le code' : 'Afficher le code',
+                    onPressed: () => setState(() => showCode = !showCode),
+                    icon: Icon(
+                      showCode
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                    ),
+                  ),
+                ),
+                onChanged: (_) {
+                  setState(() {
+                    codeError = null;
+                    relayError = null;
+                  });
+                },
+                onSubmitted: advanced ? null : (_) => submit(),
+              ),
+            ],
             if (!create) ...[
               space,
               OutlinedButton.icon(
@@ -361,7 +425,13 @@ class _FamilySetupState extends State<_FamilySetup> {
           onPressed: needsConfirmation || submitting || scanning
               ? null
               : submit,
-          child: Text(create ? 'Générer le code' : 'Rejoindre'),
+          child: Text(
+            create && code.text.trim().isNotEmpty
+                ? 'Créer la famille'
+                : create
+                ? 'Générer le code'
+                : 'Rejoindre',
+          ),
         ),
       ],
     );

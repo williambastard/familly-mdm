@@ -98,11 +98,10 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
-  func testParentAutoLockIsOptInAndRenewsOnInput() async throws {
+  func testParentIdleTimeOnlyResetsOnInputByDefault() async throws {
     var now: TimeInterval = 10
     let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
     _ = try await control.handle("create", ["password": password, "parent": true])
-    _ = try await control.handle("setParentAutoLock", ["enabled": true])
     for _ in 0..<5 {
       now += 29
       control.suspendReads()
@@ -119,6 +118,7 @@ final class RunnerTests: XCTestCase {
     var now: TimeInterval = 10
     let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
     _ = try await control.handle("create", ["password": password, "parent": true])
+    _ = try await control.handle("setParentAutoLock", ["enabled": false])
     for _ in 0..<5 {
       now += 300
       control.suspendReads()
@@ -175,6 +175,7 @@ final class RunnerTests: XCTestCase {
       "server": "https://relay.example", "token": String(repeating: "a", count: 32),
     ])
     _ = try await control.handle("addChild", child)
+    _ = try await control.handle("setParentAutoLock", ["enabled": false])
     now += 120
     XCTAssertEqual(control.state()["admin"] as? Bool, true)
     XCTAssertEqual(control.state()["server"] as? String, "https://relay.example")

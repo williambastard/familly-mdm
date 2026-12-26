@@ -66,7 +66,7 @@ final class ParentController {
     session = newSession
     deviceUnlock = newSession.deviceUnlock
     expiry?.cancel()
-    if child == nil && newSession.data.parentAutoLock != true {
+    if child == nil && newSession.data.parentAutoLock == false {
       expiresAt = .infinity
       expiry = nil
       return

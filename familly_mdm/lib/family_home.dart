@@ -176,7 +176,10 @@ extension _FamilyManagement on _FamilyHomeState {
     // Keep the form open until the relay accepts the creation or invitation.
     // A failed lookup must never configure the phone or trigger cleanup.
     Future<String?> prepare(FamilySetupInput input) async {
-      final creating = input.code.isEmpty;
+      final customCode = input.code.startsWith(familyCreationCodePrefix)
+          ? input.code.substring(familyCreationCodePrefix.length)
+          : null;
+      final creating = input.code.isEmpty || customCode != null;
       if (creating && !isParent) return 'Code Famille obligatoire.';
       // Recheck the original relay. A temporary outage or a recovered
       // registry must not replace an approved parent's local credentials.
@@ -194,11 +197,10 @@ extension _FamilyManagement on _FamilyHomeState {
         }
       }
       try {
-        api = FamilyApi(
-          input.server,
-          creating ? FamilyApi.generateCode() : input.code,
-          transport: widget.familyTransport,
-        );
+        final code =
+            customCode ??
+            (input.code.isEmpty ? FamilyApi.generateCode() : input.code);
+        api = FamilyApi(input.server, code, transport: widget.familyTransport);
         if (creating) {
           final existing = creation == null
               ? await _familyDevices()
@@ -219,7 +221,9 @@ extension _FamilyManagement on _FamilyHomeState {
             return 'Ce relais ne permet pas de créer une famille. Vérifiez son adresse et sa version.';
           }
           if (error.status == 409) {
-            return 'Ce code existe déjà. Générez un autre code.';
+            return customCode == null
+                ? 'Ce code existe déjà. Générez un autre code.'
+                : 'Ce code Famille existe déjà. Rejoignez cette famille ou choisissez un autre code.';
           }
         }
         return _familyMessage(error);
@@ -658,7 +662,9 @@ extension _FamilyManagement on _FamilyHomeState {
             ),
             onTap: showFamilyCode,
             trailing: IconButton(
-              icon: Icon(inlineError == null ? Icons.sync : Icons.cloud_off_outlined),
+              icon: Icon(
+                inlineError == null ? Icons.sync : Icons.cloud_off_outlined,
+              ),
               tooltip: 'Actualiser la famille',
               onPressed: familyRefreshing
                   ? null

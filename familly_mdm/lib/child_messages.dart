@@ -118,7 +118,7 @@ class _MessageComposerState extends State<MessageComposer> {
               Text(
                 selected?['platform'] == 'ios'
                     ? 'Le message apparaîtra dans Familly dès la prochaine synchronisation de l’iPhone.'
-                    : 'Le message apparaîtra à l’écran dès que le téléphone le recevra.',
+                    : 'L’enfant verra le message dans Familly ou par-dessus l’application en cours si le téléphone le permet.',
               ),
               space,
               TextField(
@@ -193,6 +193,12 @@ class _MessageComposerState extends State<MessageComposer> {
       ),
     );
   }
+}
+
+String noticePreview(RowData notice) {
+  final text = notice['text'] as String;
+  if (notice['kind'] == 'message') return text;
+  return '${_noticeStyle(notice).title} · $text';
 }
 
 class ChildNoticeDialog extends StatelessWidget {

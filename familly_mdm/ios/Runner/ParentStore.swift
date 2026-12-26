@@ -21,7 +21,7 @@ struct ParentData: Codable {
   var relay: ParentRelay? = .defaultValue
   var push: PushPreference?
   var syncSeconds: Int?
-  // Missing preferences keep a parent session open until it is explicitly locked.
+  // Accounts created before this choice was introduced default to 30 seconds.
   var parentAutoLock: Bool?
 }
 

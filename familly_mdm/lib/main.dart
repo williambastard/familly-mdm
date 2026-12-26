@@ -153,7 +153,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         state = {...state!, 'time': call.arguments};
         if (timedOut && !before) unlocking = false;
       });
-      if (timedOut && !before) {
+      // The inbox is also available on the locked screen. Keep a message
+      // readable if the daily allowance runs out while it is open.
+      if (timedOut && !before && !showingNotices) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
     });
@@ -1858,7 +1860,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         style: TextStyle(fontWeight: FontWeight.w700),
       ),
       subtitle: Text(
-        notices.first['text'] as String,
+        noticePreview(notices.first),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -2309,11 +2311,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         child: SwitchListTile(
           title: const Text('Verrouillage automatique'),
           subtitle: const Text(
-            'Activé : verrouille après 30 secondes d’inactivité, même en arrière-plan. '
-            'Désactivé : la session reste ouverte jusqu’au cadenas ou à la fermeture de l’application.',
+            'Après 30 secondes d’inactivité, même en arrière-plan. '
+            'Si vous désactivez cette option, utilisez le cadenas ou fermez complètement l’application.',
           ),
           value: parentAutoLock,
-          onChanged: (enabled) => execute('setParentAutoLock', {'enabled': enabled}),
+          onChanged: (enabled) =>
+              execute('setParentAutoLock', {'enabled': enabled}),
         ),
       ),
     option('Changer le mot de passe', Icons.password_rounded, changePassword),
@@ -2335,9 +2338,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'Verrouiller',
       Icons.lock_outline,
       lock,
-      parent
-          ? 'Fermer immédiatement la session parent.'
-          : 'Verrouillage automatique après deux minutes ou en quittant l’application.',
+      parent ? 'Fermer immédiatement la session parent.' : 'Verrouillage automatique après deux minutes ou en quittant l’application.',
     ),
   ];
 

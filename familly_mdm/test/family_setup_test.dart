@@ -501,7 +501,11 @@ void main() {
   ) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final relay = _Relay();
-    final api = FamilyApi(defaultFamilyServer, _code, transport: relay.transport);
+    final api = FamilyApi(
+      defaultFamilyServer,
+      _code,
+      transport: relay.transport,
+    );
     final account = await api.create('Camille', []);
     final phone = _Phone()
       ..created = true
@@ -515,7 +519,10 @@ void main() {
       relay.unavailable = offline;
       await tester.pump(const Duration(seconds: 10));
       await tester.pumpAndSettle();
-      expect(find.text('Pas de réseau.'), offline ? findsOneWidget : findsNothing);
+      expect(
+        find.text('Pas de réseau.'),
+        offline ? findsOneWidget : findsNothing,
+      );
       expect((tester.getRect(code), tester.getRect(groups)), before);
     }
   });
