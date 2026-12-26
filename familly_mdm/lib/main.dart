@@ -1937,36 +1937,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         )
       else if (admin && !locked)
         status,
-      if (!locked && (admin || time == null)) space,
-      if (time?['warning'] case final String warning when warning.isNotEmpty)
+      if (!locked && (admin || time == null || managedPlay)) space,
+      if (time?['warning'] case final String warning
+          when warning.isNotEmpty) ...[
         BannerPanel('Protection incomplète', warning, warning: true),
-      if (time != null) RemainingTime(time!, paused: admin),
-      if (childHome && time != null)
-        Padding(
-          padding: const EdgeInsets.only(left: 5, bottom: 14),
-          child: Row(
-            children: [
-              Icon(
-                guarded ? Icons.verified_user_outlined : Icons.info_outline,
-                size: 18,
-                color: guarded ? forest : amber,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  guarded
-                      ? 'Ton parent valide tes demandes'
-                      : 'Contrôle désactivé',
-                  style: TextStyle(
-                    color: guarded ? forest : amber,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+        space,
+      ],
+      if (time != null) RemainingTime(time!, paused: admin, guarded: guarded),
       if (childHome && notices.isNotEmpty) noticeHistory,
       if (childHome &&
           linked &&
@@ -2118,7 +2095,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               icon: Icons.shop_rounded,
               color: KidTileColor.lagoon,
               onTap: requestPlay,
-              detail: 'Colle le lien ou partage la fiche du jeu ou de l’appli.',
+              detail: 'Partage la fiche ou colle son lien.',
             ),
         ],
         if (!managedPlay)
@@ -2130,7 +2107,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             detail: ios
                 ? 'Colle le lien de l’appli depuis l’App Store.'
                 : guarded && state?['autoUpdates'] != false
-                ? 'Choisis un fichier APK. Les mises à jour du même éditeur peuvent être automatiques.'
+                ? 'Choisis un APK. Les mises à jour du même éditeur peuvent être automatiques.'
                 : 'Choisis un fichier APK sur ton téléphone.',
           ),
         if (!ios && !sharing && screenInvite == null) ...[
@@ -2139,7 +2116,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             icon: Icons.screen_share_rounded,
             color: KidTileColor.peach,
             onTap: shareScreen,
-            detail: 'Tu choisis quand montrer ton écran à ton parent.',
+            detail: 'Tu choisis quand le montrer à ton parent.',
           ),
           if (state?['screenFailure'] case final String message
               when message.isNotEmpty)
@@ -2161,7 +2138,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (waiting.isEmpty)
         const Panel(
           child: Padding(
-            padding: EdgeInsets.all(22),
+            padding: EdgeInsets.all(16),
             child: Row(
               children: [
                 CircleAvatar(
@@ -2169,7 +2146,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   foregroundColor: forest,
                   child: Icon(Icons.done_all_rounded),
                 ),
-                SizedBox(width: 14),
+                SizedBox(width: 12),
                 Expanded(child: Text('Aucune demande en attente.')),
               ],
             ),
@@ -2305,7 +2282,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     for (final child in children)
       Panel(
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2343,7 +2320,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
+                padding: const EdgeInsets.only(top: 16, bottom: 12),
                 child: SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
@@ -2370,10 +2347,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   onChange: (blocked) =>
                       manageAccess(blocked, device: child['channel'] as String),
                 ),
-                TextButton.icon(
-                  onPressed: () => viewScreen(child),
-                  icon: const Icon(Icons.screen_share_outlined),
-                  label: const Text('Voir l’écran'),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton.icon(
+                    onPressed: () => viewScreen(child),
+                    icon: const Icon(Icons.screen_share_outlined),
+                    label: const Text('Voir l’écran'),
+                  ),
                 ),
                 const Divider(),
                 ListTile(
@@ -2428,7 +2409,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   ),
                 ],
                 const Divider(),
-                const Text('Applications installées'),
+                const SizedBox(height: 8),
+                Text(
+                  'Applications installées',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
                 if (child['apps'] is! List || (child['apps'] as List).isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
@@ -2836,9 +2821,26 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     return settings;
   }
 
+  Widget pageList(double gutter) {
+    final content = page;
+    // A section heading already includes its own space above the title.
+    final top = content.firstOrNull is SectionTitle ? 0.0 : 12.0;
+    return ListView(
+      key: ValueKey((tab, admin, login, timedOut)),
+      padding: EdgeInsets.fromLTRB(gutter, top, gutter, 32),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: content,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final problem = failure;
+    final width =
+        MediaQuery.sizeOf(context).width -
+        MediaQuery.paddingOf(context).horizontal;
+    final gutter = pageGutter(width);
+    final edge = gutter + (width > pageWidth ? (width - pageWidth) / 2 : 0);
     // ModalRoute also rebuilds this page when an unrelated form closes.
     // Wait for that form and any active native operation before presenting a batch.
     if (childHome &&
@@ -2860,32 +2862,35 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         backgroundColor: childHome ? kidPaper : paper,
         appBar: AppBar(
           backgroundColor: childHome ? kidPaper : paper,
-          titleSpacing: 16,
-          toolbarHeight: 62,
-          title: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (childHome)
-                  const Icon(
-                    Icons.auto_awesome_rounded,
-                    size: 29,
-                    color: Color(0xffed9222),
-                  )
-                else
-                  const FamilyShield(),
-                const SizedBox(width: 7),
-                Text(
-                  childHome ? 'Mon espace' : 'Familly MDM',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -.6,
-                    fontSize: 22,
-                    color: ink,
+          titleSpacing: 0,
+          toolbarHeight: 64,
+          title: Padding(
+            padding: EdgeInsets.only(left: edge, right: 12),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (childHome)
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 29,
+                      color: Color(0xffed9222),
+                    )
+                  else
+                    const FamilyShield(),
+                  const SizedBox(width: 8),
+                  Text(
+                    childHome ? 'Mon espace' : 'Familly MDM',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -.6,
+                      fontSize: 22,
+                      color: ink,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           actions: [
@@ -2907,9 +2912,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ),
             if (configured && !login && !admin)
               ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.sizeOf(context).width * .53,
-                ),
+                constraints: BoxConstraints(maxWidth: (width - 2 * edge) * .54),
                 child: TextButton.icon(
                   onPressed: () => setState(() => unlocking = true),
                   style: TextButton.styleFrom(
@@ -2933,7 +2936,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            const SizedBox(width: 8),
+            SizedBox(width: admin ? edge - 4 : edge),
           ],
           bottom: PreferredSize(
             preferredSize: const Size.fromHeight(3),
@@ -2947,7 +2950,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           child: Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 620),
+              constraints: const BoxConstraints(maxWidth: pageWidth),
               child: AbsorbPointer(
                 absorbing: busy && (!timedOut || login),
                 child: problem != null && !timedOut
@@ -2966,50 +2969,64 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       )
                     : state == null
                     ? const Center(child: CircularProgressIndicator())
-                    : ListView(
-                        key: ValueKey((tab, admin, login, timedOut)),
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                        children: page,
-                      ),
+                    : pageList(gutter),
               ),
             ),
           ),
         ),
         bottomNavigationBar: !admin || setupPending
             ? null
-            : NavigationBar(
-                selectedIndex: tab,
-                onDestinationSelected: (i) {
-                  if (busy && !parent) return;
-                  setState(() => tab = i);
-                  if (i == 0 && (parent || ios) && online) execute('sync');
-                  if (i == 1 && !parent && owner) execute('apps');
-                  if (i == 2 && (owner || canCheckUpdates)) load();
-                },
-                destinations: [
-                  NavigationDestination(
-                    icon: Badge.count(
-                      count: requests
-                          .where((r) => r['status'] == 'pending')
-                          .length,
-                      isLabelVisible: requests.any(
-                        (r) => r['status'] == 'pending',
+            : DecoratedBox(
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  border: Border(top: BorderSide(color: Color(0xffe0e4f0))),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Align(
+                    heightFactor: 1,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: pageWidth),
+                      child: NavigationBar(
+                        selectedIndex: tab,
+                        onDestinationSelected: (i) {
+                          if (busy && !parent) return;
+                          setState(() => tab = i);
+                          if (i == 0 && (parent || ios) && online)
+                            execute('sync');
+                          if (i == 1 && !parent && owner) execute('apps');
+                          if (i == 2 && (owner || canCheckUpdates)) load();
+                        },
+                        destinations: [
+                          NavigationDestination(
+                            icon: Badge.count(
+                              count: requests
+                                  .where((r) => r['status'] == 'pending')
+                                  .length,
+                              isLabelVisible: requests.any(
+                                (r) => r['status'] == 'pending',
+                              ),
+                              child: const Icon(Icons.inbox_outlined),
+                            ),
+                            label: 'Demandes',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(
+                              parent
+                                  ? Icons.devices_outlined
+                                  : Icons.apps_rounded,
+                            ),
+                            label: parent ? 'Téléphones' : 'Applications',
+                          ),
+                          const NavigationDestination(
+                            icon: Icon(Icons.tune_rounded),
+                            label: 'Réglages',
+                          ),
+                        ],
                       ),
-                      child: const Icon(Icons.inbox_outlined),
                     ),
-                    label: 'Demandes',
                   ),
-                  NavigationDestination(
-                    icon: Icon(
-                      parent ? Icons.devices_outlined : Icons.apps_rounded,
-                    ),
-                    label: parent ? 'Téléphones' : 'Applications',
-                  ),
-                  const NavigationDestination(
-                    icon: Icon(Icons.tune_rounded),
-                    label: 'Réglages',
-                  ),
-                ],
+                ),
               ),
       ),
     );

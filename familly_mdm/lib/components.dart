@@ -8,6 +8,14 @@ import 'palette.dart';
 export 'palette.dart';
 
 const space = SizedBox(height: 16);
+const pageWidth = 640.0;
+
+double pageGutter(double width) => switch (width) {
+  < 360 => 12,
+  < 380 => 16,
+  < 600 => 20,
+  _ => 24,
+};
 
 ThemeData familyTheme() {
   final scheme = ColorScheme.fromSeed(seedColor: indigo).copyWith(
@@ -48,6 +56,25 @@ ThemeData familyTheme() {
       foregroundColor: ink,
       scrolledUnderElevation: 0,
     ),
+    listTileTheme: const ListTileThemeData(
+      contentPadding: EdgeInsets.symmetric(horizontal: 16),
+      horizontalTitleGap: 12,
+      minVerticalPadding: 12,
+      titleTextStyle: TextStyle(
+        fontFamily: 'Nunito',
+        color: ink,
+        fontSize: 16,
+        height: 1.3,
+        fontWeight: FontWeight.w800,
+      ),
+      subtitleTextStyle: TextStyle(
+        fontFamily: 'Nunito',
+        color: Color(0xff52627b),
+        fontSize: 14,
+        height: 1.4,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: Colors.white,
@@ -66,7 +93,7 @@ ThemeData familyTheme() {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        minimumSize: const Size(64, 48),
+        minimumSize: const Size(64, 50),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         side: const BorderSide(color: Color(0xffbdc1e3)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
@@ -75,8 +102,7 @@ ThemeData familyTheme() {
     navigationBarTheme: const NavigationBarThemeData(
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
-      shadowColor: Color(0x33192d54),
-      elevation: 5,
+      elevation: 0,
       indicatorColor: lavender,
       height: 74,
     ),
@@ -100,7 +126,7 @@ class BannerPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final fg = warning ? const Color(0xff69380d) : Colors.white;
     return Container(
-      padding: const EdgeInsets.all(21),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
         color: warning ? const Color(0xffffe8c9) : null,
@@ -140,7 +166,7 @@ class BannerPanel extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 12),
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -160,16 +186,13 @@ class Panel extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.only(bottom: 12),
     child: Material(
       color: Colors.white,
-      shadowColor: const Color(0x22192d54),
-      elevation: 2,
-      surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xffe8ebf5)),
-        borderRadius: BorderRadius.circular(21),
+        side: const BorderSide(color: Color(0xffe0e4f0)),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: child,
     ),
@@ -181,11 +204,12 @@ class SectionTitle extends StatelessWidget {
   final String text;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 14, bottom: 12),
+    padding: const EdgeInsets.only(top: 20, bottom: 12),
     child: Text(
       text,
       style: const TextStyle(
         fontSize: 19,
+        height: 1.25,
         color: ink,
         fontWeight: FontWeight.w900,
         letterSpacing: -.4,
@@ -245,7 +269,7 @@ class _RoleChoice extends StatelessWidget {
         child: Stack(
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -253,7 +277,7 @@ class _RoleChoice extends StatelessWidget {
                     const Center(child: FamilyShield(size: 62))
                   else
                     const Center(child: FoxMascot(size: 62)),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 8),
                   Text(
                     parent ? 'Parent' : 'Enfant',
                     textAlign: TextAlign.center,
@@ -396,7 +420,7 @@ class _EntryFormState extends State<EntryForm> {
             ],
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         if (widget.parentChoice case final bool parent)
           Text(
             parent
@@ -431,7 +455,7 @@ class _EntryFormState extends State<EntryForm> {
         ),
       ],
       if (!needsRole) ...[
-        const SizedBox(height: 23),
+        const SizedBox(height: 24),
         if (widget.unlockDevice != null) ...[
           FilledButton.icon(
             onPressed: widget.unlockDevice,

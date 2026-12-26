@@ -26,14 +26,11 @@ class KidSky extends StatelessWidget {
         children: [
           LayoutBuilder(
             builder: (context, box) {
-              final width = (box.maxWidth * .35).clamp(88.0, 156.0);
+              final width = (box.maxWidth * .32).clamp(84.0, 144.0);
+              final room = box.maxWidth - width - 44;
               final stacked =
-                  box.maxWidth - width < 180 &&
-                  MediaQuery.textScalerOf(context).scale(16) > 21;
-              final fox = FoxMascot(
-                size: stacked ? 100 : width,
-                sleepy: sleepy,
-              );
+                  room < MediaQuery.textScalerOf(context).scale(16) * 9;
+              final fox = FoxMascot(size: stacked ? 80 : width, sleepy: sleepy);
               return DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -50,25 +47,29 @@ class KidSky extends StatelessWidget {
                     alignment: Alignment.centerRight,
                     children: [
                       ConstrainedBox(
-                        constraints: BoxConstraints(minHeight: width + 10),
+                        constraints: BoxConstraints(minHeight: width + 24),
                         child: Padding(
                           padding: EdgeInsets.fromLTRB(
-                            19,
-                            stacked ? 6 : 20,
-                            stacked ? 19 : width + 4,
-                            22,
+                            20,
+                            stacked ? 12 : 20,
+                            stacked ? 20 : width + 24,
+                            24,
                           ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (stacked) Center(child: fox),
+                              if (stacked) ...[
+                                Center(child: fox),
+                                const SizedBox(height: 8),
+                              ],
                               child,
                             ],
                           ),
                         ),
                       ),
-                      if (!stacked) Positioned(right: 4, bottom: 8, child: fox),
+                      if (!stacked)
+                        Positioned(right: 12, bottom: 12, child: fox),
                     ],
                   ),
                 ),
@@ -77,7 +78,7 @@ class KidSky extends StatelessWidget {
           ),
           if (footer != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
               child: footer,
             ),
         ],
@@ -483,7 +484,7 @@ class KidTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 365;
+    final compact = MediaQuery.sizeOf(context).width < 360;
     final scaled = MediaQuery.textScalerOf(context).scale(16) > 20;
     final radius = BorderRadius.circular(23);
     final sticker = Badge.count(
@@ -493,8 +494,8 @@ class KidTile extends StatelessWidget {
       child: Transform.rotate(
         angle: color.index.isOdd ? .08 : -.08,
         child: Container(
-          width: compact ? 44 : 50,
-          height: compact ? 44 : 50,
+          width: compact ? 40 : 48,
+          height: compact ? 40 : 48,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             color: color.sticker,
@@ -515,8 +516,8 @@ class KidTile extends StatelessWidget {
       maxLines: unread == null ? null : 2,
       overflow: unread == null ? null : TextOverflow.ellipsis,
       style: const TextStyle(
-        fontSize: 13.5,
-        height: 1.25,
+        fontSize: 14,
+        height: 1.35,
         color: Color(0xff394968),
         fontWeight: FontWeight.w600,
       ),
@@ -530,14 +531,14 @@ class KidTile extends StatelessWidget {
           onTap: onTap,
           borderRadius: radius,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+            padding: EdgeInsets.fromLTRB(compact ? 12 : 16, 16, 12, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
                     sticker,
-                    SizedBox(width: compact ? 11 : 14),
+                    SizedBox(width: compact ? 12 : 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -552,7 +553,7 @@ class KidTile extends StatelessWidget {
                               height: 1.2,
                             ),
                           ),
-                          if (!scaled) ...[const SizedBox(height: 4), caption],
+                          if (!scaled) ...[const SizedBox(height: 6), caption],
                         ],
                       ),
                     ),
@@ -564,7 +565,7 @@ class KidTile extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (scaled) ...[const SizedBox(height: 10), caption],
+                if (scaled) ...[const SizedBox(height: 12), caption],
               ],
             ),
           ),

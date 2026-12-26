@@ -16,6 +16,25 @@ import javax.net.ssl.HttpsURLConnection
 class ScreenShareSessionTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun sharingWorksWithoutAWindowTokenInBothOrientations() {
+        val portrait = 1600 to 2560
+        val landscape = 2560 to 1600
+        assertEquals(portrait, ScreenFrame.displaySize({ null }, { portrait }))
+        val rotated = ScreenFrame.displaySize(
+            maximum = { throw SecurityException("Requires MANAGE_APP_TOKENS permission") },
+            real = { landscape }
+        )
+        assertEquals(landscape, rotated)
+        assertEquals(600 to 960, ScreenFrame.size(portrait.first, portrait.second))
+        assertEquals(960 to 600, ScreenFrame.size(landscape.first, landscape.second))
+    }
+
+    @Test fun validWindowBoundsTakePriorityAndEmptyBoundsCannotStartACapture() {
+        assertEquals(1080 to 2280, ScreenFrame.displaySize({ 1080 to 2280 }, { error("Unexpected fallback") }))
+        assertEquals(1600 to 2560, ScreenFrame.displaySize({ 0 to 0 }, { 1600 to 2560 }))
+        assertNull(ScreenFrame.displaySize({ 0 to 2280 }, { 1600 to 0 }))
+    }
+
     @Test fun slowUploadsNeverCreateABacklogAndQualityRecovers() {
         val pacing = ScreenPacing()
         assertEquals(50L, pacing.delay(0, true))

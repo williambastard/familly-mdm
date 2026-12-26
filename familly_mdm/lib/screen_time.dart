@@ -26,9 +26,15 @@ String _renewal(RowData time, {bool forChild = false}) {
 
 /// Only animates the display. Android owns the clock and decides when to lock.
 class RemainingTime extends StatefulWidget {
-  const RemainingTime(this.time, {super.key, required this.paused});
+  const RemainingTime(
+    this.time, {
+    super.key,
+    required this.paused,
+    required this.guarded,
+  });
   final RowData time;
   final bool paused;
+  final bool guarded;
 
   @override
   State<RemainingTime> createState() => _RemainingTimeState();
@@ -79,8 +85,9 @@ class _RemainingTimeState extends State<RemainingTime> {
     if (!widget.paused) {
       final total = ((time['minutes'] as int) + bonus) * 60;
       final low = seconds <= 300;
+      final statusColor = widget.guarded ? forest : amber;
       return Padding(
-        padding: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.only(bottom: 16),
         child: KidSky(
           footer: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -120,10 +127,35 @@ class _RemainingTimeState extends State<RemainingTime> {
                     ),
                 ],
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 6),
               Text(
                 _renewal(time, forChild: true),
                 style: const TextStyle(color: Color(0xff485c78), fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(
+                    widget.guarded
+                        ? Icons.verified_user_outlined
+                        : Icons.info_outline,
+                    size: 18,
+                    color: statusColor,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.guarded
+                          ? 'Ton parent valide tes demandes'
+                          : 'Contrôle désactivé',
+                      style: TextStyle(
+                        color: statusColor,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -140,7 +172,8 @@ class _RemainingTimeState extends State<RemainingTime> {
               ),
               const SizedBox(height: 6),
               Wrap(
-                spacing: 10,
+                spacing: 14,
+                runSpacing: 6,
                 children: [
                   _TimePart('${seconds ~/ 60}', 'min'),
                   _TimePart((seconds % 60).toString().padLeft(2, '0'), 's'),
@@ -266,7 +299,7 @@ class TimeOut extends StatelessWidget {
             ],
           ),
         ),
-        const SectionTitle('Appels'),
+        if (numbers.isNotEmpty) const SectionTitle('Appels') else space,
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
             foregroundColor: const Color(0xffa02e37),
@@ -293,11 +326,13 @@ class TimeOut extends StatelessWidget {
             padding: EdgeInsets.only(top: 8),
             child: Text('Ton parent doit activer les appels autorisés.'),
           ),
-        space,
+        const SizedBox(height: 20),
         if (exercise != null)
           _QuizCard(time: time, exercise: exercise, onAnswer: onAnswer)
-        else if (!blocked && time['earned'] != 0)
+        else if (!blocked && time['earned'] != 0) ...[
           const Text('Tu as déjà utilisé ton bonus pour cette journée.'),
+          space,
+        ],
       ],
     );
   }
@@ -324,7 +359,7 @@ class _QuizCard extends StatelessWidget {
           ColoredBox(
             color: kidLilac,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -336,10 +371,10 @@ class _QuizCard extends StatelessWidget {
                       fontWeight: FontWeight.w900,
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 10),
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 4,
+                    spacing: 12,
+                    runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Row(
@@ -397,7 +432,7 @@ class _QuizCard extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(height: 12),
+                space,
                 LayoutBuilder(builder: _answers),
               ],
             ),
@@ -414,8 +449,9 @@ class _QuizCard extends StatelessWidget {
         choices.every((text) => text.length <= 6) &&
         constraints.maxWidth >= 240 &&
         MediaQuery.textScalerOf(context).scale(16) <= 20;
+    const gap = 12.0;
     final width = paired
-        ? (constraints.maxWidth - 10) / 2
+        ? (constraints.maxWidth - gap) / 2
         : constraints.maxWidth;
     final style = OutlinedButton.styleFrom(
       foregroundColor: indigo,
@@ -426,8 +462,8 @@ class _QuizCard extends StatelessWidget {
           .copyWith(fontWeight: FontWeight.w800, fontSize: 16),
     );
     return Wrap(
-      spacing: 10,
-      runSpacing: 10,
+      spacing: gap,
+      runSpacing: gap,
       children: [
         for (final (index, label) in choices.indexed)
           SizedBox(
