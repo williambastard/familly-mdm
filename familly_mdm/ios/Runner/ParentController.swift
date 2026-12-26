@@ -106,6 +106,20 @@ final class ParentController {
     return current
   }
 
+  private func verifyPassword(_ password: String, started: Int) async throws -> ParentStore.Session {
+    _ = try requireSession(started)
+    let verified: ParentStore.Session
+    do {
+      verified = try await store.unlock(password)
+    } catch {
+      lock()
+      throw error
+    }
+    try Task.checkCancellation()
+    _ = try requireSession(started)
+    return verified
+  }
+
   func state() -> [String: Any] {
     do { try restoreRole() } catch { return ["ios": true, "storageError": true] }
     let data = current?.data
@@ -247,14 +261,7 @@ final class ParentController {
       } else if method == "unlock" {
         next = try await store.unlock(password)
       } else {
-        _ = try requireSession(started)
-        let verified: ParentStore.Session
-        do {
-          verified = try await store.unlock(string("current"))
-        } catch {
-          lock()
-          throw error
-        }
+        let verified = try await verifyPassword(string("current"), started: started)
         next = try await store.newSession(password: password, data: verified.data)
         _ = try requireSession(started)
       }
@@ -389,6 +396,19 @@ final class ParentController {
         message: invitation.message, auth: auth, session: network)
       _ = try requireSession(started)
       return invitation.id
+    case "factoryResetChild":
+      guard try string("confirmation") == "EFFACER" else {
+        throw ParentError("Saisissez EFFACER pour confirmer.")
+      }
+      let channel = try string("channel")
+      let data = try await verifyPassword(string("password"), started: started).data
+      guard let relay = data.relay else { throw ParentError("Configurez d’abord le relais.") }
+      let command = try data.inbox.factoryResetCommand(channel: channel, name: string("name"))
+      // Never queue a reset for a later sync.
+      try await relay.put(channel: channel, id: command.id, message: command.message,
+        auth: data.inbox.relayCredential(channel: channel), session: network)
+      _ = try requireSession(started)
+      return nil
     case "sendChildMessage":
       let channel = try string("channel")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }

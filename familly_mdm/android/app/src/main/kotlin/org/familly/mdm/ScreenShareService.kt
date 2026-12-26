@@ -107,7 +107,11 @@ class ScreenShareService : Service() {
     @Volatile private var reader: ImageReader? = null
     private var publisher: ScreenPublisher? = null // worker only
     private var emptySince: Long? = null // worker only
-    private var busy = false
+    // Scratch buffers live only on the publisher worker, while the surface is attached.
+    private val pacing = ScreenPacing()
+    private var bitmap: Bitmap? = null
+    private var packed: ByteBuffer? = null
+    private var output: ByteArrayOutputStream? = null
     private var closed = false
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = end()
@@ -145,6 +149,7 @@ class ScreenShareService : Service() {
             projection = checkNotNull(manager.getMediaProjection(Activity.RESULT_OK, data))
             projection!!.registerCallback(callback, main)
             resizeToScreen()
+            monitor()
             sample()
         } catch (_: RuntimeException) {
             end(CAPTURE_ERROR)
@@ -238,21 +243,30 @@ class ScreenShareService : Service() {
         } catch (_: RuntimeException) {
             end(CAPTURE_ERROR)
         } finally {
-            if (old != null && old !== reader) worker.execute { old.close() }
+            if (old != null && old !== reader) worker.execute {
+                old.close()
+                releaseBuffers()
+            }
         }
     }
 
-    private fun sample() {
+    // Safety checks keep running even during a slow upload or a waiting viewer query.
+    private fun monitor() {
         val request = consent ?: return
         if (closed) return
         if (!request.valid() || !ScreenTime.interactive(this)) return end()
         if (!notificationsAllowed(this)) return end(NO_NOTIFICATION)
         if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) return end(SEND_ERROR)
-        main.postDelayed(::sample, 500L)
+        main.postDelayed(::monitor, 500L)
+    }
+
+    private fun sample() {
+        val request = consent ?: return
+        if (closed) return
+        if (!request.valid()) return end()
         val source = reader
-        if (busy) return // No backlog of old frames if the connection slows down.
-        busy = true
         worker.execute {
+            val started = SystemClock.elapsedRealtime()
             var failureMessage = SEND_ERROR
             try {
                 if (!request.valid() || source !== reader) return@execute
@@ -267,6 +281,7 @@ class ScreenShareService : Service() {
                 }
                 if (source == null) return@execute
                 failureMessage = CAPTURE_ERROR
+                val capturedAt = System.currentTimeMillis()
                 val frame = source.acquireLatestImage()?.use { jpeg(it) }
                 if (frame == null) {
                     // A still screen can stop producing images. Request a fresh draw before the
@@ -282,13 +297,20 @@ class ScreenShareService : Service() {
                 emptySince = null
                 if (!request.valid() || source !== reader || !ScreenTime.interactive(this)) return@execute
                 failureMessage = SEND_ERROR
-                sink.send(frame)
+                sink.send(frame, capturedAt)
+                pacing.uploaded(frame.size, SystemClock.elapsedRealtime() - started)
             } catch (e: FamilyRelay.RelayError) {
                 main.post { end(e.message ?: SEND_ERROR) }
             } catch (_: Exception) {
                 main.post { end(failureMessage) }
             } finally {
-                main.post { busy = false }
+                main.post {
+                    if (!closed) {
+                        val elapsed = SystemClock.elapsedRealtime() - started
+                        val delay = if (reader !== source) 0L else pacing.delay(elapsed, reader != null)
+                        main.postDelayed(::sample, delay)
+                    }
+                }
             }
         }
     }
@@ -296,20 +318,26 @@ class ScreenShareService : Service() {
     private fun jpeg(image: Image): ByteArray {
         val plane = image.planes.single()
         check(plane.pixelStride == 4)
-        val data = ScreenFrame.rgba(plane.buffer, image.width, image.height, plane.rowStride)
-        val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
-        try {
-            bitmap.copyPixelsFromBuffer(data)
-            val output = ByteArrayOutputStream()
-            for (quality in intArrayOf(72, 48, 28, 15)) {
-                output.reset()
-                check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output))
-                if (output.size() <= 240 * 1024) return output.toByteArray()
-            }
-            error("Image trop volumineuse.")
-        } finally {
-            bitmap.recycle()
+        val data = ScreenFrame.rgba(plane.buffer, image.width, image.height, plane.rowStride, packed)
+        if (plane.rowStride != image.width * 4) packed = data
+        val target = bitmap ?: Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+            .also { bitmap = it }
+        target.copyPixelsFromBuffer(data)
+        val stream = output ?: ByteArrayOutputStream(64 * 1024).also { output = it }
+        for (quality in intArrayOf(pacing.quality, 48, 28, 15)) {
+            if (quality > pacing.quality) continue
+            stream.reset()
+            check(target.compress(Bitmap.CompressFormat.JPEG, quality, stream))
+            if (stream.size() <= 240 * 1024) return stream.toByteArray()
         }
+        error("Image trop volumineuse.")
+    }
+
+    private fun releaseBuffers() {
+        bitmap?.recycle()
+        bitmap = null
+        packed = null
+        output = null
     }
 
     private fun end(reason: String? = null) {
@@ -325,6 +353,7 @@ class ScreenShareService : Service() {
         reader = null
         worker.execute {
             runCatching { last?.close() }
+            releaseBuffers()
             runCatching { publisher?.close() }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -343,11 +372,14 @@ internal object ScreenFrame {
         return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
     }
 
-    fun rgba(pixels: ByteBuffer, width: Int, height: Int, rowStride: Int): ByteBuffer {
+    fun rgba(pixels: ByteBuffer, width: Int, height: Int, rowStride: Int,
+             reusable: ByteBuffer? = null): ByteBuffer {
         val rowBytes = width * 4
         if (rowStride == rowBytes) return pixels
         // Row padding is device-dependent and may be absent from the last row.
-        val packed = ByteBuffer.allocate(rowBytes * height)
+        val packed = reusable?.takeIf { it.capacity() == rowBytes * height }
+            ?: ByteBuffer.allocate(rowBytes * height)
+        packed.clear()
         val start = pixels.position()
         repeat(height) { y ->
             pixels.limit(start + y * rowStride + rowBytes)

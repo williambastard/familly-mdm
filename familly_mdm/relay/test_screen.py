@@ -1,4 +1,5 @@
 import io
+import hashlib
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -78,6 +79,56 @@ class ScreenTest(unittest.TestCase):
         observer.start()
         self.addCleanup(observer.stop)
         return publisher, reader
+
+    def test_follow_new_frames_without_duplicate_transfers_or_reconnecting(self):
+        client = HTTPConnection(*self.relay.server_address, timeout=4)
+        self.addCleanup(client.close)
+        def request(method, body=None, **headers):
+            client.request(method, SCREEN, body=body, headers={**HEADERS, **headers})
+            result = client.getresponse()
+            return result.status, result.getheader("ETag"), result.read()
+        self.assertEqual(request("PUT", FRAME)[0], 204)
+        sock = client.sock
+        self.assertIsNotNone(sock)
+        tag = '"' + hashlib.sha256(FRAME).hexdigest() + '"'
+        self.assertEqual(request("GET"), (200, tag, FRAME))
+        with patch("server.SCREEN_WAIT", 0.01):
+            self.assertEqual(request("GET", **{"If-None-Match": tag}), (304, tag, b""))
+        self.assertIs(client.sock, sock)
+        self.assertEqual(request("PUT", FRAME + b"2")[0], 204)
+        self.assertEqual(request("PUT", FRAME + b"3")[0], 204)
+        self.assertEqual(request("GET", **{"If-None-Match": tag})[2], FRAME + b"3")
+        self.assertIs(client.sock, sock)
+        self.assertEqual(self.call("GET", extra=[("If-None-Match", "bad")]), (400, b""))
+        self.assertEqual(self.call("GET", extra=[("If-None-Match", tag)] * 2), (400, b""))
+
+    @patch("server.SCREEN_WAIT", 5)
+    def test_multiple_parents_receive_next_frame_and_stop_immediately(self):
+        live = {**HEADERS, "Prefer": "wait=1"}
+        screens = self.relay.screens
+        original = screens._wait
+        ready = threading.Event()
+        def wait(pending, channel):
+            if screens.reader_count == 2:
+                ready.set()
+            return original(pending, channel)
+        with patch.object(screens, "_wait", wait), ThreadPoolExecutor(max_workers=2) as pool:
+            for frame in (FRAME, FRAME + b"2", None):
+                ready.clear()
+                readers = [pool.submit(self.call, "GET", headers=live) for _ in range(2)]
+                self.assertTrue(ready.wait(2))
+                if frame:
+                    self.assertEqual(self.call("PUT", body=frame), (204, b""))
+                    expected = (200, frame)
+                    live["If-None-Match"] = '"' + hashlib.sha256(frame).hexdigest() + '"'
+                else:
+                    self.assertEqual(self.call("DELETE"), (204, b""))
+                    expected = (204, b"")
+                for reader in readers:
+                    self.assertEqual(reader.result(timeout=2), expected)
+        self.assertFalse(screens.waiting_readers)
+        self.assertFalse(screens.waiters)
+        self.assertEqual(screens.reader_count, 0)
 
     @patch("server.SCREEN_WAIT", 5)
     def test_opening_the_view_returns_the_first_upload_on_the_same_request(self):

@@ -25,10 +25,12 @@ struct ParentInbox: Codable {
     var settingsVersion: Int64 = 0
     var access: DeviceAccess?
     var updates: AutomaticUpdates?
+    var resetNonce: String?
+    var canFactoryReset: Bool { platform != "ios" && managedTarget == nil && resetNonce != nil }
 
     private enum CodingKeys: String, CodingKey {
       case name, key, items, apps, uninstall, policyVersion, rules
-      case platform, managedTarget, reportedSettings, desiredSettings, settingsVersion, access, updates
+      case platform, managedTarget, reportedSettings, desiredSettings, settingsVersion, access, updates, resetNonce
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
          uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
@@ -55,6 +57,7 @@ struct ParentInbox: Codable {
       settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
       access = try values.decodeIfPresent(DeviceAccess.self, forKey: .access)
       updates = try values.decodeIfPresent(AutomaticUpdates.self, forKey: .updates)
+      resetNonce = try values.decodeIfPresent(String.self, forKey: .resetNonce)
     }
   }
 
@@ -197,6 +200,7 @@ struct ParentInbox: Codable {
     phones.sorted { $0.value.name < $1.value.name }
       .map { ["channel": $0.key, "name": $0.value.name, "platform": $0.value.platform ?? "android", "apps": $0.value.apps.map(\.row),
         "managedPlay": $0.value.managedTarget != nil,
+        "canFactoryReset": $0.value.canFactoryReset,
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
         "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
@@ -322,6 +326,7 @@ struct ParentInbox: Codable {
     if body["platform"] as? String == "ios" {
       guard phone.platform != "ios" else { return false }
       phone.platform = "ios"
+      phone.resetNonce = nil
       phones[channel] = phone
       return true
     }
@@ -330,6 +335,7 @@ struct ParentInbox: Codable {
       else { throw Self.invalid }
       guard phone.managedTarget != target else { return false }
       phone.managedTarget = target
+      phone.resetNonce = nil
       phones[channel] = phone
       return true
     }
@@ -345,7 +351,12 @@ struct ParentInbox: Codable {
       let allowed = body["autoUpdates"] as? Bool {
       phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false)
     }
-    let changed = phone.reportedSettings != settings || previous != phone.updates || phone.managedTarget != nil
+    let nonce = (body["resetNonce"] as? String).flatMap {
+      $0.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) == nil ? nil : $0
+    }
+    let changed = phone.reportedSettings != settings || previous != phone.updates ||
+      phone.managedTarget != nil || phone.resetNonce != nonce
+    phone.resetNonce = nonce
     phone.managedTarget = nil
     phone.reportedSettings = settings
     phones[channel] = phone
@@ -467,6 +478,16 @@ struct ParentInbox: Codable {
       return accepted
     }
     return nil
+  }
+
+  func factoryResetCommand(channel: String, name: String) throws -> (id: String, message: String) {
+    guard let phone = phones[channel], phone.name == name, phone.canFactoryReset,
+      let nonce = phone.resetNonce else {
+      throw ParentError("Vérifiez l’appareil et synchronisez ses réglages avant de réinitialiser.")
+    }
+    let message = try Self.seal(["nonce": nonce, "issued": Int64(Date().timeIntervalSince1970 * 1000)],
+      channel: channel, key: phone.key, purpose: "factory-reset")
+    return ("af000000000000000000000000000001", message)
   }
 
   func childMessage(channel: String, text: String) throws -> (id: String, message: String) {

@@ -216,7 +216,7 @@ internal class RemoteApprovals(private val context: Context) {
     fun remove(channel: String) {
         val credential = if (channel == "local") null else peer(channel).relayCredential
         val editor = prefs.edit()
-        if (channel == "local") editor.remove("local")
+        if (channel == "local") editor.remove("local").remove("localResetNonce")
         else {
             require(channel in channels())
             prefs.all.keys.filter { it.endsWith(":$channel") || it.startsWith("item:$channel:") }
@@ -249,6 +249,7 @@ internal class RemoteApprovals(private val context: Context) {
         mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings,
             "platform" to if (prefs.getBoolean("ios:$channel", false)) "ios" else "android",
             "managedPlay" to prefs.contains("managedTarget:$channel"),
+            "canFactoryReset" to (childResetNonce(channel) != null),
             "autoUpdates" to childUpdates(channel).allowed,
             "autoUpdatesPending" to prefs.getBoolean("updatesPending:$channel", false),
             "accessBlocked" to access.blocked, "accessPending" to prefs.getBoolean("accessPending:$channel", false))
@@ -451,6 +452,21 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
 
+    private fun childResetNonce(channel: String): String? =
+        if (prefs.getBoolean("ios:$channel", false) || prefs.contains("managedTarget:$channel")) null
+        else prefs.getString("resetNonce:$channel", null)
+
+    fun factoryResetChild(channel: String, expectedName: String) {
+        check(relay.configured) { "Configurez le relais familial." }
+        val link = peer(channel)
+        val nonce = childResetNonce(channel)
+        check(channel == link.channel && name(channel) == expectedName && nonce != null) {
+            "Vérifiez l’appareil et synchronisez ses réglages avant de réinitialiser."
+        }
+        // Never save or automatically retry a destructive command.
+        relay.put(channel, "answers", FamilyLink.RESET_SLOT, link.factoryReset(nonce), link.relayCredential)
+    }
+
     fun sendChildMessage(channel: String, text: String) {
         check(relay.configured) { "Configurez le relais familial." }
         val link = peer(channel)
@@ -501,9 +517,15 @@ internal class RemoteApprovals(private val context: Context) {
 
     private fun reportSettings(link: FamilyLink, policy: FamilyPolicy) {
         val updates = policy.automaticUpdates
-        val report = link.deviceState(mapOf("protected" to policy.enabled,
+        val state = mutableMapOf<String, Any>("protected" to policy.enabled,
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
-            "time" to ScreenTime.snapshot(context, true)))
+            "time" to ScreenTime.snapshot(context, true))
+        if (policy.canFactoryReset) {
+            state["resetNonce"] = prefs.getString("localResetNonce", null) ?: FamilyLink.newResetNonce().also {
+                check(prefs.edit().putString("localResetNonce", it).commit())
+            }
+        }
+        val report = link.deviceState(state)
         relay.put(link.channel, "requests", "00000000000000000000000000000002", report, link.relayCredential)
         lastUpdatesReport = updates
     }
@@ -523,6 +545,13 @@ internal class RemoteApprovals(private val context: Context) {
     fun syncChild(requestsOnly: Boolean = false, received: List<String>? = null) {
         val link = local()
         val answers = received ?: relay.get(link.channel, "answers", link.relayCredential)
+        if (relay.configured && ScreenTime.managed(context) &&
+            link.consumeFactoryReset(answers, prefs.getString("localResetNonce", null)) {
+                prefs.edit().remove("localResetNonce").commit()
+            }) {
+            FamilyPolicy(context).factoryReset()
+            return
+        }
         runCatching { invitations.receive(link, relay.server, answers) }
         // Independent of the install queue, access state and successful policy reports.
         val notices = answers.mapNotNull { runCatching { link.readChildMessage(it) }.getOrNull() }
@@ -644,6 +673,7 @@ internal class RemoteApprovals(private val context: Context) {
             }
             for (token in requests) {
                 val report = runCatching { link.readDeviceState(token) }.getOrNull() ?: continue
+                prefs.edit().putString("resetNonce:$channel", report["resetNonce"] as? String).apply()
                 if (report["platform"] == "ios") {
                     prefs.edit().putBoolean("ios:$channel", true).apply()
                     continue
@@ -654,7 +684,7 @@ internal class RemoteApprovals(private val context: Context) {
                 val updates = AutomaticUpdates((report["autoUpdatesVersion"] as Number).toLong(),
                     report["autoUpdates"] as Boolean)
                 if (updates.version >= childUpdates(channel).version) saveUpdates(channel, updates, pending = false)
-                appRules.edit().putString("device-state:$channel", JSONObject(report).toString()).apply()
+                appRules.edit().putString("device-state:$channel", JSONObject(report - "resetNonce").toString()).apply()
             }
             val sent = link.latestUpdates(delivered)
             val updates = childUpdates(channel)

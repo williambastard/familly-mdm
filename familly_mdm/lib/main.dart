@@ -1542,9 +1542,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             'channel': device,
             'id': id,
           }),
-          readFrame: () => channel.invokeMapMethod<Object?, Object?>(
+          readFrame: (previous) => channel.invokeMapMethod<Object?, Object?>(
             'screenFrame',
-            {'channel': device},
+            {'channel': device, if (previous != null) 'previous': previous},
           ),
         ),
       ),

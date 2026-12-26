@@ -25,9 +25,9 @@ internal class ScreenPublisher(private val context: Context, private val isCurre
 
     fun hasViewer() = remote.relay.hasScreenViewer(link.channel, server, link.relayCredential)
 
-    fun send(jpeg: ByteArray) {
+    fun send(jpeg: ByteArray, capturedAt: Long) {
         checkAccess()
-        val frame = link.screenFrame(jpeg)
+        val frame = link.screenFrame(jpeg, capturedAt)
         check(isCurrent())
         remote.relay.putScreen(link.channel, frame, server, link.relayCredential)
     }

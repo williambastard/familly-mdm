@@ -137,7 +137,7 @@ class SharedScreen extends StatefulWidget {
   });
 
   final String name;
-  final Future<Map<Object?, Object?>?> Function() readFrame;
+  final Future<Map<Object?, Object?>?> Function(String? previous) readFrame;
   final ScreenRequest request;
   final Future<String> Function() invite;
   final Future<bool?> Function(String id) readReply;
@@ -156,6 +156,7 @@ class _SharedScreenState extends State<SharedScreen>
   _InvitationStatus? status;
   ui.Image? image;
   int? lastFrame;
+  String? frameTag;
   String? error;
   bool closed = false;
 
@@ -260,12 +261,13 @@ class _SharedScreenState extends State<SharedScreen>
     }
   }
 
-  void replace(ui.Image? value, {String? problem}) {
+  void replace(ui.Image? value, {String? problem, String? tag}) {
     image?.dispose();
     expiry?.cancel();
     setState(() {
       if (value != null) clearInvitation();
       image = value;
+      frameTag = tag;
       error = problem;
     });
   }
@@ -294,12 +296,14 @@ class _SharedScreenState extends State<SharedScreen>
 
   Future<void> refresh() async {
     if (closed) return;
+    final elapsed = Stopwatch()..start();
+    var changed = false;
     try {
-      final frame = await widget.readFrame();
+      final frame = await widget.readFrame(frameTag);
       if (closed) return;
       if (frame == null) {
         if (image != null || error != null) replace(null);
-      } else {
+      } else if (frame['unchanged'] != true) {
         final timestamp = frame['capturedAt'] as int;
         if (lastFrame == null || timestamp > lastFrame!) {
           final decoded = await decode(frame['jpeg'] as Uint8List);
@@ -308,7 +312,8 @@ class _SharedScreenState extends State<SharedScreen>
             decoded.dispose();
           } else {
             lastFrame = timestamp;
-            replace(decoded);
+            changed = true;
+            replace(decoded, tag: frame['tag'] as String?);
             expiry = Timer(
               Duration(milliseconds: 5000 - age.clamp(0, 5000)),
               () {
@@ -328,7 +333,14 @@ class _SharedScreenState extends State<SharedScreen>
       return;
     }
     if (!closed) {
-      next = Timer(Duration(milliseconds: image == null ? 1200 : 500), refresh);
+      // One read at a time. Count transport and decoding towards the period.
+      // A conditional read already waits at the relay. Throttle legacy relays
+      // that return the same JPEG immediately, especially on a still screen.
+      final period = image == null
+          ? (requesting ? 200 : 650)
+          : (changed ? 40 : 100);
+      final delay = Duration(milliseconds: period) - elapsed.elapsed;
+      next = Timer(delay.isNegative ? Duration.zero : delay, refresh);
     }
   }
 

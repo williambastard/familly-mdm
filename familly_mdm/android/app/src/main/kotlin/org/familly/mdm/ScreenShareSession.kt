@@ -21,3 +21,21 @@ internal class ScreenShareSession(val untilLock: Boolean, startedAt: Long) {
         return watching
     }
 }
+
+/** One capture/upload at a time. Never queue another frame behind a slow network. */
+internal class ScreenPacing {
+    var quality = 68
+        private set
+
+    fun uploaded(bytes: Int, elapsedMs: Long) {
+        // Avoid reacting to the latency of a tiny update on an otherwise still screen.
+        quality = when {
+            elapsedMs > 95 && bytes > 24 * 1024 -> maxOf(36, quality - 8)
+            elapsedMs <= 55 || bytes < 12 * 1024 -> minOf(68, quality + 2)
+            else -> quality
+        }
+    }
+
+    fun delay(elapsedMs: Long, attached: Boolean): Long =
+        ((if (attached) 50L else 500L) - elapsedMs).coerceAtLeast(0L)
+}
