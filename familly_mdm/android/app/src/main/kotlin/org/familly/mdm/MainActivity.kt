@@ -138,8 +138,8 @@ class MainActivity : FlutterActivity() {
         if (foreground === this) foreground = null
         val resumeMeter = auth.unlocked
         val request = permissionRequest
-        // The parent deadline keeps running in the background. A child's
-        // administrator session only survives our own permission prompt.
+        // A parent session stays open in the background. A child's administrator
+        // session only survives our own permission prompt.
         if (request != null && request.expectingPause && permissionAllowed(request.permission, request.child)) {
             request.expectingPause = false
         } else if (auth.parentRemaining() == 0L && devicePrompt == null) {
@@ -172,7 +172,7 @@ class MainActivity : FlutterActivity() {
     private fun completeDevicePrompt(prompt: DevicePrompt, success: Boolean) {
         if (devicePrompt !== prompt) return
         devicePrompt = null
-        prompt.reply.success(success && foreground === this && auth.parentRemaining() > 0)
+        prompt.reply.success(success && foreground === this && auth.parentRemaining() != 0L)
     }
 
     @Suppress("DEPRECATION")
@@ -626,7 +626,7 @@ class MainActivity : FlutterActivity() {
         check(!family.enrolled) { "Quittez la famille avant de changer de mode." }
         if (asParent) checkParentMode(policy.owner, remote.linked, queue.list())
         // Persist the setup stage alongside the role, before the account becomes usable.
-        check(config.edit().putBoolean("parent", asParent).remove("deviceUnlock")
+        check(config.edit().putBoolean("parent", asParent).remove("deviceUnlock").remove("parentAutoLock")
             .putBoolean(FAMILY_SETUP_PENDING, deferFinish).commit()) {
             "Impossible d’enregistrer le rôle de ce téléphone."
         }
@@ -757,7 +757,11 @@ class MainActivity : FlutterActivity() {
                 "switchToChild" -> {
                     check(remote.children().isEmpty()) { "Retirez les téléphones associés avant de changer de mode." }
                     saveRole(false)
-                    auth.roleChanged()
+                    auth.refreshSessionPolicy()
+                }
+                "setParentAutoLock" -> {
+                    check(config.edit().putBoolean("parentAutoLock", bool("enabled")).commit())
+                    auth.refreshSessionPolicy()
                 }
                 "setDeviceUnlock" -> {
                     val enabled = bool("enabled")
@@ -789,7 +793,7 @@ class MainActivity : FlutterActivity() {
             "restoreAccess" -> remote.restoreAccess()
             "switchToParent" -> {
                 saveRole(true)
-                auth.roleChanged()
+                auth.refreshSessionPolicy()
             }
             "setTime" -> {
                 ScreenTime.configure(this, TimeRules(

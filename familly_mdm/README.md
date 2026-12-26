@@ -11,10 +11,10 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 | Téléphone | Installation et possibilités |
 | --- | --- |
 | Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Nettoyage initial, temps d’écran, appels autorisés pendant la pause, exercices, installation contrôlée et suspension des applications. |
-| Enfant, installation ordinaire | Mode limité aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
+| Enfant, installation ordinaire | Mode limité aux messages, aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
 | Parent sur Android | [Télécharger l’APK](https://mdm.corevault.fr/familly-mdm.apk) et choisir **Parent** au premier lancement. Le même APK sert aux deux rôles. |
 | Parent sur iPhone | Sur un Mac, [télécharger Familly MDM](https://mdm.corevault.fr/#iphone) pour un iPhone enregistré ou compiler le projet avec Xcode. Choisir **Parent** au premier lancement. |
-| Enfant sur iPhone | Installer la même application, puis choisir **Enfant**. Les demandes App Store et les décisions du parent sont disponibles en mode limité. |
+| Enfant sur iPhone | Installer la même application, puis choisir **Enfant**. Les messages, les demandes App Store et les décisions du parent sont disponibles en mode limité. |
 
 Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
 
@@ -79,6 +79,17 @@ Cette version ne bloque pas les installations externes et ne verrouille pas le s
 Dans **Téléphones**, touchez **Temps d’écran** ou **Contrôler les installations**. Si les réglages manquent, l’iPhone les demande à l’Android sélectionné avant d’ouvrir le formulaire ou de proposer le changement. Seuls les Android entièrement gérés transmettent ces réglages.
 
 Si l’Android ne répond pas, ouvrez **Espace parent → Réglages → Relais familial** sur cet appareil. Vérifiez que l’adresse correspond à celle de l’iPhone et touchez **Valider**, même si l’adresse est déjà préremplie. Vous pouvez aussi choisir **Configurer le relais** sous le QR d’association. Dans **Demandes**, touchez **Synchroniser maintenant**, puis **Réessayer** sur l’iPhone. Vous pouvez conserver l’association existante.
+
+## Afficher un message sur le téléphone de l’enfant
+
+1. Mettez à jour Familly sur les deux appareils. Associez-les et configurez le même **Relais familial**.
+2. Sur l’accueil enfant, touchez **Activer les notifications** si cette option est proposée. Autorisez les alertes dans le système. Les fenêtres dans Familly fonctionnent aussi sans cette autorisation.
+3. Sur le téléphone parent déverrouillé, touchez **Envoyer un message** dans **Demandes** ou sur la fiche de l’enfant dans **Téléphones**. Vérifiez le destinataire, écrivez jusqu’à 280 caractères ou adaptez une suggestion, puis touchez **Envoyer**. La confirmation indique que le relais a reçu le message. Elle ne confirme pas sa lecture.
+4. L’enfant peut toucher **J’ai lu**, puis retrouver le texte dans **Mes notifications**. Les réponses aux demandes d’application s’affichent aussi ici. La liste présente les 32 dernières notifications des dernières 24 heures. Les messages sont chiffrés et un message de plus de 24 heures n’est plus présenté.
+
+Sur **Android entièrement géré**, Familly écoute en arrière-plan. Un message peut ouvrir une fenêtre au-dessus de l’application en cours sur le téléphone déverrouillé. Les appels, le mode Ne pas déranger et les réglages du canal **Messages et réponses des parents** peuvent empêcher cette fenêtre. Dans Familly, elle reste disponible pendant la pause sans lever le blocage. Sur **Android en mode limité**, le système peut différer la vérification en arrière-plan.
+
+Sur **iPhone enfant**, ouvrez Familly pour recevoir rapidement les messages. Si les alertes et l’actualisation en arrière-plan sont autorisées, iOS choisit quand faire la relève. L’application peut alors afficher une alerte générique si les données protégées sont accessibles. Le texte apparaît à l’ouverture de Familly.
 
 ## Bloquer l’accès à distance
 

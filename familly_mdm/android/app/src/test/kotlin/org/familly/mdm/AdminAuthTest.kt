@@ -16,7 +16,7 @@ class AdminAuthTest {
     private val password = "café voyage 42"
     private fun auth(boot: Int = 1) = AdminAuth(file, { now }, boot)
 
-    @Test fun onlyInputExtendsTheParentDeadlineAndExpiredSessionsStayLocked() {
+    @Test fun onlyInputExtendsTheDefaultParentDeadlineAndExpiredSessionsStayLocked() {
         val auth = AdminAuth(file, { now }, 1) { true }
         auth.create(password)
         repeat(5) {
@@ -35,13 +35,39 @@ class AdminAuthTest {
         assertEquals(0L, auth.parentRemaining(activity = true))
     }
 
+    @Test fun parentCanChooseManualLockThenReenableTheDeadline() {
+        var autoLock = true
+        val auth = AdminAuth(file, { now }, 1, { autoLock }) { true }
+        auth.create(password)
+        autoLock = false
+        auth.refreshSessionPolicy()
+        repeat(5) {
+            now += 300_000
+            assertEquals(-1L, auth.parentRemaining())
+            auth.requireUnlocked()
+            assertEquals(-1L, auth.parentRemaining(activity = true))
+        }
+        assertTrue(auth.unlocked)
+        auth.lock()
+        assertEquals(0L, auth.parentRemaining(activity = true))
+        assertFalse(auth.unlocked)
+        auth.unlockWithDevice(true)
+        assertTrue(auth.unlocked)
+        assertEquals(-1L, auth.parentRemaining())
+        autoLock = true
+        auth.refreshSessionPolicy()
+        assertEquals(30_000L, auth.parentRemaining())
+        now += 30_000
+        assertFalse(auth.unlocked)
+    }
+
     @Test fun deviceUnlockCannotOpenAChildAccountOrAnUnconfiguredPhone() {
         var parent = true
         val auth = AdminAuth(file, { now }, 1) { parent }
         assertThrows(IllegalStateException::class.java) { auth.unlockWithDevice(true) }
         auth.create(password)
         parent = false
-        auth.roleChanged()
+        auth.refreshSessionPolicy()
         assertEquals(0L, auth.parentRemaining(activity = true))
         auth.lock()
         assertThrows(IllegalStateException::class.java) { auth.unlockWithDevice(true) }

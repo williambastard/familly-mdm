@@ -13,10 +13,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
+import java.util.concurrent.Executors
 
 internal object ChildAlerts {
     private const val CHANNEL = "child_messages"
     private const val ID = 7110
+    val reader = Executors.newSingleThreadExecutor()
 
     fun enabled(context: Context): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -28,8 +30,8 @@ internal object ChildAlerts {
 
     fun onUnlock(context: Context) {
         if (context.getSystemService(NotificationManager::class.java).activeNotifications.none { it.id == ID }) return
-        MainActivity.worker.execute {
-            val waiting = runCatching { ChildNotices(context).list().any { !it.read && it.kind == "message" } }
+        reader.execute {
+            val waiting = runCatching { ChildNotices(context).unreadSnapshot().any { it.kind == "message" } }
             if (waiting.getOrDefault(false)) Handler(Looper.getMainLooper()).post { runCatching { present(context) } }
         }
     }
@@ -55,14 +57,18 @@ internal object ChildAlerts {
                 val public = Notification.Builder(context, CHANNEL)
                     .setSmallIcon(R.drawable.ic_family).setContentTitle("Familly MDM")
                     .setContentText("Tu as une nouvelle notification.").build()
+                val privateText = ScreenTime.interactive(context)
                 val notification = Notification.Builder(context, CHANNEL)
                     .setSmallIcon(R.drawable.ic_family)
                     .setCategory(Notification.CATEGORY_MESSAGE)
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
                     .setContentIntent(PendingIntent.getActivity(context, ID, intent, PendingIntent.FLAG_IMMUTABLE))
-                    .setAutoCancel(true).setTimeoutAfter(ChildNotice.DAY)
-                    .setContentTitle(latest.title).setContentText(latest.text)
-                    .setStyle(Notification.BigTextStyle().bigText(latest.text)).build()
+                    .setAutoCancel(true)
+                    .setTimeoutAfter((latest.issued + ChildNotice.DAY - System.currentTimeMillis()).coerceAtLeast(1L))
+                    .setContentTitle(latest.title)
+                    .setContentText(if (privateText) latest.text else "Ouvre Familly pour lire la suite.")
+                    .apply { if (privateText) setStyle(Notification.BigTextStyle().bigText(latest.text)) }
+                    .build()
                 manager.notify(ID, notification)
                 if (added.any { it.kind == "message" }) present(context)
             }
@@ -100,8 +106,8 @@ class ChildMessageActivity : Activity() {
     }
 
     private fun display() {
-        MainActivity.worker.execute {
-            val messages = runCatching { ChildNotices(applicationContext).list().filter { !it.read } }
+        ChildAlerts.reader.execute {
+            val messages = runCatching { ChildNotices(applicationContext).unreadSnapshot() }
                 .getOrDefault(emptyList())
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread

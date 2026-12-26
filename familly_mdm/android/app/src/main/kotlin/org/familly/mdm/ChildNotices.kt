@@ -40,7 +40,7 @@ internal data class ChildNotice(
     fun row() = mapOf("id" to id, "issued" to issued, "text" to text, "kind" to kind, "read" to read)
 }
 
-/** Accessed only from MainActivity.worker. Keep read IDs until expiry to suppress relay retries. */
+/** All writes run on MainActivity.worker. Keep read IDs until expiry to suppress relay retries. */
 internal class ChildNotices(private val storage: FamilyStorage) {
     constructor(context: Context) : this(FamilyStorage(context, notices = true))
 
@@ -60,6 +60,10 @@ internal class ChildNotices(private val storage: FamilyStorage) {
     fun list(now: Long = System.currentTimeMillis()): List<ChildNotice> = load(now).also {
         if (it.isEmpty() && storage.enrolled) save(it)
     }
+
+    // FamilyStorage replaces its file atomically. A dialog can read a snapshot
+    // independently, without queuing behind the rest of the relay exchange.
+    fun unreadSnapshot() = load(System.currentTimeMillis()).filterNot { it.read }
 
     fun receive(incoming: List<ChildNotice>, now: Long = System.currentTimeMillis()): List<ChildNotice> {
         if (incoming.isEmpty()) return emptyList()

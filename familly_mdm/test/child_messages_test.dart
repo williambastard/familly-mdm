@@ -77,11 +77,12 @@ void main() {
           }
           return null;
         case 'sendChildMessage':
-          if (failSend)
+          if (failSend) {
             throw PlatformException(
               code: 'mdm',
               message: 'Relais indisponible.',
             );
+          }
           await send?.future;
           return null;
         case 'lock':
@@ -158,7 +159,15 @@ void main() {
   ) async {
     await start(tester, parent: true);
     await tap(tester, 'Téléphones');
-    await tap(tester, 'Envoyer un message');
+    final shortcut = find.byKey(const ValueKey(('message', 'phone2')));
+    await tester.scrollUntilVisible(
+      shortcut,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('synchronisation de l’iPhone'), findsOneWidget);
     await tap(tester, 'À table !');
     send = Completer<void>();
     await tester.tap(find.text('Envoyer'));
@@ -177,11 +186,11 @@ void main() {
       await start(tester, parent: true, single: true);
       await tap(tester, 'Envoyer un message');
       await tap(tester, 'Appelle-moi');
-      await tester.pump(const Duration(seconds: 31));
-      await tester.pumpAndSettle();
+      state['admin'] = false;
+      await changed(tester);
       expect(find.text('Appelle-moi'), findsNothing);
       expect(find.text('Envoyer un message'), findsNothing);
-      expect(calls.single.method, 'lock');
+      expect(calls, isEmpty);
       state['admin'] = true;
       state['relay'] = false;
       await changed(tester);
@@ -249,6 +258,11 @@ void main() {
       await tester.tap(find.byTooltip('Verrouiller'));
       await tester.pumpAndSettle();
       await tap(tester, 'J’ai lu');
+      await tester.scrollUntilVisible(
+        find.text('Recevoir une réponse'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tap(tester, 'Recevoir une réponse');
       notices.add({...message, 'id': 'second'});
       await changed(tester);

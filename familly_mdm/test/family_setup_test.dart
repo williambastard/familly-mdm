@@ -496,6 +496,29 @@ void main() {
     },
   );
 
+  testWidgets('Une coupure du relais ne déplace ni le code ni les groupes', (
+    tester,
+  ) async {
+    final relay = _Relay();
+    final api = FamilyApi(defaultFamilyServer, _code, transport: relay.transport);
+    final account = await api.create('Camille', []);
+    final phone = _Phone()
+      ..created = true
+      ..saved = account.save();
+    await phone.start(tester, relay, parent: true);
+    await _tap(tester, 'Téléphones');
+    final code = find.text('Code Famille');
+    final groups = find.text('Groupes enfants');
+    final before = (tester.getRect(code), tester.getRect(groups));
+    for (final offline in [true, false]) {
+      relay.unavailable = offline;
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text('Pas de réseau.'), offline ? findsOneWidget : findsNothing);
+      expect((tester.getRect(code), tester.getRect(groups)), before);
+    }
+  });
+
   testWidgets(
     'Une coupure ou une famille qui réapparaît ne remplace pas le code du parent',
     (tester) async {

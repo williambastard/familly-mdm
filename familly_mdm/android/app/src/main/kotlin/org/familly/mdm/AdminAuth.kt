@@ -19,12 +19,14 @@ class AdminAuth internal constructor(
     private val file: File,
     private val elapsed: () -> Long,
     private val boot: Int,
+    private val autoLock: () -> Boolean = { true },
     private val isParent: () -> Boolean = { false },
 ) {
     constructor(context: Context, isParent: () -> Boolean = { false }) : this(
         File(context.noBackupFilesDir, "admin.bin"),
         SystemClock::elapsedRealtime,
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
+        { context.getSharedPreferences("device", Context.MODE_PRIVATE).getBoolean("parentAutoLock", true) },
         isParent,
     )
 
@@ -44,12 +46,14 @@ class AdminAuth internal constructor(
     fun parentRemaining(activity: Boolean = false): Long {
         val now = elapsed()
         if (!parentSession || now >= expiresAt) return 0
+        // -1 is an open session with manual locking. It is never persisted.
+        if (expiresAt == Long.MAX_VALUE) return -1
         if (activity) expiresAt = now + PARENT_IDLE_MS
         return expiresAt - now
     }
 
     @Synchronized
-    fun roleChanged() {
+    fun refreshSessionPolicy() {
         requireUnlocked()
         open(generation)
     }
@@ -111,7 +115,11 @@ class AdminAuth internal constructor(
         // A lock during the slow derivation must win, including after a quick resume.
         checkGeneration(start)
         parentSession = isParent()
-        expiresAt = elapsed() + if (parentSession) PARENT_IDLE_MS else CHILD_ADMIN_MS
+        expiresAt = when {
+            !parentSession -> elapsed() + CHILD_ADMIN_MS
+            autoLock() -> elapsed() + PARENT_IDLE_MS
+            else -> Long.MAX_VALUE
+        }
     }
 
     private data class Account(

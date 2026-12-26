@@ -75,6 +75,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Timer? refresh;
   Timer? session;
   static const parentIdle = Duration(seconds: 30);
+  bool get parentAutoLock => state?['parentIdleMs'] != -1;
+  Duration? lastMove;
   TextEditingController? focusedInput;
   OverlayEntry? privacyCover;
   int activityID = 0;
@@ -243,11 +245,22 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   // Pointer routes also see dialogs and scanner screens above FamilyHome.
   void trackPointer(PointerEvent event) {
+    // Sample long drags without sending a platform message on every frame.
+    // Always count the final release, even on a short swipe.
+    if (event is PointerMoveEvent || event is PointerPanZoomUpdateEvent) {
+      final previous = lastMove;
+      if (previous != null &&
+          event.timeStamp - previous < const Duration(milliseconds: 200)) {
+        return;
+      }
+      lastMove = event.timeStamp;
+    }
     if (event is PointerDownEvent ||
         event is PointerMoveEvent ||
         event is PointerUpEvent ||
         event is PointerSignalEvent ||
-        event is PointerPanZoomUpdateEvent) {
+        event is PointerPanZoomUpdateEvent ||
+        event is PointerPanZoomEndEvent) {
       parentInput();
     }
   }
@@ -274,6 +287,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (!mounted ||
         !admin ||
         !parent ||
+        !parentAutoLock ||
         privacyCover != null ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
@@ -296,7 +310,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       // If the system cannot confirm the session, keep the account locked.
     }
     if (!active(started) || !admin || !parent || id != activityID) return;
-    if (remaining == null || remaining <= 0) {
+    if (remaining == -1) {
+      session?.cancel();
+      session = null;
+    } else if (remaining == null || remaining <= 0) {
       await lock();
     } else if (!activity || remaining < parentIdle.inMilliseconds) {
       armSession(Duration(milliseconds: remaining));
@@ -494,10 +511,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       if (admin && result['admin'] != true) conceal();
       final opening = !admin || parent != (result['parent'] == true);
+      final policyChanged = parentAutoLock != (result['parentIdleMs'] != -1);
       // Compose the first unlocked frame with the local family already present.
       // Waiting for the network here would make offline access impossible.
-      final readLocalFamily = result['admin'] == true &&
-          result['familySupported'] == true && !familyLoaded;
+      final readLocalFamily =
+          result['admin'] == true &&
+          result['familySupported'] == true &&
+          !familyLoaded;
       if (readLocalFamily) {
         if (familyReading) return;
         await readFamily(started, asParent: result['parent'] == true);
@@ -510,13 +530,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
-      if (admin && (opening || session == null)) {
-        final remaining = result['parentIdleMs'] as int?;
-        armSession(
-          parent
-              ? Duration(milliseconds: remaining ?? parentIdle.inMilliseconds)
-              : const Duration(minutes: 2),
-        );
+      if (admin && (opening || policyChanged || session == null)) {
+        if (policyChanged) activityID++;
+        if (parent && !parentAutoLock) {
+          session?.cancel();
+          session = null;
+        } else if (parent) {
+          final ms = result['parentIdleMs'] as int?;
+          armSession(Duration(milliseconds: ms ?? parentIdle.inMilliseconds));
+        } else {
+          armSession(const Duration(minutes: 2));
+        }
       }
       if (readLocalFamily && family != null) unawaited(refreshFamily());
       if (!mounted || epoch != started) return;
@@ -568,7 +592,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       final result = await channel.invokeMethod<Object?>(method, args);
       if (!current()) return;
       if (method == 'relay' || method == 'setSyncSeconds') stopSubscriptions();
-      if (method == 'change') {
+      if (method == 'change' && (!parent || parentAutoLock)) {
         armSession(parent ? parentIdle : const Duration(minutes: 2));
       }
       if (method == 'unlockDevice' && result != true) return;
@@ -1484,8 +1508,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         granted == true ? 'Notifications activées.' : 'Tu peux toujours lire les messages dans Familly. Pour les alertes, vérifie les réglages de notifications du téléphone.',
       );
     } on PlatformException catch (error) {
-      if (active(started))
+      if (active(started)) {
         notify(error.message ?? 'Notifications indisponibles.');
+      }
     }
   }
 
@@ -1495,8 +1520,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         showingNotices ||
         busy ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-        ModalRoute.isCurrentOf(context) != true)
+        ModalRoute.isCurrentOf(context) != true) {
       return;
+    }
     final items = history
         ? notices
         : notices
@@ -1524,8 +1550,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (active(started)) await load();
       }
     } on PlatformException {
-      if (active(started))
+      if (active(started)) {
         notify('Lecture non enregistrée. Tu peux rouvrir tes notifications.');
+      }
     } finally {
       if (mounted) setState(() => showingNotices = false);
     }
@@ -1650,19 +1677,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (parent &&
           admin &&
           family?.approved == true &&
-          (children.isEmpty ||
-              family!.pending.isNotEmpty ||
-              familyError != null))
+          (children.isEmpty || family!.pending.isNotEmpty || familyMissing))
         option(
           family!.pending.isEmpty
               ? 'Ma famille'
               : 'Appareils à valider · ${family!.pending.length}',
           Icons.family_restroom_rounded,
           () => setState(() => tab = 1),
-          familyError?.message ??
-              (family!.pending.isEmpty
-                  ? 'Afficher le code Famille et créer un groupe enfant.'
-                  : 'Vérifiez les nouveaux téléphones.'),
+          familyMissing
+              ? familyError!.message
+              : family!.pending.isEmpty
+              ? 'Afficher le code Famille et créer un groupe enfant.'
+              : 'Vérifiez les nouveaux téléphones.',
         ),
       if (parent && admin && familyLoaded && family == null)
         ...familySetupOptions
@@ -1907,6 +1933,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 child: SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
+                    key: ValueKey(('message', child['channel'])),
                     onPressed: () => composeMessage(child['channel'] as String),
                     icon: const Icon(
                       Icons.chat_bubble_outline_rounded,
@@ -2277,6 +2304,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               : null,
         ),
       ),
+    if (parent && state?['parentIdleMs'] is int)
+      Panel(
+        child: SwitchListTile(
+          title: const Text('Verrouillage automatique'),
+          subtitle: const Text(
+            'Après 30 secondes d’inactivité, même en arrière-plan. '
+            'Si vous désactivez cette option, utilisez le cadenas ou fermez complètement l’application.',
+          ),
+          value: parentAutoLock,
+          onChanged: (enabled) => execute('setParentAutoLock', {'enabled': enabled}),
+        ),
+      ),
     option('Changer le mot de passe', Icons.password_rounded, changePassword),
     if (!parent)
       option('Effacer l’historique', Icons.delete_outline, () async {
@@ -2297,7 +2336,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       Icons.lock_outline,
       lock,
       parent
-          ? 'Verrouillage après 30 secondes d’inactivité, même en arrière-plan.'
+          ? 'Fermer immédiatement la session parent.'
           : 'Verrouillage automatique après deux minutes ou en quittant l’application.',
     ),
   ];

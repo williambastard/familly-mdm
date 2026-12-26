@@ -244,9 +244,7 @@ extension _FamilyManagement on _FamilyHomeState {
       if (creation != null) {
         await _FamilyHomeState.channel.invokeMethod<void>('create', creation);
         if (!active(started)) return;
-        armSession(
-          isParent ? _FamilyHomeState.parentIdle : const Duration(minutes: 2),
-        );
+        if (!isParent) armSession(const Duration(minutes: 2));
       }
       final child = isParent ? null : (await _familyDevices()).single;
       final account =
@@ -568,9 +566,14 @@ extension _FamilyManagement on _FamilyHomeState {
     if (!supportsFamily || !admin) return [];
     final account = family;
     final r = roster;
+    // Keep an intermittent relay error inside the existing code tile. Inserting
+    // a banner above it moves every action whenever connectivity changes.
+    final inlineError = parent && account?.approved == true && !familyMissing
+        ? familyError?.message
+        : null;
     return [
       const SectionTitle('Ma famille'),
-      if (familyError != null)
+      if (familyError != null && inlineError == null)
         Panel(
           child: ListTile(
             leading: const Icon(Icons.cloud_off_outlined),
@@ -633,14 +636,29 @@ extension _FamilyManagement on _FamilyHomeState {
               color: forest,
             ),
             title: Text(familyMissing ? 'Ancien code Famille' : 'Code Famille'),
-            subtitle: Text(
-              r == null
-                  ? 'Chargement des appareils…'
-                  : 'Parents · ${r.parents.values.join(' · ')}',
+            subtitle: IndexedStack(
+              index: inlineError == null ? 0 : 1,
+              alignment: AlignmentDirectional.centerStart,
+              children: [
+                Text(
+                  r == null
+                      ? 'Chargement des appareils…'
+                      : 'Parents · ${r.parents.values.join(' · ')}',
+                ),
+                if (inlineError != null)
+                  Tooltip(
+                    message: inlineError,
+                    child: Text(
+                      inlineError,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
             ),
             onTap: showFamilyCode,
             trailing: IconButton(
-              icon: const Icon(Icons.sync),
+              icon: Icon(inlineError == null ? Icons.sync : Icons.cloud_off_outlined),
               tooltip: 'Actualiser la famille',
               onPressed: familyRefreshing
                   ? null

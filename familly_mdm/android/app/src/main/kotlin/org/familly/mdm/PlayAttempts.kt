@@ -86,6 +86,7 @@ class PlayAttemptService : AccessibilityService() {
 class PlaySyncJob : JobService() {
     companion object {
         private const val JOB_ID = 7104
+        private const val CHILD_ALERTS_JOB_ID = 7111
         private val network = Executors.newSingleThreadExecutor()
         private val main = Handler(Looper.getMainLooper())
         private var watching = false
@@ -98,6 +99,10 @@ class PlaySyncJob : JobService() {
         private fun pending(context: Context, remote: RemoteApprovals) =
             remote.linked && remote.relay.configured && ScreenTime.managed(context) &&
                 FamilyPolicy(context).enabled && ApkQueue(context).list().any { it["status"] == "pending" }
+
+        // A limited child has no screen-time service to listen while Familly is closed.
+        private fun limitedAlerts(context: Context, remote: RemoteApprovals) =
+            remote.linked && remote.relay.configured && !ScreenTime.managed(context) && ChildAlerts.enabled(context)
 
         // Wait off the policy worker. A missed signal is recovered from the mailbox
         // version, which advances here only once all commands were processed.
@@ -153,6 +158,19 @@ class PlaySyncJob : JobService() {
         fun refresh(context: Context, immediate: Boolean = false) {
             val remote = RemoteApprovals(context)
             watch(context, remote)
+            runCatching {
+                val scheduler = context.getSystemService(JobScheduler::class.java)
+                val scheduled = scheduler.getPendingJob(CHILD_ALERTS_JOB_ID) != null
+                if (!limitedAlerts(context, remote)) {
+                    if (scheduled) scheduler.cancel(CHILD_ALERTS_JOB_ID)
+                } else if (!scheduled) {
+                    scheduler.schedule(JobInfo.Builder(CHILD_ALERTS_JOB_ID, ComponentName(context, PlaySyncJob::class.java))
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                        .setPeriodic(15 * 60_000L)
+                        .setPersisted(true)
+                        .build())
+                }
+            }
             if (!pending(context, remote)) return
             runCatching {
                 val scheduler = context.getSystemService(JobScheduler::class.java)
@@ -176,7 +194,13 @@ class PlaySyncJob : JobService() {
         MainActivity.worker.execute {
             val context = applicationContext
             val remote = RemoteApprovals(context)
-            val retry = runCatching {
+            val retry = if (params.jobId == CHILD_ALERTS_JOB_ID) {
+                runCatching {
+                    if (limitedAlerts(context, remote)) remote.syncChild(requestsOnly = true)
+                    else context.getSystemService(JobScheduler::class.java).cancel(CHILD_ALERTS_JOB_ID)
+                }
+                false
+            } else runCatching {
                 if (pending(context, remote)) {
                     watch(context, remote)
                     remote.syncChild(requestsOnly = true)

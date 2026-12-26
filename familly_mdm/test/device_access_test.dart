@@ -202,7 +202,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Annuler ou quitter la session ne transmet aucune commande', (
+  testWidgets('Un changement d’application ne valide aucune commande', (
     tester,
   ) async {
     await start(tester);
@@ -211,7 +211,7 @@ void main() {
     await tap(tester, 'Annuler');
     await tap(tester, 'Bloquer l’accès');
     await tap(tester, 'Téléphone 1');
-    // Hidden apps do not render the dialog's dismissal until frames resume.
+    // A quick switch preserves the confirmation and still requires a choice.
     for (final status in [
       AppLifecycleState.inactive,
       AppLifecycleState.hidden,
@@ -223,6 +223,9 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(status);
     }
     await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(commands, isEmpty);
+    await tap(tester, 'Annuler');
     expect(find.byType(AlertDialog), findsNothing);
     expect(commands, isEmpty);
   });

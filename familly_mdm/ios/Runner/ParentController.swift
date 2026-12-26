@@ -65,8 +65,13 @@ final class ParentController {
   private func open(_ newSession: ParentStore.Session) {
     session = newSession
     deviceUnlock = newSession.deviceUnlock
-    expiresAt = uptime() + (child == nil ? parentIdle : 120)
     expiry?.cancel()
+    if child == nil && newSession.data.parentAutoLock == false {
+      expiresAt = .infinity
+      expiry = nil
+      return
+    }
+    expiresAt = uptime() + (child == nil ? parentIdle : 120)
     expiry = Task { [weak self] in
       while !Task.isCancelled, let remaining = self?.remaining {
         guard remaining > 0 else { self?.lock(); return }
@@ -79,6 +84,7 @@ final class ParentController {
 
   func parentRemaining(activity: Bool = false) -> Int {
     guard child == nil, current != nil else { return 0 }
+    if expiresAt == .infinity { return -1 }
     if activity { expiresAt = uptime() + parentIdle }
     return max(0, Int(ceil(remaining * 1000)))
   }
@@ -248,6 +254,12 @@ final class ParentController {
 
     var next = try requireSession(started)
     switch method {
+    case "setParentAutoLock":
+      guard let enabled = arguments["enabled"] as? Bool else { throw ParentError("Choix manquant.") }
+      next.data.parentAutoLock = enabled
+      try store.save(next)
+      open(next)
+      return nil
     case "setDeviceUnlock":
       guard let enabled = arguments["enabled"] as? Bool else { throw ParentError("Choix manquant.") }
       try store.setDeviceUnlock(enabled, session: &next)
@@ -259,6 +271,7 @@ final class ParentController {
         throw ParentError("Retirez les téléphones associés avant de changer de mode.")
       }
       let device = next.data.archivedChild ?? ChildDevice()
+      next.data.parentAutoLock = nil
       if next.deviceUnlock {
         try store.removeDeviceKey(next)
         next.deviceUnlock = false

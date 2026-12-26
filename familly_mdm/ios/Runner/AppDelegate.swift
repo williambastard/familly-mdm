@@ -43,6 +43,11 @@ import UserNotifications
     super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
   }
 
+  override func applicationWillTerminate(_ application: UIApplication) {
+    lockParent()
+    super.applicationWillTerminate(application)
+  }
+
   override func userNotificationCenter(
     _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
@@ -75,7 +80,7 @@ import UserNotifications
 
   @objc private func background() {
     scheduleChildAlerts()
-    if parent.parentRemaining() > 0 {
+    if parent.parentRemaining() != 0 {
       parent.suspendReads()
     } else {
       lockParent()

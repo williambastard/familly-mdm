@@ -98,7 +98,7 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
-  func testParentIdleTimeOnlyResetsOnInput() async throws {
+  func testParentIdleTimeOnlyResetsOnInputByDefault() async throws {
     var now: TimeInterval = 10
     let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
     _ = try await control.handle("create", ["password": password, "parent": true])
@@ -111,11 +111,37 @@ final class RunnerTests: XCTestCase {
     now += 30
     XCTAssertEqual(control.parentRemaining(activity: true), 0)
     XCTAssertEqual(control.state()["admin"] as? Bool, false)
+  }
+
+  @MainActor
+  func testParentSessionStaysOpenUntilExplicitLock() async throws {
+    var now: TimeInterval = 10
+    let control = ParentController(store: ParentStore(directory: directory), uptime: { now })
+    _ = try await control.handle("create", ["password": password, "parent": true])
+    _ = try await control.handle("setParentAutoLock", ["enabled": false])
+    for _ in 0..<5 {
+      now += 300
+      control.suspendReads()
+      XCTAssertEqual(control.state()["parentIdleMs"] as? Int, -1)
+      XCTAssertEqual(control.parentRemaining(activity: true), -1)
+    }
+    XCTAssertEqual(control.parentRemaining(activity: true), -1)
+    XCTAssertEqual(control.state()["admin"] as? Bool, true)
+    control.lock()
+    XCTAssertEqual(control.parentRemaining(activity: true), 0)
+    XCTAssertEqual(control.state()["admin"] as? Bool, false)
     do {
       _ = try await control.handle("unlockDevice", [:])
       XCTFail("Device unlock must be explicitly enabled by an authenticated parent")
     } catch is ParentError {}
-    XCTAssertEqual(control.state()["admin"] as? Bool, false)
+    let reopened = ParentController(store: ParentStore(directory: directory), uptime: { now })
+    XCTAssertEqual(reopened.parentRemaining(), 0)
+    _ = try await reopened.handle("unlock", ["password": password])
+    XCTAssertEqual(reopened.parentRemaining(), -1)
+    _ = try await reopened.handle("setParentAutoLock", ["enabled": true])
+    XCTAssertEqual(reopened.parentRemaining(), 30_000)
+    now += 30
+    XCTAssertEqual(reopened.parentRemaining(), 0)
   }
 
   @MainActor
@@ -135,7 +161,7 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
-  func testParentRoleAndAutomaticLock() async throws {
+  func testParentRoleStaysOpenUntilManualLock() async throws {
     var now: TimeInterval = 10
     let device = TestPushDevice()
     device.denied = true
@@ -150,6 +176,10 @@ final class RunnerTests: XCTestCase {
     ])
     _ = try await control.handle("addChild", child)
     now += 120
+    XCTAssertEqual(control.state()["admin"] as? Bool, true)
+    XCTAssertEqual(control.state()["server"] as? String, "https://relay.example")
+    XCTAssertEqual((control.state()["children"] as? [[String: Any]])?.count, 1)
+    control.lock()
     XCTAssertEqual(control.state()["admin"] as? Bool, false)
     XCTAssertEqual(control.state()["server"] as? String, "")
     XCTAssertEqual(control.state()["children"] as? [[String: String]], [])

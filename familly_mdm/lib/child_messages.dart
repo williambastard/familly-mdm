@@ -39,8 +39,9 @@ class _MessageComposerState extends State<MessageComposer> {
   Future<void> send() async {
     final channel = recipient;
     final text = input.text.trim();
-    if (channel == null || text.isEmpty || text.runes.length > 280 || sending)
+    if (channel == null || text.isEmpty || text.runes.length > 280 || sending) {
       return;
+    }
     FocusScope.of(context).unfocus();
     setState(() {
       sending = true;
@@ -48,7 +49,9 @@ class _MessageComposerState extends State<MessageComposer> {
     });
     try {
       await widget.onSend(channel, text);
-      if (mounted) Navigator.pop(context, channel);
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context, channel);
+      }
     } on PlatformException catch (e) {
       if (mounted) {
         setState(() {
@@ -115,7 +118,7 @@ class _MessageComposerState extends State<MessageComposer> {
               Text(
                 selected?['platform'] == 'ios'
                     ? 'Le message apparaîtra dans Familly dès la prochaine synchronisation de l’iPhone.'
-                    : 'Une fenêtre s’affichera sur le téléphone à la réception du message.',
+                    : 'Le message apparaîtra à l’écran dès que le téléphone le recevra.',
               ),
               space,
               TextField(
