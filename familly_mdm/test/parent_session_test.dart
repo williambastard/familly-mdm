@@ -86,6 +86,8 @@ void main() {
       await tester.scrollUntilVisible(target, 240);
     }
     await tester.ensureVisible(target);
+    // Let the list lay out the scrolled item above the navigation bar.
+    await tester.pump();
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
