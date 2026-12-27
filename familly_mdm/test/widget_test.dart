@@ -764,6 +764,28 @@ void main() {
     expect(find.text('Demander une application'), findsOneWidget);
   });
 
+  testWidgets(
+    'Familly Parent ouvre directement le compte parent et garde ce rôle',
+    (tester) async {
+      final phone = _Phone(configured: false, owner: false);
+      phone.state['parentOnly'] = true;
+      await phone.start(tester);
+      expect(find.text('Familly Parent'), findsOneWidget);
+      expect(find.text('À qui est ce téléphone ?'), findsNothing);
+      expect(find.text('Enfant'), findsNothing);
+      expect(find.text('Nettoyer ce téléphone'), findsNothing);
+      await _create(tester);
+      expect(phone.actions.single.arguments, {
+        'password': _password,
+        'parent': true,
+      });
+      expect(find.text('Associer un téléphone'), findsOneWidget);
+      await _tap(tester, 'Réglages');
+      expect(find.text('Passer en mode Enfant'), findsNothing);
+      expect(find.text('Ce téléphone'), findsNothing);
+    },
+  );
+
   testWidgets('Le mode parent est accessible sur un téléphone non géré', (
     tester,
   ) async {

@@ -68,6 +68,7 @@ class AutomaticUpdatesTile extends StatelessWidget {
 class AppUpdatePanel extends StatelessWidget {
   const AppUpdatePanel({
     super.key,
+    required this.appName,
     required this.version,
     required this.status,
     required this.owner,
@@ -77,6 +78,7 @@ class AppUpdatePanel extends StatelessWidget {
     required this.onCheck,
   });
 
+  final String appName;
   final String version;
   final RowData status;
   final bool owner;
@@ -92,7 +94,7 @@ class AppUpdatePanel extends StatelessWidget {
     return Panel(
       child: ListTile(
         leading: const Icon(Icons.system_update, color: forest),
-        title: Text('Familly MDM $version'),
+        title: Text('$appName $version'),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -112,7 +114,7 @@ class AppUpdatePanel extends StatelessWidget {
               if (status['failed'] != true)
                 Text(
                   available.isEmpty
-                      ? 'Familly MDM est à jour.'
+                      ? '$appName est à jour.'
                       : 'Mise à jour disponible · $available',
                   style: const TextStyle(
                     color: forest,

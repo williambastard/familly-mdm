@@ -15,11 +15,19 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 | Android d’organisation, Managed Google Play | Installation automatique après accord à distance. Android Device Policy assure la gestion. Les fonctions qui exigent que Familly soit propriétaire de l’appareil restent indisponibles. |
 | Enfant, gestion complète | Enrôlement *Device Owner* à la configuration par QR, ou par ADB sur un appareil de test éligible. Nettoyage initial, temps d’écran, appels autorisés pendant la pause, exercices, installation contrôlée et suspension des applications. |
 | Enfant, installation ordinaire | Mode limité aux messages, aux demandes et aux refus. Aucun nettoyage, verrouillage du téléphone ou contrôle des installations. |
-| Parent sur Android | [Télécharger l’APK](https://mdm.corevault.fr/familly-mdm.apk) et choisir **Parent** au premier lancement. Le même APK sert aux deux rôles. |
+| Parent sur Android | Sur la [page de téléchargement](https://mdm.corevault.fr/), choisissez **APK Parent** pour une première installation. Familly Parent ouvre directement l’espace parent. |
 | Parent sur iPhone | Sur un Mac, [télécharger Familly MDM](https://mdm.corevault.fr/#iphone) pour un iPhone enregistré ou compiler le projet avec Xcode. Choisir **Parent** au premier lancement. |
 | Enfant sur iPhone | Installer la même application, puis choisir **Enfant**. Les messages, les demandes App Store et les décisions du parent sont disponibles en mode limité. |
 
 Pour l’Android de l’enfant, suivez [le guide de provisionnement](docs/provisionnement.md). Un téléphone déjà utilisé peut nécessiter une réinitialisation. Sauvegardez vos données avant toute réinitialisation. Seul le parent doit effectuer le premier lancement et définir le mot de passe. Il n’existe pas de récupération du mot de passe par courriel.
+
+## Installer Familly Parent sur Android
+
+Ouvrez `familly-parent.apk` sur le téléphone du parent. Vérifiez le nom **Familly Parent**, créez votre mot de passe puis choisissez **Créer un code Famille** ou **J’ai déjà un code**. Le QR d’inscription Android reste réservé au téléphone de l’enfant.
+
+Si Google Play Protect affiche **Appli bloquée pour protéger votre appareil**, gardez la protection activée et interrompez l’installation. [Google explique ce blocage](https://developers.google.com/android/play-protect/warning-dev-guidance?hl=fr) pour certaines applications téléchargées sur Internet qui déclarent un service d’accessibilité. L’APK Familly MDM inclut ce service pour signaler les tentatives d’installation de l’enfant. Familly Parent n’inclut dans son manifeste ni ce service ni les composants d’administration de l’appareil.
+
+**Vous utilisez déjà Familly MDM en mode Parent ?** Pour une mise à jour qui conserve le compte local, gardez le même APK `familly-mdm.apk`. Familly Parent est une application distincte. Pour passer à celle-ci, rejoignez la famille avec le code existant et validez le nouveau parent depuis l’ancien espace parent. Vérifiez que vous retrouvez les appareils avant de retirer l’ancienne application.
 
 ## Déverrouiller le téléphone parent
 
@@ -56,7 +64,7 @@ L’association utilise un registre chiffré. Le code Famille permet de présent
 
 ### Le téléphone du parent affiche « Demander une application »
 
-La même application propose les deux rôles sur Android et iPhone. Une mise à jour conserve le rôle déjà enregistré. Si l’écran indique **Mode limité** sur votre propre téléphone, ouvrez **Espace parent**, saisissez le mot de passe local, puis choisissez **Réglages → Passer en mode Parent → Confirmer**. Vous conservez le mot de passe et voyez **Associer un téléphone**. Les anciennes demandes locales restent sur l’appareil et ne sont plus affichées.
+Familly MDM propose les deux rôles sur Android et iPhone. Familly Parent sur Android est réservé au parent. Une mise à jour conserve le rôle déjà enregistré. Si l’écran indique **Mode limité** sur votre propre téléphone, ouvrez **Espace parent**, saisissez le mot de passe local, puis choisissez **Réglages → Passer en mode Parent → Confirmer**. Vous conservez le mot de passe et voyez **Associer un téléphone**. Les anciennes demandes locales restent sur l’appareil et ne sont plus affichées.
 
 Si l’application signale des demandes en cours, terminez-les avant de changer de rôle. Si vous avez généré un code d’association sur ce téléphone par erreur, utilisez **Réglages → Révoquer le code** sur ce téléphone uniquement. Ne révoquez pas le code de l’enfant.
 
@@ -333,6 +341,14 @@ Pour préparer localement une mise à jour compatible avec [la diffusion Coolify
 ```sh
 FAMILLY_UPDATE_ORIGIN=https://mdm.corevault.fr \
   flutter build apk --release --build-number="$(($(date +%s) - 1577836800))"
+```
+
+Pour **Familly Parent sur Android**, préparez les fichiers Flutter puis compilez le paquet `org.familly.mdm.parent`. Le résultat signé est `build/app-parent/outputs/apk/release/app-release.apk`. Pour proposer la vérification des mises à jour, définissez `FAMILLY_UPDATE_ORIGIN` pour Gradle sur une origine qui publie `/version-parent.json`.
+
+```sh
+flutter build apk --release --config-only --build-number="$(($(date +%s) - 1577836800))"
+(cd android && ./gradlew :app:assembleRelease -PfamillyParentOnly=true \
+  -Ptarget-platform=android-arm,android-arm64,android-x64 -Ptree-shake-icons=true)
 ```
 
 Pour **Familly MDM sur iPhone**, Xcode utilise la signature automatique avec une identité **Apple Development** de l’équipe configurée pour `org.familly.mdm.parent`. Sur le Mac connecté au compte développeur, lancez la commande suivante pour générer l’IPA dans `build/ios/ipa/`. Seuls les appareils enregistrés dans le [profil de développement Apple](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) peuvent installer cette version.

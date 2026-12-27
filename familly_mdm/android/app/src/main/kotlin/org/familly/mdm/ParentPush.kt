@@ -21,6 +21,7 @@ internal class ParentPush(private val context: Context) {
     }
 
     private val prefs = context.getSharedPreferences("parent_push", Context.MODE_PRIVATE)
+    private val appName get() = context.applicationInfo.loadLabel(context.packageManager)
     private val notifications get() = context.getSystemService(NotificationManager::class.java)
     private val relay = FamilyRelay(context)
     private val subscribed get() = prefs.getStringSet("channels", emptySet<String>()).orEmpty()
@@ -33,7 +34,7 @@ internal class ParentPush(private val context: Context) {
 
     private fun unavailable(): String? = when {
         !relay.configured -> "Configurez le relais pour recevoir les notifications."
-        !allowed -> "Autorisez les notifications de Familly MDM dans les réglages Android."
+        !allowed -> "Autorisez les notifications de $appName dans les réglages Android."
         else -> null
     }
 
@@ -123,7 +124,7 @@ internal class ParentPush(private val context: Context) {
                     val notification = Notification.Builder(context, CHANNEL)
                         .setSmallIcon(R.drawable.ic_request)
                         .setContentTitle("Demande d’installation")
-                        .setContentText("Ouvrez Familly MDM pour accepter ou refuser.")
+                        .setContentText("Ouvrez $appName pour accepter ou refuser.")
                         .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
                         .setAutoCancel(true).build()
                     notifications.notify(7102, notification)

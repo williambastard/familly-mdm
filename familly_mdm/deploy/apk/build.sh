@@ -14,8 +14,10 @@ flutter test --no-pub
 flutter build apk --release --config-only --no-pub --build-number="$version_code"
 (
     cd android
-    ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease \
-        -PfamillyIsolatedBuild=true -Ptarget-platform=android-arm,android-arm64,android-x64 -Ptree-shake-icons=true
+    flags=(--no-daemon -PfamillyIsolatedBuild=true -Ptarget-platform=android-arm,android-arm64,android-x64 -Ptree-shake-icons=true)
+    ./gradlew "${flags[@]}" :app:testDebugUnitTest :app:assembleRelease
+    ./gradlew "${flags[@]}" -PfamillyParentOnly=true :app:assembleRelease
 )
 test -s build/app/outputs/apk/release/app-release-unsigned.apk
+test -s build/app-parent/outputs/apk/release/app-release-unsigned.apk
 printf '%s\n' "$version_code" > build/version-code.txt

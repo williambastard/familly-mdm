@@ -1,6 +1,6 @@
 # Publier Familly MDM avec Coolify
 
-Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm`. Coolify compile Flutter, exécute les tests, signe l’APK et redéploie Caddy et le relais familial dans la même application. Le téléphone de l’enfant vérifie lui-même les mises à jour. Le relais conserve son registre et ses alertes dans le volume SQLite de l’application.
+Le dépôt utilise la branche `main` pour diffuser le gestionnaire Android `org.familly.mdm` et l’application parent `org.familly.mdm.parent`. Coolify compile Flutter, exécute les tests, signe les deux APK et redéploie Caddy et le relais familial dans la même application. Le téléphone de l’enfant vérifie lui-même les mises à jour. Le relais conserve son registre et ses alertes dans le volume SQLite de l’application.
 
 ## Publication sur chaque push
 
@@ -20,7 +20,7 @@ L’application `familly-mdm-apk` du projet `mdm`, environnement `production`, u
 | Dockerfile Location | `/Dockerfile` |
 | Domaine | `https://mdm.corevault.fr` |
 | Port interne | `8080` |
-| Contrôle de santé | Intégré au Dockerfile, vérifie `/`, `/version.json` et une route du relais via Caddy |
+| Contrôle de santé | Intégré au Dockerfile, vérifie `/`, `/version.json`, `/version-parent.json` et une route du relais via Caddy |
 | Auto deploy | [Deploy on push (webhooks)](https://coolify.io/docs/applications/sources/github/auto-deploy) |
 | Preview deployments | Désactivés |
 | Build secrets | Docker BuildKit secrets |
@@ -43,7 +43,7 @@ Conservez une sauvegarde chiffrée hors du dépôt du fichier PKCS#12 et du mot 
 2. Verrouillez la variable de production avec **Lock**, puis remplacez sa valeur par le secret dans **Production** uniquement.
 3. Vérifiez que la prévisualisation conserve `DISABLED` et que la valeur de production est masquée.
 
-Dans Docker, `deploy/apk/build.sh` compile un APK intermédiaire sans clé avec `-PfamillyIsolatedBuild=true`. Une étape sans réseau décode la clé dans un système de fichiers temporaire, signe l’APK et vérifie le certificat avant publication. Pour [signer localement avec Gradle](../README.md#construire-et-vérifier), utilisez le fichier PKCS#12 et son mot de passe hors du dépôt.
+Dans Docker, `deploy/apk/build.sh` compile les deux APK sans clé avec `-PfamillyIsolatedBuild=true`. La compilation de Familly Parent ajoute `-PfamillyParentOnly=true` et utilise son propre manifeste. Une étape sans réseau décode la clé dans un système de fichiers temporaire, signe les deux APK, vérifie leur identité et contrôle les autorisations du manifeste final de Familly Parent avant publication. Pour [signer localement avec Gradle](../README.md#construire-et-vérifier), utilisez le fichier PKCS#12 et son mot de passe hors du dépôt.
 
 ## Relais et notifications
 
@@ -100,7 +100,7 @@ Interrogez une route valide sans jeton, avec un canal fictif.
 curl -sS -o /dev/null -w '%{http_code}\n' https://mdm.corevault.fr/v1/00000000000000000000000000000000/requests
 ```
 
-Le résultat attendu est `401`. Le chemin incomplet `/v1/` renvoie `404`. En cas de `502`, vérifiez les journaux de démarrage, la valeur de `FAMILLY_RELAY_UPSTREAM` et les droits d’écriture dans `/var/lib/sqlite`. Dans le terminal du conteneur, `python -EBs /app/healthcheck.py` contrôle la page, le manifeste Android et le relais. En cas de réponse `503` lors de l’inscription au push Apple, contrôlez la configuration APNs.
+Le résultat attendu est `401`. Le chemin incomplet `/v1/` renvoie `404`. En cas de `502`, vérifiez les journaux de démarrage, la valeur de `FAMILLY_RELAY_UPSTREAM` et les droits d’écriture dans `/var/lib/sqlite`. Dans le terminal du conteneur, `python -EBs /app/healthcheck.py` contrôle la page, les deux manifestes Android et le relais. En cas de réponse `503` lors de l’inscription au push Apple, contrôlez la configuration APNs.
 
 ## Diffuser Familly MDM sur iPhone
 
@@ -124,17 +124,17 @@ Le serveur Linux construit l’APK. L’IPA de **Familly MDM** est exportée sé
 
 Après activation du domaine, ouvrez [la page de téléchargement](https://mdm.corevault.fr/).
 
-- **Parent sur Android** — Téléchargez [l’APK](https://mdm.corevault.fr/familly-mdm.apk), installez-le normalement et choisissez **Parent**. Les mises à jour se font manuellement avec le même lien.
+- **Parent sur Android** — Téléchargez [Familly Parent](https://mdm.corevault.fr/familly-parent.apk). Cette application vérifie les versions dans `/version-parent.json`. Les mises à jour restent manuelles. Pour mettre à jour une installation existante de [Familly MDM](https://mdm.corevault.fr/familly-mdm.apk), utilisez le même paquet afin de conserver les associations. Le [guide parent](../README.md#installer-familly-parent-sur-android) explique le changement d’application.
 - **iPhone** — Sur le Mac, suivez les [instructions de Familly MDM](../README.md#utiliser-familly-mdm-sur-iphone). Choisissez **Parent** ou **Enfant** au premier lancement. Le mode Enfant permet les demandes App Store et ne verrouille pas le système.
 - **Android enfant entièrement géré** — Utilisez le [QR d’inscription](https://mdm.corevault.fr/provision.png) de la version courante sur un appareil neuf ou déjà réinitialisé. Suivez le [guide de provisionnement](provisionnement.md). Une réinitialisation efface les données. Sauvegardez-les avant toute opération. Vérifiez **Accord parental requis** après la création du compte.
 
-Le QR change avec le fichier signé. Il vise le nom versionné servi par la publication courante. Après un déploiement, rechargez la page avant de scanner le QR. Les téléphones déjà inscrits n’ont pas à le scanner de nouveau.
+Le QR vise exclusivement Familly MDM et change avec le fichier signé. Il vise le nom versionné servi par la publication courante. Après un déploiement, rechargez la page avant de scanner le QR. Les téléphones déjà inscrits n’ont pas à le scanner de nouveau.
 
 Les anciennes versions sans mécanisme de mise à jour nécessitent une première installation supervisée avec la même signature. Un APK de débogage ne peut pas être remplacé directement par la version de diffusion. Testez d’abord sur un appareil dédié. Le retrait du gestionnaire peut nécessiter une réinitialisation.
 
 ## Fonctionnement des mises à jour
 
-Le [hook Git de version](../README.md#version-automatique) augmente la version dans `pubspec.yaml` au moment du commit. Coolify reprend le nom visible avant le `+` pour l’APK, la page de téléchargement et `version.json`. Pour les mises à jour Android, la compilation remplace le numéro après le `+` par un `versionCode` calculé en secondes UTC depuis le 1er janvier 2020. Gardez une horloge synchronisée et un seul pipeline de production. Pour annuler une version erronée sur les téléphones, publiez une correction avec un numéro supérieur. Un retour à une ancienne image Coolify ne rétrograde pas les appareils.
+Le [hook Git de version](../README.md#version-automatique) augmente la version dans `pubspec.yaml` au moment du commit. Coolify reprend le nom visible avant le `+` pour les deux APK, la page de téléchargement, `version.json` et `version-parent.json`. Pour les mises à jour Android, la compilation remplace le numéro après le `+` par un `versionCode` calculé en secondes UTC depuis le 1er janvier 2020. Gardez une horloge synchronisée et un seul pipeline de production. Pour annuler une version erronée sur les téléphones, publiez une correction avec un numéro supérieur. Un retour à une ancienne image Coolify ne rétrograde pas les appareils.
 
 Sur les Android du parent et de l’enfant, l’APK de diffusion compilé avec `FAMILLY_UPDATE_ORIGIN` programme une vérification toutes les heures, y compris sur réseau mobile. [Android peut en différer l’exécution](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setPeriodic(long)) pour économiser la batterie ou attendre le réseau. La planification est rétablie au démarrage ou au remplacement de l’application.
 
@@ -152,4 +152,4 @@ Les routes de téléchargement doivent répondre directement en HTTPS sans page 
 python3 -B tool/verify_release.py
 ```
 
-Le script vérifie le catalogue d’exercices, la page, l’en-tête du fichier PNG, le manifeste, les deux liens de téléchargement, la taille, l’empreinte, la signature, le paquet et la version de l’APK. Pour contrôler un dossier local avant sa mise en ligne, passez son chemin en argument. L’option `--exercises-only` vérifie uniquement la base d’exercices et ne nécessite aucun SDK. Vérifiez le numéro de version sur l’appareil géré dans **Espace parent → Réglages** après la prochaine vérification. Si l’URL change, maintenez l’ancien domaine pendant le déploiement de la version qui contient la nouvelle origine.
+Le script vérifie le catalogue d’exercices, la page, l’en-tête du fichier PNG, les deux manifestes, les liens stables et versionnés, la taille, l’empreinte, la signature, le paquet et la version de chaque APK. Pour contrôler un dossier local avant sa mise en ligne, passez son chemin en argument. L’option `--exercises-only` vérifie uniquement la base d’exercices et ne nécessite aucun SDK. Vérifiez le numéro de version sur l’appareil géré dans **Espace parent → Réglages** après la prochaine vérification. Si l’URL change, maintenez l’ancien domaine pendant le déploiement de la version qui contient la nouvelle origine.

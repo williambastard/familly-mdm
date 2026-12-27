@@ -101,6 +101,7 @@ class _Phone {
     _Relay relay, {
     required bool parent,
     bool createFamily = false,
+    bool parentOnly = false,
   }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -118,7 +119,8 @@ class _Phone {
           'admin': created,
           'owner': !parent,
           'parent': parent,
-          'ios': parent,
+          'ios': parent && !parentOnly,
+          'parentOnly': parentOnly,
           'children': devices,
           'server': created ? defaultFamilyServer : '',
         };
@@ -163,7 +165,13 @@ class _Phone {
     );
     await tester.pumpAndSettle();
     if (created) return;
-    if (parent) await _tap(tester, 'Parent');
+    if (parentOnly) {
+      expect(find.text('Créer un code Famille'), findsOneWidget);
+      expect(find.text('J’ai déjà un code'), findsOneWidget);
+      expect(find.text('Enfant'), findsNothing);
+    } else if (parent) {
+      await _tap(tester, 'Parent');
+    }
     final fields = find.byType(TextField);
     await tester.enterText(fields.first, _password);
     await tester.enterText(fields.last, _password);
@@ -194,6 +202,23 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('Familly Parent crée une famille directement sur Android', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    await phone.start(
+      tester,
+      _Relay(),
+      parent: true,
+      parentOnly: true,
+      createFamily: true,
+    );
+    await _tap(tester, 'Générer le code');
+    expect(phone.created, isTrue);
+    expect(phone.cleanup, isFalse);
+    expect(find.byType(PairingQrCode), findsOneWidget);
+  });
+
   testWidgets(
     'Après redémarrage, le QR du parent préremplit la demande de l’enfant sans l’envoyer',
     (tester) async {

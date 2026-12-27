@@ -36,6 +36,7 @@ RUN --mount=type=secret,id=SOURCE_COMMIT \
 
 FROM android AS sign
 COPY --from=compile /work/build/app/outputs/apk/release/app-release-unsigned.apk unsigned.apk
+COPY --from=compile /work/build/app-parent/outputs/apk/release/app-release-unsigned.apk parent-unsigned.apk
 COPY --from=compile /work/build/version-code.txt ./
 COPY android/mdm-certificate.sha256 android/
 COPY tool/provision.py tool/publish_apk.py tool/parent_downloads.py tool/
@@ -43,7 +44,7 @@ COPY deploy/apk/index.html deploy/apk/
 RUN --mount=type=secret,id=FAMILLY_KEYSTORE_B64,required=true \
     --mount=type=secret,id=FAMILLY_STORE_PASSWORD,required=true \
     --mount=type=tmpfs,target=/tmp --network=none \
-    python3 -B tool/publish_apk.py unsigned.apk version-code.txt /run/secrets /public
+    python3 -B tool/publish_apk.py unsigned.apk parent-unsigned.apk version-code.txt /run/secrets /public
 
 FROM python:3.13-slim
 WORKDIR /app

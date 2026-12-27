@@ -52,6 +52,21 @@ class ManagedUpdateFeedTest {
         assertTrue(requests.all { it.url.toString() == "$base/version.json" })
     }
 
+    @Test fun parentChecksOnlyItsOwnFeedAndApk() {
+        val parent = current.copy(packageName = "org.familly.mdm.parent")
+        val parentUrl = url.replace("familly-mdm-", "familly-parent-")
+        val metadata = manifest()
+        val source = ManagedUpdateFeed(base) { endpoint ->
+            assertEquals("$base/version-parent.json", endpoint.toString())
+            UpdateResponse(endpoint, metadata.toString(), 200, -1L)
+        }
+        assertThrows(IllegalArgumentException::class.java) { source.check(parent) }
+        metadata.put("packageName", parent.packageName)
+        assertThrows(IllegalArgumentException::class.java) { source.check(parent) }
+        metadata.put("downloadUrl", parentUrl)
+        assertEquals(parentUrl, source.check(parent)?.downloadUrl)
+    }
+
     @Test fun downloadsOnlyTheAdvertisedVersionAndChecksItsIdentity() {
         val source = feed()
         val release = requireNotNull(source.check(current))

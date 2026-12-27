@@ -94,10 +94,14 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) readShare(intent)
+        if (!BuildConfig.PARENT_ONLY && savedInstanceState == null) readShare(intent)
         worker.execute {
-            runCatching { policy.restore() }
-            runCatching { installer.recover() }
+            if (BuildConfig.PARENT_ONLY) {
+                ManagedUpdateJob.configure(applicationContext)
+            } else {
+                runCatching { policy.restore() }
+                runCatching { installer.recover() }
+            }
         }
     }
 
@@ -109,8 +113,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        readShare(intent)
-        if (intent.action == Intent.ACTION_SEND) requestsChanged()
+        if (!BuildConfig.PARENT_ONLY && intent.action == Intent.ACTION_SEND) {
+            readShare(intent)
+            requestsChanged()
+        }
         if (parent && intent.getStringExtra("kind") == "install_request" && ::control.isInitialized) {
             control.invokeMethod("openRequests", null)
         }
@@ -187,7 +193,7 @@ class MainActivity : FlutterActivity() {
         val prompt = DevicePrompt(result)
         devicePrompt = prompt
         try {
-            val builder = BiometricPrompt.Builder(this).setTitle("Déverrouiller Familly MDM")
+            val builder = BiometricPrompt.Builder(this).setTitle("Déverrouiller ${applicationInfo.loadLabel(packageManager)}")
             if (Build.VERSION.SDK_INT >= 30) {
                 builder.setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
             } else {
@@ -473,7 +479,7 @@ class MainActivity : FlutterActivity() {
 
     private fun openSettings(call: MethodCall, result: MethodChannel.Result) {
         try {
-            check(foreground === this && ScreenTime.managed(this)) { "Téléphone non géré." }
+            check(!BuildConfig.PARENT_ONLY && foreground === this && ScreenTime.managed(this)) { "Téléphone non géré." }
             auth.requireUnlocked()
             val settings = when (call.method) {
                 "configureDevice" -> systemSettings(Settings.ACTION_SETTINGS)
@@ -644,8 +650,9 @@ class MainActivity : FlutterActivity() {
             "server" to if (admin) remote.relay.server else "",
             "pushEnabled" to (admin && parent && remote.push.enabled),
             "pushStatus" to if (admin && parent) remote.push.status else "",
-            "playClicks" to (admin && policy.owner && PlayAttemptService.enabled(this)),
-            "playConsent" to (admin && policy.owner && PlayAttemptService.consented(this)),
+            "parentOnly" to BuildConfig.PARENT_ONLY,
+            "playClicks" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.enabled(this)),
+            "playConsent" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.consented(this)),
             "managedPlay" to managedPlay,
             "fdroid" to if (!admin && !parent && policy.owner) FdroidRequests.snapshot() else emptyMap(),
             "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
@@ -664,6 +671,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun saveRole(asParent: Boolean, deferFinish: Boolean = false) {
+        check(asParent || !BuildConfig.PARENT_ONLY) { "Familly Parent est réservé au téléphone du parent." }
         check(!family.enrolled) { "Quittez la famille avant de changer de mode." }
         if (asParent) checkParentMode(policy.owner, remote.linked, queue.list())
         // Persist the setup stage alongside the role, before the account becomes usable.

@@ -23,6 +23,9 @@ class ParentDownloadsTest(unittest.TestCase):
         (self.site / "version.json").write_text(json.dumps({
             "versionName": "1.2.3", "versionCode": 123, "sha256": "a" * 64, "sizeBytes": 1048576,
         }))
+        (self.site / "version-parent.json").write_text(json.dumps({
+            "versionName": "1.2.3", "versionCode": 123, "sha256": "b" * 64, "sizeBytes": 2097152,
+        }))
         self.password_hash = "$2a$14$" + "A" * 53
 
     def export(self, *, bundle="org.familly.mdm.parent", profile=True):
@@ -43,6 +46,9 @@ class ParentDownloadsTest(unittest.TestCase):
             route = prepare_site(self.site, TEMPLATE, self.ipa, password_hash)
         page = (self.site / "index.html").read_text()
         self.assertIn('href="/familly-mdm.apk" download', page)
+        self.assertIn('href="/familly-parent.apk" download', page)
+        self.assertIn("APK Parent · 2,0 Mio", page)
+        self.assertIn("b" * 64, page)
         self.assertIn('href="/provision.png"', page)
         self.assertIn("Familly MDM · iOS", page)
         self.assertIn("Le mode Enfant permet de demander une application de l’App Store", page)

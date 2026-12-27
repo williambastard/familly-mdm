@@ -12,7 +12,9 @@ val newBuildDir: Directory =
 rootProject.layout.buildDirectory.value(newBuildDir)
 
 subprojects {
-    val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
+    // Select the output before Android configures R8. Keep both signed APKs separate.
+    val parentOnly = project.name == "app" && providers.gradleProperty("famillyParentOnly").orNull == "true"
+    val newSubprojectBuildDir: Directory = newBuildDir.dir(if (parentOnly) "app-parent" else project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
 subprojects {

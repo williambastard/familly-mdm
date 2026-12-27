@@ -104,6 +104,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   int get syncSeconds => state?['syncSeconds'] as int? ?? 5;
   bool get ios => state?['ios'] == true;
   bool get parent => state?['parent'] == true;
+  bool get parentOnly => state?['parentOnly'] == true;
+  String get appName => parentOnly ? 'Familly Parent' : 'Familly MDM';
   bool get admin => state?['admin'] == true;
   bool get owner => !ios && state?['owner'] == true;
   bool get guarded => state?['guarded'] == true;
@@ -2543,9 +2545,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   List<Widget> get settings => [
     ...familyPanels,
-    if (!parent || canCheckUpdates || children.isEmpty)
+    if (!parent || canCheckUpdates || (!parentOnly && children.isEmpty))
       const SectionTitle('Ce téléphone'),
-    if (family == null && parent && children.isEmpty && !owner)
+    if (family == null && parent && !parentOnly && children.isEmpty && !owner)
       option(
         'Passer en mode Enfant',
         Icons.face_outlined,
@@ -2650,6 +2652,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     ],
     if (canCheckUpdates)
       AppUpdatePanel(
+        appName: appName,
         version: state!['appVersion'] as String,
         status: state?['appUpdate'] as RowData? ?? const {},
         owner: owner,
@@ -2790,6 +2793,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           create: !configured,
           owner: owner,
           parentChoice: setupParent,
+          parentOnly: parentOnly,
           onRoleChanged: (value) => setState(() => setupParent = value),
           familySetup: !configured && supportsFamily,
           unlockDevice:
@@ -2901,7 +2905,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     const FamilyShield(),
                   const SizedBox(width: 8),
                   Text(
-                    childHome ? 'Mon espace' : 'Familly MDM',
+                    childHome ? 'Mon espace' : appName,
                     style: const TextStyle(
                       fontWeight: FontWeight.w900,
                       letterSpacing: -.6,

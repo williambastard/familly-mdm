@@ -94,7 +94,7 @@
   </header>
   <main>
     <h1>Installer Familly MDM</h1>
-    <p>Au premier lancement, choisissez Parent pour gérer les demandes ou Enfant pour les envoyer.</p>
+    <p>Pour une première installation, choisissez le téléphone sur lequel vous allez ouvrir l’application.</p>
     <div class="downloads">
       <section class="release" aria-labelledby="android">
         <div class="platform">
@@ -104,18 +104,18 @@
             <g fill="#143e37"><circle cx="14" cy="27" r="2"/><circle cx="34" cy="27" r="2"/></g>
           </svg>
           <div>
-            <h2 id="android">Android</h2>
-            <p>Familly MDM · Android 10 ou plus</p>
+            <h2 id="android">Android du parent</h2>
+            <p>Familly Parent · Android 10 ou plus</p>
           </div>
         </div>
-        <p>Ouvrez l’APK dans <strong>Téléchargements</strong>, touchez <strong>Installer</strong>
-          puis choisissez le rôle de ce téléphone.</p>
-        <a class="download" href="/familly-mdm.apk" download>
+        <p>Pour gérer les demandes, installez <strong>Familly Parent</strong> puis créez ou rejoignez
+          votre famille. Si vous utilisez déjà Familly MDM, <a href="#mise-a-jour">conservez vos associations</a>.</p>
+        <a class="download" href="/familly-parent.apk" download>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
           </svg>
-          Télécharger l’APK · {{SIZE_MIB}} Mio
+          APK Parent · {{PARENT_SIZE_MIB}} Mio
         </a>
       </section>
       <section class="release" aria-labelledby="iphone">
@@ -141,27 +141,40 @@
     <div class="help">
       <details open>
         <summary>Associer les deux téléphones</summary>
-        <p>Créez votre mot de passe, puis touchez <strong>Associer un téléphone</strong>.
-          Sur le téléphone de l’enfant, ouvrez <strong>Espace parent → Réglages → Code d’association</strong>.
-          Scannez ce code avec votre téléphone ou saisissez-le dans l’application.</p>
+        <p>Sur le premier téléphone parent, créez un mot de passe puis touchez <strong>Créer un code Famille</strong>.
+          Si un parent a déjà configuré la famille, choisissez <strong>J’ai déjà un code</strong>.
+          Le parent déjà associé retrouve le code dans <strong>Téléphones → Code Famille</strong>.</p>
+        <p>Sur le nouvel appareil, scannez ou saisissez ce code. Comparez les numéros de vérification
+          avant de valider la demande sur le téléphone du parent.</p>
       </details>
       <details>
         <summary>Mon téléphone affiche « Demander une application »</summary>
-        <p>La même application sert aux deux rôles. Si vous voyez <strong>Mode limité</strong>,
+        <p>Dans Familly MDM, si vous voyez <strong>Mode limité</strong>,
           déverrouillez <strong>Espace parent</strong>. Dans <strong>Réglages</strong>,
           choisissez <strong>Passer en mode Parent</strong> et confirmez.
           Cette option est réservée aux téléphones sans gestion complète.</p>
       </details>
-      <details>
+      <details id="mise-a-jour">
         <summary>Mettre à jour Familly MDM sur Android</summary>
-        <p>Sur votre téléphone, ouvrez le nouvel APK puis touchez <strong>Mettre à jour</strong>.
+        <p>Utilisez l’APK qui porte le nom de votre application actuelle, puis touchez <strong>Mettre à jour</strong>.
+          Familly Parent et <a href="/familly-mdm.apk" download>Familly MDM</a> ont des comptes locaux distincts.
+          Gardez votre application actuelle jusqu’à la validation du nouveau parent.
           Sur l’Android entièrement géré de l’enfant, les mises à jour sont automatiques.
           Gardez le téléphone connecté à Internet et <strong>Contrôler les installations</strong> activé.</p>
+      </details>
+      <details>
+        <summary>Google Play Protect bloque l’installation sur mon Android</summary>
+        <p>Gardez Play Protect actif. Pour un nouveau téléphone parent, choisissez <strong>APK Parent</strong>.
+          Familly Parent ne demande ni service d’accessibilité ni administration du téléphone.
+          Si le blocage persiste, arrêtez l’installation et vérifiez le nom du fichier et sa provenance.</p>
       </details>
     </div>
     <section class="child" id="enfant" aria-labelledby="configuration">
       <div>
         <h2 id="configuration">Configurer l’Android de l’enfant</h2>
+        <p>Pour le mode limité ou une mise à jour de Familly MDM, téléchargez
+          <a href="/familly-mdm.apk" download>l’APK Familly MDM · {{SIZE_MIB}} Mio</a>.
+          Le mode limité ne bloque pas les installations.</p>
         <p>Ce QR code sert uniquement à configurer un appareil neuf ou déjà réinitialisé.
           Pour associer les téléphones, utilisez le code affiché dans l’application.</p>
         <p>Affichez cette page sur un autre écran. Sur le téléphone de l’enfant, touchez
@@ -177,8 +190,9 @@
     </section>
   </main>
   <footer>
-    <p>APK Android · Version {{VERSION_NAME}} ({{VERSION_CODE}}) · SHA-256 <code>{{SHA256}}</code></p>
-    <a href="/version.json">Détails de la version Android (JSON)</a>
+    <p>Android · Version {{VERSION_NAME}} ({{VERSION_CODE}})</p>
+    <p><a href="/version-parent.json">Familly Parent</a> · SHA-256 <code>{{PARENT_SHA256}}</code></p>
+    <p><a href="/version.json">Familly MDM</a> · SHA-256 <code>{{SHA256}}</code></p>
   </footer>
 </body>
 </html>

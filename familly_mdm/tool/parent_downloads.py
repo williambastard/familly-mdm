@@ -36,7 +36,7 @@ def ios_version(ipa: Path) -> str:
         return version
 
 
-def render_page(template: Path, android: dict, iphone_version: str = "") -> str:
+def render_page(template: Path, android: dict, parent: dict, iphone_version: str = "") -> str:
     if iphone_version:
         url = "/" + IPA_NAME
         label = f"Télécharger l’IPA · v{iphone_version}"
@@ -56,6 +56,8 @@ def render_page(template: Path, android: dict, iphone_version: str = "") -> str:
             .replace("{{VERSION_NAME}}", html.escape(android["versionName"]))
             .replace("{{VERSION_CODE}}", str(android["versionCode"]))
             .replace("{{SIZE_MIB}}", f'{android["sizeBytes"] / 1024**2:.1f}'.replace(".", ","))
+            .replace("{{PARENT_SIZE_MIB}}", f'{parent["sizeBytes"] / 1024**2:.1f}'.replace(".", ","))
+            .replace("{{PARENT_SHA256}}", parent["sha256"])
             .replace("{{SHA256}}", android["sha256"]))
 
 
@@ -71,7 +73,8 @@ def prepare_site(site: Path, template: Path, ipa: Path, password_hash: str) -> s
                 ExpatError, ZlibError, plistlib.InvalidFileException):
             print("IPA désactivée. Vérifiez l’export Familly MDM et FAMILLY_IOS_PASSWORD_HASH.", file=sys.stderr)
     android = json.loads((site / "version.json").read_text(encoding="utf-8"))
-    (site / "index.html").write_text(render_page(template, android, version), encoding="utf-8")
+    parent = json.loads((site / "version-parent.json").read_text(encoding="utf-8"))
+    (site / "index.html").write_text(render_page(template, android, parent, version), encoding="utf-8")
     return "private_ipa" if version else "no_ipa"
 
 

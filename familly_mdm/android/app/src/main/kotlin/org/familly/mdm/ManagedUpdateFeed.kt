@@ -34,7 +34,8 @@ internal class ManagedUpdateFeed(
 
     fun check(current: ManagedPackage): ManagedRelease? {
         require(!current.debuggable)
-        val json = server.metadata("/version.json")
+        val parent = current.packageName == "org.familly.mdm.parent"
+        val json = server.metadata(if (parent) "/version-parent.json" else "/version.json")
         require(json.get("packageName") == current.packageName)
         require(json.get("certificateSha256") == current.certificateSha256)
         val code = json.integer("versionCode")
@@ -47,7 +48,8 @@ internal class ManagedUpdateFeed(
         require(size in 1L..200L * 1024 * 1024)
         val hash = json.get("sha256") as? String ?: error("Empreinte absente.")
         require(hash.matches(Regex("[0-9a-f]{64}")))
-        val url = "${server.base}/familly-mdm-$code-${hash.take(12)}.apk"
+        val prefix = if (parent) "familly-parent" else "familly-mdm"
+        val url = "${server.base}/$prefix-$code-${hash.take(12)}.apk"
         require(json.get("downloadUrl") == url)
         return ManagedRelease(current.copy(versionCode = code, versionName = name), size, hash, url)
     }

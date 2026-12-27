@@ -9,6 +9,7 @@ plugins {
 
 // Coolify ne reçoit la clé que dans l’étape de signature hors réseau.
 val isolatedBuild = providers.gradleProperty("famillyIsolatedBuild").orNull == "true"
+val parentOnly = providers.gradleProperty("famillyParentOnly").orNull == "true"
 val keyFile = rootProject.file("key.properties")
 val releaseDir = File(System.getProperty("user.home"), ".config/familly-mdm/release")
 
@@ -31,12 +32,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     defaultConfig {
-        applicationId = "org.familly.mdm"
+        applicationId = if (parentOnly) "org.familly.mdm.parent" else "org.familly.mdm"
         minSdk = 29
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         buildConfigField("String", "UPDATE_ORIGIN", "\"$updateOrigin\"")
+        buildConfigField("boolean", "PARENT_ONLY", parentOnly.toString())
+    }
+    if (parentOnly) {
+        sourceSets.getByName("main") {
+            manifest.srcFile("src/parent/AndroidManifest.xml")
+            assets.setSrcDirs(emptyList<String>())
+        }
     }
     signingConfigs {
         if (!isolatedBuild) {

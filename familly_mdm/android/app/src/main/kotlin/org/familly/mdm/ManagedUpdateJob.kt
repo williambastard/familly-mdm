@@ -55,9 +55,10 @@ class ManagedUpdateJob : JobService() {
         val task = Thread({
             val current = Thread.currentThread()
             try {
-                ExerciseUpdates.checkForUpdates(applicationContext)
+                if (!BuildConfig.PARENT_ONLY) ExerciseUpdates.checkForUpdates(applicationContext)
                 if (!current.isInterrupted && !BuildConfig.DEBUG) {
-                    ManagedUpdate(applicationContext).run()
+                    val update = ManagedUpdate(applicationContext)
+                    if (BuildConfig.PARENT_ONLY) update.checkForUpdate() else update.run()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Mise à jour différée (${e.javaClass.simpleName}).")

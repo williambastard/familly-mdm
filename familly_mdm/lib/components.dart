@@ -312,6 +312,7 @@ class EntryForm extends StatefulWidget {
     required this.create,
     required this.owner,
     required this.parentChoice,
+    this.parentOnly = false,
     this.familySetup = false,
     this.unlockDevice,
     required this.onRoleChanged,
@@ -320,6 +321,7 @@ class EntryForm extends StatefulWidget {
   final bool create;
   final bool owner;
   final bool? parentChoice;
+  final bool parentOnly;
   final bool familySetup;
   final VoidCallback? unlockDevice;
   final ValueChanged<bool> onRoleChanged;
@@ -337,10 +339,11 @@ class EntryForm extends StatefulWidget {
 class _EntryFormState extends State<EntryForm> {
   final password = TextEditingController();
   final confirm = TextEditingController();
-  bool get chooseRole => widget.create && !widget.owner;
+  bool get chooseRole => widget.create && !widget.owner && !widget.parentOnly;
   bool get needsRole => chooseRole && widget.parentChoice == null;
-  bool get canCreateFamily =>
-      widget.familySetup && chooseRole && widget.parentChoice == true;
+  bool get asParent =>
+      widget.parentOnly || (chooseRole && widget.parentChoice == true);
+  bool get canCreateFamily => widget.familySetup && asParent;
   bool cleanup = true;
   bool obscure = true;
   String? error;
@@ -374,7 +377,7 @@ class _EntryFormState extends State<EntryForm> {
       });
       widget.onSubmit(
         value,
-        chooseRole && widget.parentChoice == true,
+        asParent,
         cleanup,
         createFamily: createFamily,
       );
@@ -397,6 +400,8 @@ class _EntryFormState extends State<EntryForm> {
                   : 'Utilisez la biométrie, le code du téléphone ou votre mot de passe administrateur.'
             : widget.owner
             ? 'Android a confié la gestion de ce téléphone à Familly MDM. Seul le mode Enfant est disponible.'
+            : widget.parentOnly
+            ? 'Créez un mot de passe pour protéger votre espace parent sur ce téléphone.'
             : 'Choisissez le rôle de ce téléphone, puis créez votre mot de passe administrateur.',
         icon: widget.create ? Icons.home_outlined : Icons.lock_outline,
       ),

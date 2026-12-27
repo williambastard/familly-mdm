@@ -16,4 +16,5 @@ def check(path, expected):
 
 check("/", 200)
 check("/version.json", 200)
+check("/version-parent.json", 200)
 check("/v1/00000000000000000000000000000000/requests", 401)

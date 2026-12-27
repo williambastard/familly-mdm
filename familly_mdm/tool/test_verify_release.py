@@ -12,7 +12,7 @@ from unittest.mock import patch
 import publish_exercises as exercises
 import verify_release as release
 from parent_downloads import render_page
-from publish_apk import TEMPLATE
+from publish_apk import PARENT_PERMISSIONS, TEMPLATE
 
 
 class ReleaseTest(unittest.TestCase):
@@ -37,7 +37,17 @@ class ReleaseTest(unittest.TestCase):
         }
         for name in (self.filename, "familly-mdm.apk"):
             (self.folder / name).write_bytes(content)
-        (self.folder / "index.html").write_text(render_page(TEMPLATE, self.data))
+        parent_content = b"apk parent!"
+        parent_digest = hashlib.sha256(parent_content).hexdigest()
+        self.parent_filename = f"familly-parent-42-{parent_digest[:12]}.apk"
+        self.parent = {
+            **self.data, "packageName": release.PARENT_PACKAGE, "sizeBytes": len(parent_content),
+            "sha256": parent_digest, "downloadUrl": f"https://{release.HOST}/{self.parent_filename}",
+        }
+        for name in (self.parent_filename, "familly-parent.apk"):
+            (self.folder / name).write_bytes(parent_content)
+        (self.folder / "version-parent.json").write_text(json.dumps(self.parent))
+        (self.folder / "index.html").write_text(render_page(TEMPLATE, self.data, self.parent))
         (self.folder / "provision.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         shutil.copytree(self.site / "exercises", self.folder / "exercises")
         env = patch.dict(os.environ, {"ANDROID_HOME": str(self.folder)})
@@ -63,11 +73,28 @@ class ReleaseTest(unittest.TestCase):
                 command.side_effect = [output]
                 release.verify_apk(apk, 42, self.folder)
 
+    @patch("publish_apk.subprocess.check_output")
+    def test_parent_rejects_sensitive_permissions_and_services(self, command):
+        signer = f"Signer #1 certificate SHA-256 digest: {release.CERTIFICATE}\n"
+        package = release.PARENT_PACKAGE
+        badging = f"package: name='{package}' versionCode='42' versionName='0.1.0'\n"
+        badging += "".join(f"uses-permission: name='android.permission.{p}'\n" for p in PARENT_PERMISSIONS)
+        apk = self.folder / self.parent_filename
+        command.side_effect = [signer, badging, '"android.permission.BIND_JOB_SERVICE"']
+        self.assertEqual(release.verify_apk(apk, 42, self.folder, package), "0.1.0")
+        for permission in ("BIND_ACCESSIBILITY_SERVICE", "BIND_DEVICE_ADMIN",
+                           "BIND_NOTIFICATION_LISTENER_SERVICE", "REQUEST_INSTALL_PACKAGES", "READ_SMS"):
+            with self.subTest(permission=permission), self.assertRaisesRegex(ValueError, "Autorisations"):
+                command.side_effect = [signer, badging, f'"android.permission.{permission}"']
+                release.verify_apk(apk, 42, self.folder, package)
+
     @patch("verify_release.verify_apk", return_value="0.1.0")
     def test_checks_android_version(self, verify):
         with patch("builtins.print"):
             self.verify()
         self.assertEqual(verify.call_args.args[1], 42)
+        self.assertEqual([call.args[3] for call in verify.call_args_list],
+                         [release.PACKAGE, release.PARENT_PACKAGE])
         with self.assertRaisesRegex(ValueError, "Nom de version"):
             self.verify(versionName="0.2.0")
 
@@ -86,6 +113,12 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "empreinte"):
                 self.verify()
             path.write_bytes(content)
+
+    @patch("verify_release.verify_apk", return_value="0.1.0")
+    def test_parent_link_must_serve_the_parent_build(self, _verify):
+        (self.folder / "familly-parent.apk").write_bytes((self.folder / self.filename).read_bytes())
+        with self.assertRaisesRegex(ValueError, "empreinte"):
+            self.verify()
 
     def test_requires_an_iphone_download(self):
         page = self.folder / "index.html"
