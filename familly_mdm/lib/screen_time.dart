@@ -175,7 +175,11 @@ class _RemainingTimeState extends State<RemainingTime> {
     elapsed
       ..stop()
       ..reset();
-    if (widget.paused || widget.time['renewAt'] == 0) return;
+    if (widget.paused ||
+        widget.time['counting'] == false ||
+        widget.time['renewAt'] == 0) {
+      return;
+    }
     elapsed.start();
     ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
@@ -386,10 +390,12 @@ class TimeOut extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final blocked = time['accessBlocked'] == true;
-    final punishment = blocked || unlock != null ? null : time['punishment'] as RowData?;
+    final punishment = blocked || unlock != null
+        ? null
+        : time['punishment'] as RowData?;
     final waiting = time['waitingForTime'] == true && !blocked;
     final checking = time['checkingTime'] == true && !blocked;
-    final exercise = blocked ? null : time['exercise'] as RowData?;
+    final exercise = blocked || unlock != null ? null : time['exercise'] as RowData?;
     final numbers = (time['numbers'] as List).cast<String>();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -397,7 +403,10 @@ class TimeOut extends StatelessWidget {
         if (!blocked && unlock != null)
           unlock!
         else if (punishment != null)
-          PunishmentStatus(punishment, offline: time['punishmentOffline'] == true)
+          PunishmentStatus(
+            punishment,
+            offline: time['punishmentOffline'] == true,
+          )
         else KidSky(
           sleepy: true,
           footer: Text(
@@ -481,6 +490,10 @@ class TimeOut extends StatelessWidget {
           ),
           space,
         ],
+        if (punishment != null)
+          const Panel(
+            child: Padding(padding: EdgeInsets.all(16), child: PunishmentRules()),
+          ),
       ],
     );
   }
@@ -527,7 +540,7 @@ class _QuizCardState extends State<_QuizCard> {
     final limit = _seriesPerDay(time);
     final series = (time['completedSeries'] as int? ?? 0) + 1;
     final number = time['questionNumber'] as int? ?? done + 1;
-    final total = (punishment?['total'] ?? time['questionCount'] ?? goal) as int;
+    final total = time['questionCount'] as int? ?? goal;
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -632,7 +645,7 @@ class _QuizCardState extends State<_QuizCard> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Question $number sur $total',
+                  punishment == null ? 'Question $number sur $total' : 'Question $number',
                   style: const TextStyle(
                     color: ink,
                     fontWeight: FontWeight.w900,

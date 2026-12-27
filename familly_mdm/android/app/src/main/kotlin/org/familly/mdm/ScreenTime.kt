@@ -285,10 +285,11 @@ internal object ScreenTime {
         return buildMap {
             putAll(b.rules.settings(includeNumbers = admin || b.locked))
             put("remaining", b.displayRemaining)
+            if (!admin) put("counting", b.counting)
             if (admin && b.shared == null && !b.needsProfile) {
                 put("used", b.used)
                 put("sampledAt", System.currentTimeMillis())
-                put("counting", b.runningSince >= 0 && !b.locked)
+                put("counting", b.counting)
             }
             if (b.shared != null) {
                 put("shared", true)
@@ -297,9 +298,10 @@ internal object ScreenTime {
                     put("groupRemaining", b.shared.estimatedRemaining)
                     put("bonusRemaining", b.bonusRemaining)
                 }
-                put("waitingForTime", b.locked && (personal ?: sharedTime(context)).waiting &&
+                put("waitingForTime", b.punishment == null && b.locked && (personal ?: sharedTime(context)).waiting &&
                     (b.displayRemaining > 0 || b.shared.renewal == 0L))
-                put("checkingTime", b.locked && b.displayRemaining > 0 && !(personal ?: sharedTime(context)).waiting)
+                put("checkingTime", b.punishment == null && b.locked && b.displayRemaining > 0 &&
+                    !(personal ?: sharedTime(context)).waiting)
                 if (!admin) put("minutes", if (b.profileId == null) b.shared.minutes
                     else minOf(b.shared.minutes, b.rules.minutes))
             }

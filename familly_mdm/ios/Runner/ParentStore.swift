@@ -17,6 +17,8 @@ struct ParentData: Codable {
   var inbox = ParentInbox()
   // Family credentials are only accessible after unlocking the administrator account.
   var familyJSON: String?
+  // Only present when a separate parent was approved on a child phone.
+  var consoleFamilyJSON: String?
   var archivedChild: ChildDevice?
   var relay: ParentRelay? = .defaultValue
   var push: PushPreference?

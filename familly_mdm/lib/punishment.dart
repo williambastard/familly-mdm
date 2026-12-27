@@ -64,7 +64,7 @@ class _PunishmentDialogState extends State<PunishmentDialog> {
             ),
           ),
           space,
-          const _Rules(),
+          const PunishmentRules(),
           space,
           const Text(
             'Le décompte démarre dès le lancement. Les Android entièrement gérés de cet enfant partagent la progression. Une connexion au relais est nécessaire.',
@@ -88,8 +88,8 @@ class _PunishmentDialogState extends State<PunishmentDialog> {
 String _initialCount(int minutes) =>
     minutes == 1 ? '1 question au départ' : '$minutes questions au départ';
 
-class _Rules extends StatelessWidget {
-  const _Rules();
+class PunishmentRules extends StatelessWidget {
+  const PunishmentRules({super.key});
 
   @override
   Widget build(BuildContext context) => const Column(
@@ -112,7 +112,7 @@ class _Rules extends StatelessWidget {
       ),
       SizedBox(height: 6),
       Text(
-        'Toutes les 15 minutes depuis le début, même en pause, 10 questions s’ajoutent tant qu’il reste des questions.',
+        'Toutes les 15 minutes écoulées depuis le début, 10 questions s’ajoutent, même pendant une pause. Les ajouts cessent dès la dernière réponse.',
       ),
       SizedBox(height: 6),
       Text(
@@ -132,9 +132,13 @@ String _clock(int ms) {
 /// This ticker estimates the display only. The relay validates the next
 /// question and releases all screens together when both conditions are met.
 class PunishmentStatus extends StatefulWidget {
-  const PunishmentStatus(this.state, {super.key, required this.offline});
+  const PunishmentStatus(this.state, {super.key, required this.offline})
+    : parent = false;
+  const PunishmentStatus.parent(this.state, {super.key, required this.offline})
+    : parent = true;
   final RowData state;
   final bool offline;
+  final bool parent;
 
   @override
   State<PunishmentStatus> createState() => _PunishmentStatusState();
@@ -179,6 +183,20 @@ class _PunishmentStatusState extends State<PunishmentStatus> {
     final answered = state['answered'] as int;
     final confirmed = state['total'] as int;
     final waiting = answered == confirmed;
+    if (widget.parent) {
+      final ms =
+          (state['deadline'] as int) - DateTime.now().millisecondsSinceEpoch;
+      final status = widget.offline
+          ? 'En attente du relais'
+          : ms > 0
+          ? _clock(ms)
+          : waiting
+          ? 'Vérification en cours'
+          : 'Temps écoulé';
+      return Text(
+        '$answered / $confirmed questions · $status\nArrêter la punition',
+      );
+    }
     final left = (state['remaining'] as int) - tick;
     final elapsed = (state['elapsed'] as int) + tick;
     const period = 15 * 60000;
@@ -229,7 +247,8 @@ class _PunishmentStatusState extends State<PunishmentStatus> {
                     backgroundColor: Colors.white,
                   ),
                   const SizedBox(height: 8),
-                  Text('${_initialCount(initial)} · +${total - initial}'),
+                  if (total > initial)
+                    Text('${_initialCount(initial)} · +${total - initial}'),
                   if (waiting)
                     Text(
                       left > 0
@@ -254,7 +273,6 @@ class _PunishmentStatusState extends State<PunishmentStatus> {
               ),
             ),
           ),
-          const Padding(padding: EdgeInsets.all(16), child: _Rules()),
         ],
       ),
     );

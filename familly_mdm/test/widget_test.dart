@@ -91,12 +91,19 @@ class _Phone {
 
   final Map<String, Object> state;
   final actions = <MethodCall>[];
+  final loginVisibility = <bool>[];
   String availableVersion = '';
   Future<void>? pendingCheck;
   Map<String, Object>? afterMistake;
 
   Future<Object?> handle(MethodCall call) async {
     if (call.method == 'state') return state;
+    if (call.method == 'parentLogin') {
+      expect(state['owner'], isTrue);
+      expect(state['admin'], isFalse);
+      loginVisibility.add(call.arguments as bool);
+      return null;
+    }
     actions.add(call);
     switch (call.method) {
       case 'create':
@@ -731,7 +738,15 @@ void main() {
       expect(find.text('Time Out !'), findsNothing);
       expect(find.text('Demander sur Google Play'), findsOneWidget);
       await _tap(tester, 'Espace parent');
+      await transition({
+        ..._time,
+        'shared': true,
+        'locked': true,
+        'checkingTime': true,
+      });
+      expect(find.byType(TextField), findsOneWidget);
       await transition(_timeout);
+      expect(phone.loginVisibility, [true, false]);
       expect(find.byType(TextField), findsNothing);
       expect(find.text('Appel d’urgence'), findsOneWidget);
     },
@@ -1331,6 +1346,62 @@ void main() {
     expect(find.text('Autoriser'), findsNothing);
     expect(find.text('Réglages'), findsNothing);
     expect(phone.actions, isEmpty);
+  });
+
+  testWidgets('La saisie du parent suspend le compteur jusqu’à l’annulation', (
+    tester,
+  ) async {
+    final phone = _Phone()..state['time'] = _time;
+    await phone.start(tester);
+    await _tap(tester, 'Espace parent');
+    expect(phone.loginVisibility, [true]);
+    await tester.pump(const Duration(minutes: 2));
+    await tester.enterText(find.byType(TextField), 'mot de passe erroné');
+    await _tap(tester, 'Déverrouiller');
+    expect(phone.loginVisibility, [true]);
+    expect(phone.state['admin'], isFalse);
+    expect(phone.actions.single.method, 'unlock');
+    await _tap(tester, 'Annuler');
+    expect(phone.actions.last.method, 'lock');
+    expect(find.text('Ton temps restant'), findsOneWidget);
+    await _tap(tester, 'Espace parent');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(phone.loginVisibility, [true, true]);
+    expect(phone.actions.map((action) => action.method), [
+      'unlock',
+      'lock',
+      'lock',
+    ]);
+    expect(find.text('Ton temps restant'), findsOneWidget);
+  });
+
+  testWidgets('Une pause du temps partagé conserve la saisie du parent', (
+    tester,
+  ) async {
+    final phone = _Phone()..state['time'] = {..._time, 'shared': true};
+    await phone.start(tester);
+    await _tap(tester, 'Espace parent');
+    await tester.enterText(find.byType(TextField), _password);
+    final paused = {
+      ..._time,
+      'locked': true,
+      'shared': true,
+      'checkingTime': true,
+    };
+    phone.state['time'] = paused;
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('timeChanged', paused),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(phone.loginVisibility, [true]);
+    await _tap(tester, 'Déverrouiller');
+    expect(phone.state['admin'], isTrue);
+    expect(phone.actions.single.method, 'unlock');
   });
 
   testWidgets('Un mot de passe refusé laisse les réglages verrouillés', (

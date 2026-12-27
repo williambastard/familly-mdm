@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'child_plan.dart';
 import 'components.dart';
 import 'family.dart';
+import 'punishment.dart';
 import 'requests.dart';
 import 'remote_install.dart';
 import 'screen_time.dart' show screenTimeLabel, usedTimeLabel;
@@ -247,12 +248,12 @@ class FamilyChildCard extends StatelessWidget {
                   Icons.hourglass_bottom_rounded,
                   color: punishment == null ? indigo : amber,
                 ),
-                title: Text(punishment == null ? 'Mode punition' : 'Punition en cours'),
-                subtitle: Text(
-                  punishment == null
-                      ? 'Choisir la durée et les questions'
-                      : '${punishment['answered']} / ${punishment['total']} questions · Arrêter la punition',
+                title: Text(
+                  punishment == null ? 'Mode punition' : 'Punition en cours',
                 ),
+                subtitle: punishment == null
+                    ? const Text('Une question par minute choisie')
+                    : PunishmentStatus.parent(punishment, offline: disconnected),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onPunishment,
               ),

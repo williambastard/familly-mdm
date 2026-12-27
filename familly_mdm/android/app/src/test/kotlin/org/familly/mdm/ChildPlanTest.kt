@@ -33,6 +33,35 @@ class ChildPlanTest {
         assertThrows(IllegalArgumentException::class.java) { group.copy(peers = listOf(30_001)) }
     }
 
+    @Test fun profileCreditWaitsForKioskReleaseAndPausesDuringParentLogin() {
+        val meter = SharedMeter(SharedBalance(child))
+        val keypad = TimeBudget(needsProfile = true)
+        meter.tick(0, 0, keypad.needsLease, accessReady = false)
+        assertFalse(meter.request().getBoolean("active"))
+
+        // The parent-approved plan requires a reservation before leaving the kiosk.
+        meter.tick(60_000, 60_000, true, accessReady = false)
+        assertTrue(meter.request().getBoolean("active"))
+        meter.accept(example, 0, 63_000)
+        meter.settle(70_000, 70_000)
+        meter.tick(75_000, 75_000, true)
+        assertEquals(0L, meter.billed)
+        assertEquals(example, meter.balance)
+
+        // The password screen returns the unused credit, even on a failed password.
+        meter.tick(80_000, 80_000, false)
+        val pause = meter.request()
+        assertFalse(pause.getBoolean("active"))
+        assertEquals(25_000L, pause.getLong("unused"))
+        meter.tick(125_000, 125_000, false)
+        assertEquals(5_000L, meter.billed)
+        meter.tick(126_000, 126_000, true)
+        meter.accept(example.copy(remaining = 115_000), meter.billed, 127_000)
+        meter.tick(128_000, 128_000, true)
+        assertEquals(6_000L, meter.billed)
+        assertEquals(114_000L, meter.balance!!.remaining)
+    }
+
     @Test fun reservationChargesDuringNetworkAndNeverSpendsRefundTwice() {
         val meter = SharedMeter(example)
         meter.tick(1000, 1000, true)

@@ -153,6 +153,18 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "version": 3})[0], 204)
             self.assertEqual(self.request(path=route, auth=phone)[0], 404)
 
+    def test_shared_devices_use_separate_profiles_without_consuming_device_slots(self):
+        # Ten tablets, each used by the same ten children, have ten
+        # directory entries and one catalog per (tablet, child) pair.
+        devices = {f"{i:064x}": {"group": f"{i:032x}", "directory": True, "grant": "device"}
+                   for i in range(10)}
+        profiles = {f"{i:064x}": {"group": f"{i % 10 + 10:032x}", "profile": True, "grant": "profile"}
+                    for i in range(10, 110)}
+        for invalid in [profiles, {**devices, f"{0:064x}": {**devices[f"{0:064x}"], "profile": True}},
+                        {**devices, **profiles, f"{110:064x}": profiles[f"{10:064x}"]}]:
+            self.assertEqual(self.request("PUT", data={**CREATE, "appSync": invalid})[0], 400)
+        self.assertEqual(self.request("PUT", data={**CREATE, "appSync": {**devices, **profiles}})[0], 201)
+
     def test_malformed_catalog_membership_does_not_change_the_roster(self):
         self.create()
         for invalid in [None, [], {"x": {}}, {"0"*64: {"group": FIRST, "grant": ""}},

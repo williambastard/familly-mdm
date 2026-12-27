@@ -71,10 +71,11 @@ internal class ChildProfiles(
 
         // The restricted grant parser accepts integer flags. Local JSON from
         // earlier builds can also contain real booleans.
-        private fun JSONObject.flag(key: String) = when (opt(key)) {
-            null, false, 0 -> false
-            true, 1 -> true
-            else -> throw IllegalArgumentException("Indicateur de profil invalide.")
+        private fun JSONObject.flag(key: String): Boolean {
+            val value = opt(key) ?: return false
+            if (value is Boolean) return value
+            require(value == 0 || value == 1) { "Indicateur de profil invalide." }
+            return value == 1
         }
 
         private fun read(stored: JSONObject): ChildProfiles {

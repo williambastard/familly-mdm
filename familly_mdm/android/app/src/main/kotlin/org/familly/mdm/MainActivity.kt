@@ -45,7 +45,7 @@ internal fun canRequestPermission(
 class MainActivity : FlutterActivity() {
     companion object {
         internal val worker = Executors.newSingleThreadExecutor()
-        private val updateWorker = Executors.newSingleThreadExecutor()
+        internal val updateWorker = Executors.newSingleThreadExecutor()
         private val viewerWorker = Executors.newSingleThreadExecutor()
         // One independent long poll per paired child, outside the serial policy worker.
         private val subscriptionWorker = Executors.newFixedThreadPool(10)
@@ -69,6 +69,8 @@ class MainActivity : FlutterActivity() {
     private val queue by lazy { PlayRequests(applicationContext) }
     private val remote by lazy { RemoteApprovals(applicationContext) }
     private val family by lazy { FamilyStorage(applicationContext) }
+    private val consoleFamily by lazy { FamilyStorage.parentConsole(applicationContext) }
+    private val consoleRemote by lazy { RemoteApprovals(applicationContext, console = true) }
     private val decisions by lazy { PlayDecisions(applicationContext) }
     private val config by lazy { getSharedPreferences("device", MODE_PRIVATE) }
     private val parent get() = !policy.owner && auth.configured && config.getBoolean("parent", false)
@@ -256,13 +258,16 @@ class MainActivity : FlutterActivity() {
             reading = ReadingListener(this, flutterEngine.dartExecutor.binaryMessenger) { result ->
                 requestAppPermission(Manifest.permission.RECORD_AUDIO, result, child = true)
             }
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/parent")
+                .setMethodCallHandler(::parentConsole)
         }
         control.setMethodCallHandler { call, result ->
             when (call.method) {
                 "unlockDevice" -> unlockWithDevice(result)
-                "beginParentLogin" -> {
-                    if (foreground === this && !auth.unlocked && ScreenTime.managed(this)) {
-                        parentLogin = true
+                "parentLogin" -> {
+                    val visible = call.arguments == true && foreground === this && !auth.unlocked && ScreenTime.managed(this)
+                    if (visible != parentLogin) {
+                        parentLogin = visible
                         ScreenTimeService.accessChanged(this)
                     }
                     result.success(null)
@@ -288,25 +293,7 @@ class MainActivity : FlutterActivity() {
                     ScreenShareService.stop(this)
                     result.success(null)
                 }
-                "subscribe", "screenFrame", "screenReply" -> {
-                    val started = generation
-                    val subscribe = call.method == "subscribe"
-                    run(result, if (call.method == "screenFrame") viewerWorker else subscriptionWorker) {
-                        fun verifyViewer() {
-                            check(foreground === this && started == generation && parent) { "Session interrompue." }
-                            auth.requireUnlocked()
-                        }
-                        verifyViewer()
-                        val channel = requireNotNull(call.argument<String>("channel"))
-                        val response = when {
-                            subscribe -> remote.subscribe(channel)
-                            call.method == "screenReply" -> remote.screenReply(channel, requireNotNull(call.argument<String>("id")))
-                            else -> remote.screenFrame(channel, call.argument<String>("previous"))
-                        }
-                        verifyViewer()
-                        response
-                    }
-                }
+                "subscribe", "screenFrame", "screenReply" -> parentRead(call, result, console = false)
                 "requestPairCamera" -> requestAppPermission(Manifest.permission.CAMERA, result)
                 "requestPushPermission" -> requestAppPermission(Manifest.permission.POST_NOTIFICATIONS, result)
                 "requestChildNotifications" ->
@@ -624,6 +611,59 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun verifyParent(started: Int, console: Boolean) {
+        auth.requireUnlocked()
+        check(foreground === this && started == generation && parent != console &&
+            !config.getBoolean(FAMILY_SETUP_PENDING, false)) { "Session interrompue." }
+    }
+
+    private fun parentRead(call: MethodCall, result: MethodChannel.Result, console: Boolean) {
+        val started = generation
+        run(result, if (call.method == "screenFrame") viewerWorker else subscriptionWorker) {
+            verifyParent(started, console)
+            val source = if (console) consoleRemote else remote
+            val channel = requireNotNull(call.argument<String>("channel"))
+            val response = when (call.method) {
+                "subscribe" -> source.subscribe(channel)
+                "screenReply" -> source.screenReply(channel, requireNotNull(call.argument<String>("id")))
+                else -> source.screenFrame(channel, call.argument<String>("previous"))
+            }
+            verifyParent(started, console)
+            response
+        }
+    }
+
+    // The device remains a child. Only the foreground password session may
+    // use this separate parent account. Device unlock never grants access.
+    private fun parentConsole(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method in setOf("subscribe", "screenReply", "screenFrame")) {
+            return parentRead(call, result, console = true)
+        }
+        val started = generation
+        run(result) {
+            verifyParent(started, console = true)
+            val value = when (call.method) {
+                "state" -> mapOf(
+                    "configured" to true, "admin" to true, "parent" to true, "parentOnly" to true,
+                    "familySupported" to true, "familyConsoleAvailable" to true,
+                    "adminRemainingMs" to auth.adminRemainingMs,
+                    "relay" to consoleRemote.relay.configured, "server" to consoleRemote.relay.server,
+                    "syncSeconds" to consoleRemote.syncSeconds, "children" to consoleRemote.children(),
+                    "requests" to consoleRemote.inbox(),
+                )
+                "setParentAutoLock", "setDeviceUnlock", "enablePush", "disablePush",
+                "switchToChild", "familySetupComplete" -> error("Réglage réservé au téléphone du parent.")
+                "forgetConsole" -> {
+                    consoleRemote.forgetConsole()
+                    consoleFamily.write("")
+                }
+                else -> handleAdmin(call, consoleRemote, consoleFamily, parent = true, console = true)
+            }
+            verifyParent(started, console = true)
+            value
+        }
+    }
+
     private fun snapshot(): Map<String, Any> {
         val admin = auth.unlocked
         val resetAccess = if (admin && !parent) policy.resetAccess else FactoryResetAccess.UNAVAILABLE
@@ -636,6 +676,9 @@ class MainActivity : FlutterActivity() {
             "deviceUnlockAvailable" to (parent && deviceSecure),
             "deviceUnlock" to (parent && deviceUnlock),
             "familySupported" to true,
+            "familyConsoleAvailable" to (admin && !parent && !BuildConfig.PARENT_ONLY),
+            "adminRemainingMs" to auth.adminRemainingMs,
+            "familyConsoleEnrolled" to (admin && !parent && consoleFamily.enrolled),
             "familySetupPending" to (auth.configured && config.getBoolean(FAMILY_SETUP_PENDING, false)),
             "owner" to policy.owner, "guarded" to policy.guarded, "debug" to policy.debug,
             "canFactoryReset" to (resetAccess == FactoryResetAccess.GRANTED),
@@ -798,6 +841,13 @@ class MainActivity : FlutterActivity() {
         }
         // No Flutter state, caller-supplied role or Intent can grant an admin session.
         auth.requireUnlocked()
+        return handleAdmin(call, remote, family, parent, console = false)
+    }
+
+    private fun handleAdmin(call: MethodCall, remote: RemoteApprovals, family: FamilyStorage,
+                            parent: Boolean, console: Boolean): Any? {
+        fun string(key: String) = requireNotNull(call.argument<String>(key))
+        fun bool(key: String) = requireNotNull(call.argument<Boolean>(key))
         when (call.method) {
             "factoryReset", "factoryResetChild" -> {
                 val remoteTarget = call.method == "factoryResetChild"
@@ -846,7 +896,7 @@ class MainActivity : FlutterActivity() {
             }
             "relay" -> {
                 val server = string("server")
-                if (parent && server.trim().trimEnd('/') != remote.relay.server) remote.push.disconnect()
+                if (parent && !console && server.trim().trimEnd('/') != remote.relay.server) remote.push.disconnect()
                 remote.relay.configure(server, string("token"))
                 if (!parent) PlaySyncJob.refresh(applicationContext)
                 return Unit
@@ -886,6 +936,7 @@ class MainActivity : FlutterActivity() {
                 "inviteScreen" -> remote.inviteScreen(string("channel"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
                 "setChildUpdates" -> remote.setChildUpdates(string("channel"), bool("allowed"))
+                "childMaintenance" -> remote.maintainChild(string("channel"), string("action"))
                 "setChildAccess" -> remote.setChildAccess(
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
                     bool("blocked"), auth::requireUnlocked,

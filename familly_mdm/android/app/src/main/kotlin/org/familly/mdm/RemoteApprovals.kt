@@ -63,15 +63,17 @@ internal fun maySendDecision(row: JSONObject) = row.opt("status") != "approved" 
     (!row.has("apkOrigin") && row.opt("source") in setOf("play", "appstore"))
 
 /** All mutations are executed on MainActivity's single serial worker. */
-internal class RemoteApprovals(private val context: Context) {
+internal class RemoteApprovals(private val context: Context, private val console: Boolean = false) {
     private companion object {
         val statusNetwork = Executors.newSingleThreadExecutor()
         // Accessed only from MainActivity.worker, including completion callbacks.
         val nextStatusCheck = mutableMapOf<String, Long>()
     }
 
-    private val prefs = context.getSharedPreferences("family_links", Context.MODE_PRIVATE)
-    val relay = FamilyRelay(context)
+    private fun store(name: String) = context.getSharedPreferences(
+        if (console) "parent_console_$name" else name, Context.MODE_PRIVATE)
+    private val prefs = store("family_links")
+    val relay = FamilyRelay(context, console)
     val push by lazy { ParentPush(context) }
     val linked get() = prefs.contains("local")
     val syncSeconds get() = prefs.getInt("syncSeconds", FamilyRelay.DEFAULT_SYNC_SECONDS)
@@ -96,7 +98,7 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
     private val queue = PlayRequests(context)
-    private val appRules = context.getSharedPreferences("synced_app_policy", Context.MODE_PRIVATE)
+    private val appRules = store("synced_app_policy")
     private val handledUninstalls = context.getSharedPreferences("remote_uninstalls", Context.MODE_PRIVATE)
 
     private fun JSONObject.toMap(): Map<String, Any> = keys().asSequence().associateWith { key ->
@@ -183,9 +185,9 @@ internal class RemoteApprovals(private val context: Context) {
     }
 
     fun familyRelay(server: String?, parent: Boolean) {
-        val enabled = parent && push.enabled
+        val enabled = parent && !console && push.enabled
         val changed = relay.configureFamily(server) {
-            if (parent) push.disconnect()
+            if (parent && !console) push.disconnect()
         }
         if (changed) {
             if (!parent) invitations.clear()
@@ -202,7 +204,15 @@ internal class RemoteApprovals(private val context: Context) {
         for (device in changes.additions) {
             addChild(device.name, device.link.code, device.platform)
         }
-        if (push.enabled && changes.additions.any { it.link.channel !in existing }) push.sync()
+        if (!console && push.enabled && changes.additions.any { it.link.channel !in existing }) push.sync()
+    }
+
+    fun forgetConsole() {
+        check(console)
+        requestTags.clear()
+        check(prefs.edit().clear().commit())
+        check(appRules.edit().clear().commit())
+        relay.configure("", "")
     }
 
     fun addChild(label: String, code: String, platform: String? = null) {
@@ -219,6 +229,7 @@ internal class RemoteApprovals(private val context: Context) {
     }
 
     fun remove(channel: String) {
+        require(!console || channel != "local")
         val credential = if (channel == "local") null else peer(channel).relayCredential
         val editor = prefs.edit()
         if (channel == "local") editor.remove("local").remove("localResetNonce")
@@ -242,7 +253,7 @@ internal class RemoteApprovals(private val context: Context) {
         }
         if (channel != "local") {
             requestTags.remove(channel)
-            push.remove(channel, credential!!)
+            if (!console) push.remove(channel, credential!!)
         }
     }
 
@@ -544,9 +555,19 @@ internal class RemoteApprovals(private val context: Context) {
                 check(prefs.edit().putString("localResetNonce", it).commit())
             }
         }
-        // Preserve the time settings report even for a very large local roster.
-        val withProfiles = link.deviceState(state + ("profiles" to ScreenTime.profileReport(context)))
-        val report = if (withProfiles.length <= 8192) withProfiles else link.deviceState(state)
+        val maintenance = mapOf(
+            "version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            "managedUpdates" to ManagedUpdate.available(policy),
+            "appUpdate" to ManagedUpdate.snapshot(context),
+            "catalog" to runCatching { ExerciseUpdates.snapshot(context) }.getOrNull(),
+            "playClicks" to PlayAttemptService.enabled(context),
+            "resetPermission" to (policy.resetAccess == FactoryResetAccess.NEEDS_PERMISSION),
+        )
+        // Never displace the profile acknowledgement with optional status.
+        val profiles = mapOf("profiles" to ScreenTime.profileReport(context))
+        val extra = mapOf("maintenance" to maintenance)
+        val report = sequenceOf(state + profiles + extra, state + profiles, state + extra, state)
+            .map(link::deviceState).first { it.length <= 8192 }
         relay.put(link.channel, "requests", "00000000000000000000000000000002", report, link.relayCredential)
         lastUpdatesReport = updates
     }
@@ -580,6 +601,7 @@ internal class RemoteApprovals(private val context: Context) {
         // Enforce parental access before any update checks, installation decisions or settings reports.
         applyAccess(link, answers)
         if (ScreenTime.managed(context)) {
+            applyMaintenance(link, answers)
             for (token in answers) {
                 val reset = runCatching { link.readTimeReset(token) }.getOrNull() ?: continue
                 ScreenTime.resetTime(context, reset)
@@ -665,6 +687,56 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
 
+    fun maintainChild(channel: String, name: String) {
+        val link = peer(channel)
+        val action = DeviceMaintenance.parse(name)
+        check(relay.configured && !prefs.getBoolean("ios:$channel", false) &&
+            !prefs.contains("managedTarget:$channel") &&
+            JSONObject(appRules.getString("device-state:$channel", "{}")!!).has("maintenance")) {
+            "Synchronisez d’abord cet Android géré."
+        }
+        relay.put(channel, "answers", action.slot, link.maintenance(action), link.relayCredential)
+    }
+
+    private fun applyMaintenance(link: FamilyLink, answers: List<String>) {
+        val server = relay.server
+        for (token in answers) {
+            val request = runCatching { link.readMaintenance(token) }.getOrNull() ?: continue
+            val action = request.action
+            val key = "maintenance:${link.channel}:${action.wire}"
+            // The mailbox retains commands. Commit before dispatch, including
+            // across restarts, so a replay cannot clear later history.
+            if (!request.fresh(System.currentTimeMillis(), prefs.getLong(key, 0))) continue
+            check(prefs.edit().putLong(key, request.issued).commit())
+            if (action == DeviceMaintenance.HISTORY) {
+                queue.clearHistory(request.issued)
+                continue
+            }
+            val worker = if (action == DeviceMaintenance.CATALOG) ExerciseUpdates.worker else MainActivity.updateWorker
+            worker.execute {
+                fun current() = runCatching {
+                    linked && local().channel == link.channel && relay.configured &&
+                        relay.server == server && ScreenTime.managed(context)
+                }.getOrDefault(false)
+                if (!current()) return@execute
+                runCatching {
+                    when (action) {
+                        DeviceMaintenance.CATALOG -> ExerciseUpdates.checkForUpdates(context, manual = true)
+                        DeviceMaintenance.CHECK -> ManagedUpdate(context).checkForUpdate()
+                        DeviceMaintenance.UPDATE -> if (FamilyPolicy(context).guarded) {
+                            ManagedUpdate(context).run(manual = true)
+                        }
+                        DeviceMaintenance.HISTORY -> Unit
+                    }
+                    Unit
+                }
+                MainActivity.worker.execute {
+                    runCatching { if (current()) reportLocalTime() }
+                }
+            }
+        }
+    }
+
     fun syncParent(only: String? = null) {
         var managedError: RuntimeException? = null
         for (channel in only?.let { listOf(it) } ?: channels()) {
@@ -742,7 +814,7 @@ internal class RemoteApprovals(private val context: Context) {
             syncPolicies(link, delivered)
             tag?.let { requestTags[channel] = it } ?: requestTags.remove(channel)
         }
-        push.sync(only)
+        if (!console) push.sync(only)
         managedError?.let { throw it }
     }
 

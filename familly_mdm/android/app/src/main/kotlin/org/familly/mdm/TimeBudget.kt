@@ -133,6 +133,7 @@ internal data class TimeBudget(
     val needsLease get() = !needsProfile && !access.blocked && punishment == null &&
         (shared == null || bonusRemaining == 0L && (profileId == null || baseRemaining > 0))
     val locked get() = needsProfile || access.blocked || punishment != null || remaining == 0L
+    val counting get() = runningSince >= 0 && !locked
     // Zero credit may just mean that the relay hasn't issued the next lease.
     val canEarn get() = punishment == null && (shared == null || shared.renewal > 0) && !needsProfile && !access.blocked &&
         displayRemaining == 0L && rules.bonusMinutes > 0 &&

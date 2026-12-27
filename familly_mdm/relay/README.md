@@ -22,6 +22,12 @@ L’Android géré utilise la valeur `watch` reçue avec sa réservation pour é
 
 Seul un parent authentifié peut envoyer `PUT /v1/families/{famille}/time-reset` avec l’identifiant `child`, la `version` du registre et l’échéance `renewAt` du solde affiché. Le relais vérifie le planning et la journée en cours puis supprime dans la même transaction le débit et les réservations de cet enfant. Une ancienne réservation ne peut donc pas recréditer le nouveau solde.
 
+### Punition par enfant
+
+Un parent envoie `PUT /v1/families/{famille}/punishment` avec `version`, `child` et `minutes` (1 à 1 440) pour lancer une punition. Pour l’arrêter, il remplace `minutes` par `session`, l’identifiant de la punition en cours. Une version ou une session périmée renvoie HTTP 409. Pendant la punition, le relais suspend les nouvelles réservations et inclut `punishment` dans le solde de l’enfant.
+
+L’Android corrige localement chaque exercice. Il envoie à `PUT /v1/families/time` un objet `answer` contenant `session`, `index` (à partir de zéro) et `correct` (booléen) avec la preuve individuelle du profil. Le relais valide une seule réponse par position. SQLite conserve les compteurs, l’heure de départ et l’échéance ajustée, sans les questions ni le texte saisi. Le [barème](../README.md#mode-punition) utilise l’horloge du relais. Une remise à zéro du planning ou un changement de journée conserve la progression.
+
 Déployez le relais avec sa base SQLite persistante et ses données de fuseaux horaires avant les clients. Utilisez des clients à jour pour modifier le registre. Sauvegardez la base, car la copie chiffrée des parents contient les plannings mais pas la consommation en cours.
 
 ## Essai local

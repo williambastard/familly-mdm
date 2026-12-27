@@ -13,6 +13,7 @@ import 'child_messages.dart';
 import 'child_profiles.dart';
 import 'components.dart';
 import 'device_access.dart';
+import 'device_maintenance.dart';
 import 'factory_reset.dart';
 import 'family.dart';
 import 'family_dialogs.dart';
@@ -79,7 +80,13 @@ class FamilyHome extends StatefulWidget {
 }
 
 class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
-  static const channel = MethodChannel('org.familly.mdm/control');
+  static const _device = MethodChannel('org.familly.mdm/control');
+  static const _console = MethodChannel('org.familly.mdm/parent');
+  bool familyConsole = false;
+  FamilyAccount? childMembership;
+  MethodChannel get channel => familyConsole ? _console : _device;
+  bool get consoleAvailable =>
+      admin && !setupPending && state?['familyConsoleAvailable'] == true;
   RowData? state;
   List<RowData>? apps;
   String? failure;
@@ -115,7 +122,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   FamilyError? familyError;
   void familySetState(VoidCallback change) => setState(change);
   final subscriptions = <String, Timer>{};
-  final screenRequests = <String, ScreenRequest>{};
+  // Keep the pending invitation ID across a lock, separate for each account.
+  // SharedScreen itself discards all frames when its route closes.
+  final screenRequests = <(bool, String), ScreenRequest>{};
   int get syncSeconds => state?['syncSeconds'] as int? ?? 5;
   bool get ios => state?['ios'] == true;
   bool get parent => state?['parent'] == true;
@@ -151,6 +160,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   bool get needsProfile => !admin && time?['needsProfile'] == true;
   bool get timedOut => !admin && time?['locked'] == true;
+  bool get waitingForCredit =>
+      !needsProfile &&
+      time?['accessBlocked'] != true &&
+      (time?['checkingTime'] == true || time?['waitingForTime'] == true);
   bool get online =>
       !timedOut &&
       state?['relay'] == true &&
@@ -172,8 +185,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.pointerRouter.addGlobalRoute(trackPointer);
     HardwareKeyboard.instance.addHandler(trackKeyboard);
     FocusManager.instance.addListener(trackFocus);
-    channel.setMethodCallHandler((call) async {
+    _device.setMethodCallHandler((call) async {
       if (!mounted) return;
+      if (familyConsole) return;
       if (call.method == 'requestsChanged') {
         await load();
         return;
@@ -199,10 +213,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (call.method != 'timeChanged' || state == null) return;
       final before = timedOut;
       final wasWaiting = needsProfile;
+      final wasChecking = waitingForCredit;
+      final wasUnlocking = unlocking;
       setState(() {
         state = {...state!, 'time': call.arguments};
-        if (timedOut && !before) unlocking = false;
+        // Returning a shared reservation while typing can temporarily lock
+        // the device. Keep the form and the text the parent already entered.
+        if (timedOut && (!before || wasChecking) && !waitingForCredit) {
+          unlocking = false;
+        }
       });
+      if (wasUnlocking && !unlocking) await reportParentLogin();
+      if (!mounted) return;
       // The inbox is also available on the locked screen. Keep a message
       // readable if the daily allowance runs out while it is open.
       if (needsProfile && !wasWaiting || timedOut && !before && !showingNotices) {
@@ -238,7 +260,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     FocusManager.instance.removeListener(trackFocus);
     focusedInput?.removeListener(parentInput);
     removeCover();
-    channel.setMethodCallHandler(null);
+    _device.setMethodCallHandler(null);
     refresh?.cancel();
     session?.cancel();
     recovery?.cancel();
@@ -256,7 +278,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     if (status == AppLifecycleState.paused ||
         status == AppLifecycleState.hidden) {
-      if (admin && parent) {
+      if (admin && parent && !familyConsole) {
         if (privacyCover != null) return;
         // Keep the route stack and scroll positions, but never show an old
         // frame until the native clock has checked the session on resume.
@@ -272,6 +294,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (privacyCover != null) {
         unawaited(resumeParent());
       } else if (!unlockingDevice) {
+        if (login) unawaited(reportParentLogin());
         unawaited(load());
       }
     }
@@ -341,6 +364,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   void parentInput() {
     if (!mounted ||
+        familyConsole ||
         !admin ||
         !parent ||
         !parentAutoLock ||
@@ -400,6 +424,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     setState(() {
       if (admin) failure = null;
+      childMembership = null;
+      if (familyConsole) {
+        familyConsole = false;
+        state = null;
+      }
       if (state != null) {
         state = {
           ...state!,
@@ -549,9 +578,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> reportParentLogin() async {
+    if (time == null) return;
+    await _device.invokeMethod<void>('parentLogin', login);
+  }
+
   Future<void> lock() async {
     conceal();
-    await channel.invokeMethod<void>('lock');
+    await _device.invokeMethod<void>('lock');
     if (!parent) await load();
   }
 
@@ -568,6 +602,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         return;
       }
       if (admin && result['admin'] != true) conceal();
+      if (!admin && !familyConsole && result['admin'] == true &&
+          result['familyConsoleEnrolled'] == true &&
+          result['familySetupPending'] != true) {
+        familyConsole = true;
+        await load();
+        return;
+      }
       final opening = !admin || parent != (result['parent'] == true);
       final policyChanged = parentAutoLock != (result['parentIdleMs'] != -1);
       // Compose the first unlocked frame with the local family already present.
@@ -581,6 +622,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         await readFamily(started, asParent: result['parent'] == true);
         if (!active(started)) return;
       }
+      final wasLogin = login;
       setState(() {
         if (parent != (result['parent'] == true)) tab = 0;
         state = result;
@@ -588,6 +630,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
+      if (!wasLogin && login) unawaited(reportParentLogin());
       if (result['playShare'] case final String name
           when name.isNotEmpty && childHome && canRequestPlay && !timedOut) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -598,14 +641,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       if (admin && (opening || policyChanged || session == null)) {
         if (policyChanged) activityID++;
-        if (parent && !parentAutoLock) {
+        if (familyConsole) {
+          // Changing the view must not extend the child's local admin session.
+          armSession(Duration(milliseconds: result['adminRemainingMs'] as int? ?? 120000));
+        } else if (parent && !parentAutoLock) {
           session?.cancel();
           session = null;
         } else if (parent) {
           final ms = result['parentIdleMs'] as int?;
           armSession(Duration(milliseconds: ms ?? parentIdle.inMilliseconds));
         } else {
-          armSession(const Duration(minutes: 2));
+          armSession(Duration(milliseconds: result['adminRemainingMs'] as int? ?? 120000));
         }
       }
       if (readLocalFamily && family != null) unawaited(refreshFamily());
@@ -621,6 +667,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         setState(() => failure = 'Familly MDM nécessite Android ou iOS.');
       }
     } on PlatformException catch (e) {
+      if (active(started) && familyConsole) {
+        await lock();
+        return;
+      }
       if (mounted && started == epoch) {
         setState(() => failure = e.message ?? 'Chargement impossible.');
       }
@@ -656,7 +706,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (!current()) return;
       if (method == 'relay' || method == 'setSyncSeconds') stopSubscriptions();
       if (method == 'change' && (!parent || parentAutoLock)) {
-        armSession(parent ? parentIdle : const Duration(minutes: 2));
+        armSession(parent && !familyConsole ? parentIdle : const Duration(minutes: 2));
       }
       if (method == 'unlockDevice' && result != true) return;
       if (method == 'apps' || method == 'suspend') {
@@ -742,6 +792,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'restoreAccess') notify(result as String);
       if (method == 'factoryReset') {
         notify('Réinitialisation demandée à Android.');
+      }
+      if (method == 'childMaintenance') {
+        notify('Commande envoyée. L’appareil doit se connecter dans les 15 minutes pour la recevoir.');
       }
       if (method == 'factoryResetChild') {
         notify(
@@ -1435,6 +1488,27 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     return null;
   }
 
+  Future<void> maintainChild(RowData child, String action) async {
+    if (!admin || !parent || !online || busy) return;
+    final started = epoch;
+    final id = child['channel'] as String;
+    final name = child['name'] as String;
+    if (action == 'history' || action == 'update') {
+      final clear = action == 'history';
+      final confirmed = await prompt(Prompt(
+        clear ? 'Effacer l’historique de « $name » ?' : 'Mettre à jour « $name » ?',
+        clear
+            ? 'Seules les demandes terminées sur cet appareil seront effacées. Les demandes en attente et les autres appareils seront conservés.'
+            : 'Familly MDM recherchera et installera sa dernière mise à jour signée sur cet Android.',
+        [],
+        action: clear ? 'Effacer' : 'Mettre à jour',
+      ));
+      if (confirmed == null || !active(started)) return;
+    }
+    if (!children.any((d) => d['channel'] == id && d['name'] == name)) return;
+    await execute('childMaintenance', {'channel': id, 'action': action});
+  }
+
   Future<void> manageChildTime(RowData child) async {
     final started = epoch;
     final settings = await loadChildSettings(child);
@@ -1528,7 +1602,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<bool> Function()? get requestCamera => ios
       ? null
       : () async =>
-            await channel.invokeMethod<bool>('requestPairCamera') == true;
+            await _device.invokeMethod<bool>('requestPairCamera') == true;
 
   Future<void> addChild() async {
     final started = epoch;
@@ -1538,7 +1612,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     );
     if (values != null && mounted && admin && started == epoch) {
       await execute('addChild', {'name': values.name, 'code': values.code});
-      if (mounted && parent && !ios) await push(true);
+      if (mounted && parent && !ios && !familyConsole) await push(true);
     }
   }
 
@@ -1824,7 +1898,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     final device = child['channel'] as String;
     screenRequests.removeWhere((_, request) => request.pending == null);
-    final request = screenRequests.putIfAbsent(device, ScreenRequest.new);
+    final request = screenRequests.putIfAbsent(
+      (familyConsole, device),
+      ScreenRequest.new,
+    );
+    final viewer = channel;
     await Navigator.of(context).push<void>(
       PageRouteBuilder<void>(
         transitionDuration: Duration.zero,
@@ -1832,15 +1910,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         pageBuilder: (_, _, _) => SharedScreen(
           name: child['name'] as String,
           request: request,
-          invite: () async => (await channel.invokeMethod<String>(
+          invite: () async => (await viewer.invokeMethod<String>(
             'inviteScreen',
             {'channel': device},
           ))!,
-          readReply: (id) => channel.invokeMethod<bool>('screenReply', {
+          readReply: (id) => viewer.invokeMethod<bool>('screenReply', {
             'channel': device,
             'id': id,
           }),
-          readFrame: (previous) => channel.invokeMapMethod<Object?, Object?>(
+          readFrame: (previous) => viewer.invokeMapMethod<Object?, Object?>(
             'screenFrame',
             {'channel': device, 'previous': ?previous},
           ),
@@ -2059,7 +2137,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           online: online,
           notifications: state!['pushEnabled'] == true,
           onMessage: composeMessage,
-          onNotifications: state!['pushEnabled'] == true
+          onNotifications: familyConsole ? null : state!['pushEnabled'] == true
               ? () => setState(() => tab = 2)
               : () => push(true),
         )
@@ -2489,6 +2567,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                         })
                       : null,
                 ),
+                if (child['settings'] case {
+                  'maintenance': final RowData details,
+                  'protected': final bool guarded,
+                } when child['managedPlay'] != true && details['version'] is String)
+                  DeviceMaintenance(
+                    key: ValueKey(('maintenance', child['channel'])),
+                    details: details,
+                    guarded: guarded,
+                    autoUpdates: child['autoUpdates'] != false,
+                    onAction: online ? (action) => maintainChild(child, action) : null,
+                  ),
                 if (canResetChild(child)) ...[
                   const Divider(),
                   FactoryResetTile(
@@ -2785,7 +2874,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         configureSync,
         'Toutes les $syncSeconds secondes sur ce téléphone',
       ),
-    if (parent)
+    if (parent && !familyConsole)
       Panel(
         child: SwitchListTile(
           title: const Text('Notifications des demandes'),
@@ -2799,6 +2888,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
       ),
     const SectionTitle('Administration'),
+    if (familyConsole && (family != null || children.isNotEmpty))
+      option(
+        'Retirer cet accès parent',
+        Icons.person_remove_outlined,
+        forgetConsole,
+        'Supprimer les données parentales de cet appareil et conserver la supervision.',
+      ),
     if (parent && state?['deviceUnlockAvailable'] != null)
       Panel(
         child: SwitchListTile(
@@ -2859,7 +2955,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       'Verrouiller',
       Icons.lock_outline,
       lock,
-      parent ? 'Fermer immédiatement la session parent.' : 'Verrouillage automatique après deux minutes ou en quittant l’application.',
+      parent && !familyConsole ? 'Fermer immédiatement la session parent.' : 'Verrouillage automatique après deux minutes ou en quittant l’application.',
     ),
   ];
 
@@ -2897,7 +2993,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
         if (login && !parent && !setupPending)
           TextButton(
-            onPressed: () => setState(() => unlocking = false),
+            onPressed: time == null ? () => setState(() => unlocking = false) : lock,
             child: const Text('Annuler'),
           ),
       ];
@@ -2930,11 +3026,32 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final content = page;
     // A section heading already includes its own space above the title.
     final top = content.firstOrNull is SectionTitle ? 0.0 : 12.0;
-    return ListView(
-      key: ValueKey((tab, admin, login, timedOut, needsProfile)),
+    final list = ListView(
+      key: ValueKey((
+        tab, admin, login, familyConsole, !login && timedOut, !login && needsProfile,
+      )),
       padding: EdgeInsets.fromLTRB(gutter, top, gutter, 32),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: content,
+    );
+    if (!consoleAvailable) return list;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(gutter, 8, gutter, 4),
+          child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: true, label: Text('Ma famille')),
+              ButtonSegment(value: false, label: Text('Cet appareil')),
+            ],
+            selected: {familyConsole},
+            showSelectedIcon: false,
+            onSelectionChanged: busy ? null : (value) => selectConsole(value.single),
+          ),
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 
@@ -3021,7 +3138,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: (width - 2 * edge) * .54),
                 child: TextButton.icon(
-                  onPressed: () => setState(() => unlocking = true),
+                  onPressed: () {
+                    setState(() => unlocking = true);
+                    unawaited(reportParentLogin());
+                  },
                   style: TextButton.styleFrom(
                     backgroundColor: Colors.white,
                     foregroundColor: ink,

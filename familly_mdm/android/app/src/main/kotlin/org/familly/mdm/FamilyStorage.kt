@@ -29,6 +29,13 @@ internal class FamilyStorage(
         private const val IV_BYTES = 12
         private const val TAG_BYTES = 16
 
+        // A family administrator on a supervised Android needs a separate
+        // invitation and key. Never replace the device's child membership.
+        fun parentConsole(context: Context) =
+            FamilyStorage(File(context.noBackupFilesDir, "parent-console.bin")) { create ->
+                deviceKey(create, "org.familly.mdm.parent-console.v1")
+            }
+
         fun archiveReceipt(file: File) = FamilyStorage(file) { create ->
             deviceKey(create, "org.familly.mdm.archive-removal.v1")
         }

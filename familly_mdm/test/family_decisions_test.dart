@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:familly_mdm/child_dashboard.dart';
 import 'package:familly_mdm/components.dart';
 import 'package:familly_mdm/family.dart';
 import 'package:familly_mdm/main.dart';
@@ -58,6 +59,7 @@ void main() {
     WidgetTester tester, {
     bool conflict = false,
     bool onlyPhone = false,
+    bool sharedTablet = false,
     bool managedTablet = false,
     bool managedPhone = false,
     bool managedRequest = false,
@@ -73,6 +75,20 @@ void main() {
     );
     local = (await tester.runAsync(() async {
       final account = await api.create('Parent', _phones);
+      if (sharedTablet) {
+        return api.edit(account, (r) {
+          final id = r.editProfile(
+            null,
+            'Noé',
+            r.devices.keys.toSet(),
+            verifier: base64.encode(List.filled(32, 1)),
+          );
+          r.allowed[id] = {'org.example.agenda'};
+          r.editProfile(null, 'Lou', {
+            _phones.last['channel']!,
+          }, verifier: base64.encode(List.filled(32, 2)));
+        });
+      }
       return api.edit(
         account,
         (r) => r.editGroup(null, 'Noé', r.devices.keys.toSet()),
@@ -136,6 +152,7 @@ void main() {
         case 'lock':
           unlocked = false;
           return null;
+        case 'installChildApp':
         case 'shareApproval':
           responses.add(call);
           return null;
@@ -182,6 +199,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(count.hitTestable(), findsOneWidget);
   }
+
+  testWidgets('Installer pour Noé inclut sa tablette partagée avec Lou', (
+    tester,
+  ) async {
+    await start(tester, sharedTablet: true);
+    final install = find.descendant(
+      of: find.byWidgetPredicate((w) => w is FamilyChildCard && w.name == 'Noé'),
+      matching: find.text('Installer à distance'),
+    );
+    await tester.scrollUntilVisible(
+      install,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    await tap(tester, 'Installer sur tous ses appareils');
+    await tester.enterText(find.byType(TextField).last, 'org.example.agenda');
+    await tap(tester, 'Envoyer à tous');
+    expect(responses.map((c) => c.method), [
+      'installChildApp',
+      'installChildApp',
+    ]);
+    expect(
+      responses.map((c) => c.arguments['channel']),
+      unorderedEquals(_phones.map((p) => p['channel'])),
+    );
+    expect(
+      responses.map((c) => c.arguments['packageName']),
+      everyElement('org.example.agenda'),
+    );
+  });
 
   testWidgets('Un parent confirme le rétablissement du quota partagé', (
     tester,
@@ -231,40 +281,41 @@ void main() {
     expect(find.text(action), findsNothing);
   });
 
-  testWidgets('Une limite passée à zéro permet d’effacer le temps déjà utilisé', (
-    tester,
-  ) async {
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await start(tester, spent: true);
-    final id = local.roster!.groups.keys.single;
-    timeReads.single.complete({
-      'version': local.roster!.version,
-      'revision': 'a' * 64,
-      'budgets': {
-        id: {
-          'minutes': 0,
-          'charged': 90000,
-          'renewAt': 1800000000000,
-          'running': [],
+  testWidgets(
+    'Une limite passée à zéro permet d’effacer le temps déjà utilisé',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await start(tester, spent: true);
+      final id = local.roster!.groups.keys.single;
+      timeReads.single.complete({
+        'version': local.roster!.version,
+        'revision': 'a' * 64,
+        'budgets': {
+          id: {
+            'minutes': 0,
+            'charged': 90000,
+            'renewAt': 1800000000000,
+            'running': [],
+          },
         },
-      },
-    });
-    await tester.pumpAndSettle();
-    const action = 'Réinitialiser le compteur';
-    await tester.scrollUntilVisible(
-      find.text(action),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Temps utilisé · 1 min 30 s'), findsOneWidget);
-    await tap(tester, action);
-    expect(find.textContaining('prévoit 0 min'), findsOneWidget);
-    await tap(tester, 'Réinitialiser');
-    expect(resets.single['child'], id);
-    expect(find.text('0 min de temps prévu'), findsOneWidget);
-    expect(find.text('Temps utilisé · 0 min 00 s'), findsOneWidget);
-    expect(find.text(action), findsNothing);
-  });
+      });
+      await tester.pumpAndSettle();
+      const action = 'Réinitialiser le compteur';
+      await tester.scrollUntilVisible(
+        find.text(action),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Temps utilisé · 1 min 30 s'), findsOneWidget);
+      await tap(tester, action);
+      expect(find.textContaining('prévoit 0 min'), findsOneWidget);
+      await tap(tester, 'Réinitialiser');
+      expect(resets.single['child'], id);
+      expect(find.text('0 min de temps prévu'), findsOneWidget);
+      expect(find.text('Temps utilisé · 0 min 00 s'), findsOneWidget);
+      expect(find.text(action), findsNothing);
+    },
+  );
 
   for (final managed in [false, true]) {
     testWidgets(

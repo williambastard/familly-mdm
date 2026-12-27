@@ -120,12 +120,25 @@ final class ParentController {
     return verified
   }
 
-  func state() -> [String: Any] {
+  func state(console: Bool = false) -> [String: Any] {
     do { try restoreRole() } catch { return ["ios": true, "storageError": true] }
     let data = current?.data
+    if console, child != nil, let data {
+      return [
+        "configured": true, "admin": true, "parent": true, "ios": true, "parentOnly": true,
+        "familySupported": true, "familyConsoleAvailable": true,
+        "adminRemainingMs": max(0, Int(ceil(remaining * 1000))),
+        "relay": data.relay != nil, "server": data.relay?.server ?? "",
+        "syncSeconds": data.syncSeconds ?? ParentRelay.defaultSyncSeconds,
+        "children": data.inbox.children, "requests": data.inbox.requests,
+      ]
+    }
     let relay = child?.relay ?? data?.relay
     return [
       "configured": store.configured, "parent": child == nil, "ios": true, "familySupported": true,
+      "familyConsoleAvailable": child != nil && data != nil,
+      "familyConsoleEnrolled": child != nil && data?.consoleFamilyJSON != nil,
+      "adminRemainingMs": child != nil && data != nil ? max(0, Int(ceil(remaining * 1000))) : 0,
       "admin": data != nil, "owner": false, "guarded": false,
       "parentIdleMs": parentRemaining(),
       "deviceUnlock": child == nil && deviceUnlock,
@@ -195,11 +208,18 @@ final class ParentController {
     } catch { return false }
   }
 
-  func handle(_ method: String, _ arguments: [String: Any]) async throws -> Any? {
-    if method == "state" { return state() }
+  func handle(_ method: String, _ arguments: [String: Any], console: Bool = false) async throws -> Any? {
+    if method == "state" { return state(console: console) }
     if method == "lock" { lock(); return nil }
     try restoreRole()
     let started = generation
+    if console {
+      _ = try requireSession(started)
+      guard child != nil, !["create", "unlock", "unlockDevice", "setParentAutoLock", "setDeviceUnlock",
+        "enablePush", "disablePush", "switchToChild", "switchToParent"].contains(method) else {
+        throw ParentError("Réglage réservé au téléphone du parent.")
+      }
+    }
     func string(_ name: String) throws -> String {
       guard let value = arguments[name] as? String else { throw ParentError("Valeur manquante.") }
       return value
@@ -226,7 +246,7 @@ final class ParentController {
       return try active.inbox.screenReply(channel: channel, id: string("id"), messages: messages)
     }
     if method == "subscribe" {
-      if let child {
+      if !console, let child {
         return try await subscribeToAnswers(child, started: started)
       }
       return try await subscribe(channel: string("channel"), started: started)
@@ -277,7 +297,7 @@ final class ParentController {
     }
 
     if ["familyRead", "familyWrite", "familyDevices", "familyApply", "familyVerifier"].contains(method) {
-      return try await handleFamily(method, arguments, started: started)
+      return try await handleFamily(method, arguments, started: started, console: console)
     }
     if method == "switchToChild" || method == "switchToParent" {
       guard try requireSession(started).data.familyJSON == nil else {
@@ -285,12 +305,20 @@ final class ParentController {
       }
     }
 
-    if let child {
+    if !console, let child {
       return try await handleChild(method, arguments, device: child, started: started)
     }
 
     var next = try requireSession(started)
     switch method {
+    case "forgetConsole":
+      guard console else { throw ParentError("Espace parent local requis.") }
+      beginAccessChange()
+      next.data.inbox = ParentInbox()
+      next.data.consoleFamilyJSON = nil
+      next.data.relay = .defaultValue
+      next.data.syncSeconds = nil
+      next.data.push = nil
     case "setParentAutoLock":
       guard let enabled = arguments["enabled"] as? Bool else { throw ParentError("Choix manquant.") }
       next.data.parentAutoLock = enabled
@@ -326,7 +354,7 @@ final class ParentController {
       cancelSubscriptions()
     case "addChild":
       try next.data.inbox.addChild(name: string("name"), code: string("code"))
-      if next.data.push == nil {
+      if !console && next.data.push == nil {
         next.data.push = PushPreference()
         try save(next)
         try await syncPush(started: started, ask: true)
@@ -472,6 +500,14 @@ final class ParentController {
         throw ParentError("Envoi en attente pour \(failed.joined(separator: ", ")). Nouvel essai à la prochaine synchronisation.")
       }
       return nil
+    case "childMaintenance":
+      let channel = try string("channel")
+      guard let relay = next.data.relay else { throw ParentError("Configurez le relais familial.") }
+      let command = try next.data.inbox.maintenanceCommand(channel: channel, action: string("action"))
+      try await relay.put(channel: channel, id: command.id, message: command.message,
+        auth: next.data.inbox.relayCredential(channel: channel), session: network)
+      _ = try requireSession(started)
+      return nil
     case "resetChildTime":
       let channel = try string("channel")
       guard let relay = next.data.relay, let slot = arguments["slot"] as? Int else {
@@ -566,9 +602,9 @@ final class ParentController {
     session = next
   }
 
-  private func handleFamily(_ method: String, _ arguments: [String: Any], started: Int) async throws -> Any? {
+  private func handleFamily(_ method: String, _ arguments: [String: Any], started: Int, console: Bool) async throws -> Any? {
     var next = try requireSession(started)
-    var device = child
+    var device = console ? nil : child
     let oldChannels = next.data.inbox.channels
     let invalid = ParentError("Configuration de la famille invalide.")
     var changed = false
@@ -582,9 +618,9 @@ final class ParentController {
       _ = try requireSession(started)
       return key.withUnsafeBytes { Data($0).base64EncodedString() }
     case "familyRead":
-      return next.data.familyJSON
+      return console ? next.data.consoleFamilyJSON : next.data.familyJSON
     case "familyDevices":
-      guard var local = child else { return next.data.inbox.familyDevices }
+      guard var local = device else { return next.data.inbox.familyDevices }
       let code = try local.pairCode()
       let channel = try local.pairing().channel
       if child?.linked != true {
@@ -595,8 +631,13 @@ final class ParentController {
     case "familyWrite":
       guard let json = arguments["json"] as? String, json.utf8.count <= 120_000 else { throw invalid }
       let value = json.isEmpty ? nil : json
-      changed = next.data.familyJSON != value
-      next.data.familyJSON = value
+      if console {
+        changed = next.data.consoleFamilyJSON != value
+        next.data.consoleFamilyJSON = value
+      } else {
+        changed = next.data.familyJSON != value
+        next.data.familyJSON = value
+      }
     case "familyApply":
       guard device == nil, let devices = arguments["devices"] as? [[String: Any]],
         let removing = (arguments["removeChannels"] ?? [String]()) as? [String] else { throw invalid }
@@ -625,12 +666,12 @@ final class ParentController {
         if relayChanged || channels.isEmpty { next.data.push = nil }
       }
     }
-    let syncAlerts = device == nil && !channels.isEmpty && (relayChanged || oldChannels != channels)
+    let syncAlerts = !console && device == nil && !channels.isEmpty && (relayChanged || oldChannels != channels)
     let ask = syncAlerts && next.data.push == nil && method == "familyApply"
     if ask { next.data.push = PushPreference() }
-    try store.save(next, child: device)
+    try store.save(next, child: console ? child : device)
     session = next
-    child = device
+    if !console { child = device }
     if syncAlerts, next.data.push?.enabled == true { try await syncPush(started: started, ask: ask) }
     return nil
   }
@@ -684,6 +725,7 @@ final class ParentController {
   }
 
   private func syncPush(started: Int, ask: Bool = false) async throws {
+    guard child == nil else { return }
     var next = try requireSession(started)
     guard let relay = next.data.relay, let preference = next.data.push,
       preference.enabled || preference.pendingRemoval else { return }
@@ -975,6 +1017,8 @@ private extension ParentController {
         guard device.pending.isEmpty else { throw ParentError("Terminez d’abord les demandes en attente.") }
         guard !device.linked else { throw ParentError("Révoquez d’abord le code d’association.") }
         admin.data.archivedChild = device
+        admin.data.familyJSON = admin.data.consoleFamilyJSON
+        admin.data.consoleFamilyJSON = nil
         try store.save(admin, child: nil)
         cancelSubscriptions()
         child = nil

@@ -72,6 +72,51 @@ final class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testFamilyConsoleOnChildPreservesPairingAndLocksWithLocalSession() async throws {
+    let store = ParentStore(directory: directory)
+    let push = TestPushDevice()
+    let control = ParentController(store: store, push: push)
+    _ = try await control.handle("create", ["password": password, "parent": false])
+    _ = try await control.handle("familyWrite", ["json": "child", "server": "https://child.example"])
+    let pairing = try await control.handle("familyDevices", [:]) as? [[String: String]]
+    _ = try await control.handle("familyWrite", ["json": "parent", "server": "https://family.example"],
+      console: true)
+    _ = try await control.handle("addChild", child, console: true)
+    XCTAssertTrue(push.registrations.isEmpty)
+    XCTAssertEqual(control.state()["parent"] as? Bool, false)
+    XCTAssertEqual(control.state()["server"] as? String, "https://child.example")
+    XCTAssertEqual(control.state(console: true)["server"] as? String, "https://family.example")
+    XCTAssertEqual((control.state(console: true)["children"] as? [[String: Any]])?.count, 1)
+    XCTAssertEqual(control.parentRemaining(activity: true), 0)
+    for method in ["setDeviceUnlock", "enablePush", "switchToParent", "setParentAutoLock"] {
+      do {
+        _ = try await control.handle(method, ["enabled": true], console: true)
+        XCTFail("Unexpected access to \(method)")
+      } catch is ParentError {}
+    }
+    control.lock()
+    XCTAssertEqual(control.state(console: true)["admin"] as? Bool, false)
+    do {
+      _ = try await control.handle("familyRead", [:], console: true)
+      XCTFail("Parent account was still available")
+    } catch is ParentError {}
+    let resumed = ParentController(store: store, push: push)
+    _ = try await resumed.handle("unlock", ["password": password])
+    let local = try await resumed.handle("familyRead", [:])
+    let parent = try await resumed.handle("familyRead", [:], console: true)
+    let after = try await resumed.handle("familyDevices", [:]) as? [[String: String]]
+    XCTAssertEqual(local as? String, "child")
+    XCTAssertEqual(parent as? String, "parent")
+    XCTAssertEqual(after, pairing)
+    _ = try await resumed.handle("forgetConsole", [:], console: true)
+    let removed = try await resumed.handle("familyRead", [:], console: true)
+    XCTAssertNil(removed)
+    XCTAssertEqual(try store.loadChild()?.pairing().channel, pairing?.first?["channel"])
+    let retained = try await resumed.handle("familyRead", [:])
+    XCTAssertEqual(retained as? String, "child")
+  }
+
+  @MainActor
   func testChildFamilyEnrollmentReusesPairingAndRejectsParentImports() async throws {
     let store = ParentStore(directory: directory)
     let control = ParentController(store: store, push: TestPushDevice())

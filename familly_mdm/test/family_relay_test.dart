@@ -87,10 +87,13 @@ void main() {
     ]);
     late String lea, zoe;
     parent = await api.edit(parent, (r) {
-      lea = r.editProfile(null, 'Léa', {_phone['channel']!, _tablet['channel']!},
-          verifier: base64.encode(List.filled(32, 1)));
-      zoe = r.editProfile(null, 'Zoé', {_tablet['channel']!},
-          verifier: base64.encode(List.filled(32, 2)));
+      lea = r.editProfile(null, 'Léa', {
+        _phone['channel']!,
+        _tablet['channel']!,
+      }, verifier: base64.encode(List.filled(32, 1)));
+      zoe = r.editProfile(null, 'Zoé', {
+        _tablet['channel']!,
+      }, verifier: base64.encode(List.filled(32, 2)));
     });
     final before = await api.watchTime(parent);
     await api.setPunishment(parent, lea, minutes: 15);
@@ -100,8 +103,10 @@ void main() {
     expect(live.budgets[zoe], before.budgets[zoe]);
     expect((await api.refresh(parent)).budgets[lea]!['punishment'], session);
     expect(parent.save(), isNot(contains(session['id'])));
-    await expectLater(api.setPunishment(parent, lea, minutes: 300),
-        throwsA(isA<FamilyError>().having((e) => e.status, 'HTTP', 409)));
+    await expectLater(
+      api.setPunishment(parent, lea, minutes: 300),
+      throwsA(isA<FamilyError>().having((e) => e.status, 'HTTP', 409)),
+    );
     await api.setPunishment(parent, lea, stopSession: session['id']);
     final after = await api.watchTime(parent, live.revision);
     expect(after.budgets, before.budgets);

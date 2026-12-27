@@ -206,6 +206,14 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun deviceState(state: Map<String, Any>): String = seal("device-state", JSONObject(state))
 
+    fun maintenance(action: DeviceMaintenance, now: Long = System.currentTimeMillis()) =
+        seal("maintenance", JSONObject().put("action", action.wire).put("issued", now))
+
+    fun readMaintenance(token: String): MaintenanceRequest {
+        val body = open("maintenance", token)
+        return MaintenanceRequest(DeviceMaintenance.parse(body.get("action") as String), body.integer("issued"))
+    }
+
     fun timeReset(reset: TimeReset): String = seal("time-reset", JSONObject()
         .put("revision", reset.revision).put("slot", reset.slot).put("issued", reset.issued))
 
@@ -265,7 +273,8 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         return mapOf("protected" to body.getBoolean("protected"),
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
             "time" to (readTimeSettings(time) + ("filter" to time.optBoolean("filter", false))),
-        ) + local + (if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)) +
+        ) + local + (body.optJSONObject("maintenance")?.let { mapOf("maintenance" to it) } ?: emptyMap()) +
+            (if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)) +
             (body.optJSONObject("profiles")?.let { mapOf("profiles" to readProfiles(it, command = false)) } ?: emptyMap())
     }
 

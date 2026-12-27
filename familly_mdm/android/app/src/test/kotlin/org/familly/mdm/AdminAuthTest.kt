@@ -68,8 +68,12 @@ class AdminAuthTest {
         auth.create(password)
         parent = false
         auth.refreshSessionPolicy()
+        assertEquals(120_000L, auth.adminRemainingMs)
+        now += 80_000L
         assertEquals(0L, auth.parentRemaining(activity = true))
+        assertEquals(40_000L, auth.adminRemainingMs)
         auth.lock()
+        assertEquals(0L, auth.adminRemainingMs)
         assertThrows(IllegalStateException::class.java) { auth.unlockWithDevice(true) }
         assertFalse(auth.unlocked)
     }

@@ -37,9 +37,8 @@ internal data class SharedBalance(
     }
 }
 
-/** Reservations are already charged on the relay. They never survive a process
- * restart. Only the fact that a plan is required survives, preventing a second
- * local allowance on reboot or while the network is down. */
+/** Reservations are already charged on the relay. Only the plan requirement
+ * and active punishment survive a restart, never spendable credit. */
 internal class SharedMeter(var balance: SharedBalance?) {
     private var since = -1L
     var billed = 0L
@@ -123,16 +122,15 @@ internal class SharedTime(private val app: Context, private val profile: String?
     // Keep an active lock through a restart, even if a local bonus remains.
     // Only an authenticated exchange for this child can clear the lock.
     private fun readPunishment(response: JSONObject, child: String): Punishment? {
-        val data = response.optJSONObject("punishment")
-        val state = data?.let {
-            Punishment.read(it, System.currentTimeMillis() - response.integer("serverTime"))
-        }
         val key = "punishment:$child"
+        if (!response.has("punishment")) {
+            if (prefs.contains(key)) check(prefs.edit().remove(key).commit())
+            return null
+        }
+        val data = response.getJSONObject("punishment")
+        val state = Punishment.read(data, System.currentTimeMillis() - response.integer("serverTime"))
         val previous = meter.balance?.punishment
-        if (state == null && prefs.contains(key)) {
-            check(prefs.edit().remove(key).commit())
-        } else if (state != null && (previous?.id != state.id || previous.answered != state.answered ||
-                previous.total != state.total)) {
+        if (previous?.id != state.id || previous.answered != state.answered || previous.total != state.total) {
             val local = data.put("started", state.started).put("deadline", state.deadline)
             check(prefs.edit().putString(key, local.toString()).commit())
         }
@@ -147,8 +145,8 @@ internal class SharedTime(private val app: Context, private val profile: String?
         val server = remote.relay.server
         try {
             synchronized(ScreenTime) {
-                val state = meter.balance?.punishment
-                check(meter.balance?.id == child && state?.id == answer.getString("session") &&
+                val state = checkNotNull(meter.balance?.punishment)
+                check(meter.balance?.id == child && state.id == answer.getString("session") &&
                     state.answered == answer.getInt("index"))
             }
             val response = remote.relay.sharedTime(link, server, JSONObject().put("answer", answer), profile)
@@ -181,7 +179,8 @@ internal class SharedTime(private val app: Context, private val profile: String?
         val changed = running != meter.active
         interactive = active
         meter.tick(now, elapsed, running, accessReady)
-        if (!pending && (refreshRequested || elapsed >= due || changed)) {
+        val finalCheck = !offline && local.punishment?.let { it.waiting && now >= it.deadline } == true
+        if (!pending && (refreshRequested || elapsed >= due || changed || (finalCheck && !directoryOnly))) {
             refreshRequested = false
             pending = true
             val epoch = generation

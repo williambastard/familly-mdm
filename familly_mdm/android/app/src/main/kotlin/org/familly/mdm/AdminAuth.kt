@@ -41,6 +41,7 @@ class AdminAuth internal constructor(
 
     val configured: Boolean get() = file.exists()
     val unlocked: Boolean get() = synchronized(this) { elapsed() < expiresAt }
+    val adminRemainingMs: Long get() = synchronized(this) { (expiresAt - elapsed()).coerceAtLeast(0L) }
 
     @Synchronized
     fun parentRemaining(activity: Boolean = false): Long {

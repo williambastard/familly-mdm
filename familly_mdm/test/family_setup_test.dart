@@ -202,6 +202,126 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'Un Android enfant doit faire valider sa propre session famille',
+    (tester) async {
+      const console = MethodChannel('org.familly.mdm/parent');
+      final relay = _Relay();
+      final api = FamilyApi(
+        defaultFamilyServer,
+        _code,
+        transport: relay.transport,
+      );
+      final first = await api.create('Camille', [
+        {..._device, 'name': 'Maison'},
+      ]);
+      final child = jsonEncode({
+        'name': 'Maison',
+        'parent': false,
+        'code': _code,
+        'server': defaultFamilyServer,
+        'id': '0' * 32,
+      });
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var admin = true;
+      String? saved;
+      List devices = [];
+      final localCalls = <String>[];
+      messenger.setMockMethodCallHandler(_channel, (call) async {
+        localCalls.add(call.method);
+        switch (call.method) {
+          case 'state':
+            return {
+              'configured': true,
+              'admin': admin,
+              'owner': true,
+              'parent': false,
+              'familySupported': true,
+              'familyConsoleAvailable': admin,
+              'familyConsoleEnrolled': saved != null,
+              'linked': true,
+              'guarded': true,
+            };
+          case 'familyRead':
+            return child;
+          case 'lock':
+            admin = false;
+            return null;
+          default:
+            fail('Commande locale imprévue ${call.method}');
+        }
+      });
+      messenger.setMockMethodCallHandler(console, (call) async {
+        expect(admin, isTrue);
+        switch (call.method) {
+          case 'state':
+            return {
+              'configured': true,
+              'admin': true,
+              'parent': true,
+              'parentOnly': true,
+              'familySupported': true,
+              'familyConsoleAvailable': true,
+              'children': devices,
+              'adminRemainingMs': 90000,
+            };
+          case 'familyRead':
+            return saved;
+          case 'familyWrite':
+            saved = call.arguments['json'];
+            return null;
+          case 'familyApply':
+            devices = call.arguments['devices'];
+            return null;
+          default:
+            fail('Commande parent imprévue ${call.method}');
+        }
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(_channel, null);
+        messenger.setMockMethodCallHandler(console, null);
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: familyTheme(),
+          home: FamilyHome(familyTransport: relay.transport),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Applications'), findsOneWidget);
+      await _tap(tester, 'Ma famille');
+      expect(find.text('Téléphones'), findsOneWidget);
+      await _tap(tester, 'Accéder à la famille de cet appareil');
+      await _tap(tester, 'Envoyer la demande');
+      expect(find.text('Validation en attente'), findsOneWidget);
+      expect(devices, isEmpty);
+      expect(FamilyAccount.read(saved!).waiting, isTrue);
+      final pending = await api.refresh(first);
+      expect(pending.pending.single.parent, isTrue);
+      await api.edit(
+        pending,
+        (_) {},
+        join: pending.pending.single,
+        approve: true,
+      );
+      await _tap(tester, 'Vérifier la validation');
+      expect(
+        FamilyAccount.read(saved!).roster!.names.values,
+        contains('Maison'),
+      );
+      expect(devices.single['channel'], _device['channel']);
+      await _tap(tester, 'Cet appareil');
+      expect(find.text('Applications'), findsOneWidget);
+      expect(find.text('Téléphones'), findsNothing);
+      await _tap(tester, 'Ma famille');
+      await tester.tap(find.byTooltip('Verrouiller'));
+      await tester.pumpAndSettle();
+      expect(find.text('Espace parent'), findsOneWidget);
+      expect(find.text('Téléphones'), findsNothing);
+      expect(localCalls.toSet(), {'state', 'familyRead', 'lock'});
+    },
+  );
+
   testWidgets('Familly Parent crée une famille directement sur Android', (
     tester,
   ) async {

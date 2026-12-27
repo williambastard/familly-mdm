@@ -42,7 +42,7 @@ internal class LocalTimeReports {
     private var revision: String? = null
 
     fun changed(budget: TimeBudget, elapsed: Long, profileRevision: String? = null): Boolean {
-        val running = budget.runningSince >= 0 && !budget.locked
+        val running = budget.counting
         val next = if (budget.shared != null || budget.needsProfile) null else State(
             running, budget.remaining + if (running) budget.runningSince else 0L,
             budget.renewAt, budget.profileId,
@@ -135,6 +135,7 @@ class ScreenTimeService : Service() {
     private var wasConfiguring = false
     private var canShowMessages = false
     private var locked: Boolean? = null
+    private var counting = false
     private var accessBlocked: Boolean? = null
     private var needsProfile: Boolean? = null
     private var lastFilter: Boolean? = null
@@ -337,6 +338,9 @@ class ScreenTimeService : Service() {
             val filter = b.locked && TimeoutCalls.hasFilter(this)
             val transition = b.locked != locked || b.access.blocked != accessBlocked || filter != lastFilter ||
                 b.needsProfile != needsProfile || wasConfiguring != configuring
+            // The kiosk may finish closing after the profile has already changed.
+            var notifyTime = transition || b.counting != counting
+            counting = b.counting
             if (transition || warning.isNotEmpty()) {
                 val oldWarning = warning
                 // A policy rejected by one manufacturer must not disable the other protections.
@@ -367,8 +371,9 @@ class ScreenTimeService : Service() {
                 needsProfile = b.needsProfile
                 accessBlocked = b.access.blocked
                 lastFilter = filter
-                if (transition || warning != oldWarning) MainActivity.foreground?.timeChanged()
+                if (warning != oldWarning) notifyTime = true
             }
+            if (notifyTime) MainActivity.foreground?.timeChanged()
 
             // On a shared device bring Familly back behind the Android keyguard before the next wake.
             if (kiosk && (interactive || b.needsProfile) && activities.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {

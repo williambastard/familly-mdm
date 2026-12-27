@@ -39,6 +39,18 @@ Pour utiliser le verrouillage du téléphone, ouvrez d’abord l’espace parent
 
 Toute personne pouvant déverrouiller ce téléphone pourra alors ouvrir l’espace parent. Réservez cette option à votre téléphone personnel. Un changement de mot de passe administrateur ou le passage en mode Enfant désactive cette option. Sur un appareil en mode Enfant, l’administration reste protégée par le mot de passe du parent.
 
+## Administrer la famille depuis l’appareil d’un enfant
+
+1. Sur l’Android ou l’iPhone de l’enfant, ouvrez **Espace parent**, saisissez le mot de passe administrateur de cet appareil et choisissez **Ma famille**.
+2. Si cet appareil est déjà associé comme enfant, touchez **Accéder à la famille de cet appareil** puis **Envoyer la demande**. Sinon, utilisez **Rejoindre une famille** avec le code du parent.
+3. Sur l’iPhone ou l’Android du parent déjà autorisé, ouvrez **Téléphones**. Comparez le numéro affiché sur les deux écrans et validez la demande de parent. Désormais, toute personne qui connaît le mot de passe administrateur de cet appareil peut gérer toute la famille.
+
+**Ma famille** ouvre les mêmes onglets **Demandes**, **Téléphones** et **Réglages** que sur le téléphone parent. **Cet appareil** donne accès aux commandes locales, même sans réseau. Le passage entre les deux conserve la supervision et les demandes de l’enfant. La session sur son appareil se verrouille après deux minutes ou en quittant l’application. Les notifications parentales en arrière-plan et le déverrouillage par le code ou la biométrie du téléphone restent réservés au téléphone personnel du parent.
+
+Pour supprimer les données parentales de cet appareil tout en gardant la supervision, ouvrez **Ma famille → Réglages → Retirer cet accès parent**. Cette action efface la copie locale. Les autres téléphones conservent leurs accès.
+
+Dans **Téléphones → Maintenance de l’appareil**, chaque parent peut consulter la version d’un Android entièrement géré et compatible, actualiser les exercices et effacer l’historique terminé sur cet Android. Les versions prenant en charge les mises à jour signées permettent aussi de les vérifier et, si la protection est active, de demander leur installation. L’Android doit recevoir la commande dans les quinze minutes. Les autorisations système, le compte Google et l’accessibilité se règlent directement sur l’Android.
+
 ## Code Famille et profils enfants
 
 Mettez à jour le relais et tous les téléphones. Utilisez la même adresse HTTPS partout. Le mot de passe administrateur de chaque appareil reste local et doit être choisi par un parent.
@@ -198,6 +210,8 @@ Android bloque le [retour aux paramètres d’usine depuis les réglages](https:
 
 Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Pour modifier ces réglages à distance, mettez à jour les deux applications puis ouvrez **Téléphones → Temps d’écran** sur l’iPhone ou l’Android du parent.
 
+Le déverrouillage d’Android et la saisie du code enfant ou du mot de passe parent ne consomment ni temps d’écran ni bonus, même après une erreur. Le décompte démarre quand l’enfant a accès à l’appareil. Si vous annulez la connexion à **Espace parent**, le profil en cours reprend avec le temps qu’il lui restait. Les autres appareils actifs continuent à utiliser le temps partagé.
+
 ## Planning et applications par enfant
 
 [Aperçu de la fiche enfant, des deux plannings et du choix des applications avec des données d’exemple](docs/apercu-enfant.png)
@@ -219,6 +233,18 @@ Chaque nouveau profil dispose de 30 min par jour, partagées entre ses Android. 
 Les anciens groupes conservent leur nom, leurs appareils, leur planning et leur sélection. Ouvrez la fiche de chaque enfant pour lui attribuer un code avant de partager un Android. Sans planning existant, choisissez **Configurer le planning** pour démarrer le décompte commun. Les compteurs locaux antérieurs ne sont pas importés.
 
 Une heure sur le téléphone et la tablette permet par exemple 20 min sur le téléphone puis 40 min sur la tablette. Dix minutes simultanées coûtent 20 min. Le renouvellement a lieu à minuit, heure de Paris. Changer de période ou de durée conserve la consommation du jour. Le relais réserve au maximum 30 secondes par appareil actif et récupère le temps inutilisé à la pause. Une fois le planning reçu, si le relais est inaccessible, chaque Android peut terminer sa réserve puis attend la reconnexion. Une interruption brutale peut coûter le reliquat de la réservation. Les appels d’urgence et l’espace parent restent accessibles.
+
+### Mode punition
+
+Sur l’iPhone ou l’Android du parent, ouvrez **Demandes → Mes enfants → Mode punition** sur la fiche concernée. Choisissez les heures et les minutes, puis touchez **Lancer la punition**. La durée initiale va de 1 minute à 24 heures. Par défaut, 15 minutes donnent 15 questions. Pour 5 heures, l’enfant commence avec 300 questions.
+
+- Chaque réponse compte. Une bonne réponse retire une minute, sans descendre sous zéro. Une erreur ajoute une minute, même si le compteur était à zéro.
+- Toutes les 15 minutes écoulées depuis le lancement, 10 questions s’ajoutent tant que le questionnaire est en cours. Les intervalles continuent pendant les pauses, y compris si l’écran est éteint. Les réponses modifient le temps restant, jamais la durée déjà écoulée.
+- Après la dernière réponse, les ajouts cessent. La punition prend fin quand toutes les questions sont faites **et** que le compteur est à zéro. Un parent peut aussi toucher **Punition en cours → Arrêter la punition**.
+
+Le relais et les applications doivent être à jour. Le profil doit avoir un planning et au moins un Android entièrement géré. Les appareils synchronisent la progression à la connexion, y compris après un redémarrage ou le passage à minuit. Il faut une connexion au relais pour valider chaque réponse et confirmer la fin. Les règles figurent sur l’écran de l’enfant. Les questions utilisent le niveau choisi dans **Temps d’écran**, même si les bonus sont désactivés.
+
+Le temps d’écran et les bonus sont en pause pendant la punition. Les appels autorisés et d’urgence restent accessibles. Réinitialiser le temps d’écran ne met pas fin à la punition. Une fois celle-ci terminée, le planning et les éventuels blocages continuent de s’appliquer.
 
 ### Suivre le temps restant en direct
 

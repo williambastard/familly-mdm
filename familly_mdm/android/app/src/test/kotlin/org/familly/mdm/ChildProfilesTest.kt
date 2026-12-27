@@ -159,6 +159,35 @@ class ChildProfilesTest {
         assertTrue(prefs.all.keys.none { it.startsWith("child.") })
     }
 
+    @Test fun codeEntryAndParentPasswordRetriesLeaveTheProfileBalanceUntouched() {
+        val book = ScreenLedger(preferences())
+        book.replace(book.profiles.replace(listOf(first)), true)
+        fun sample(t: Long, active: Boolean, close: Boolean = false) =
+            book.sample(start + t, t, 1, active, close)
+        assertTrue(sample(0, true).needsProfile)
+        assertThrows(IllegalStateException::class.java) {
+            book.open(book.profiles.identify("9999"), book.generation, minute, 1)
+        }
+        assertEquals(0L, sample(2 * minute, true).renewAt)
+        val child = book.profiles.identify("012345")!!
+        book.open(child, book.generation, 2 * minute, 1)
+        assertFalse(sample(2 * minute, false).counting)
+        val unlocked = sample(3 * minute, true)
+        assertTrue(unlocked.counting)
+        assertEquals(30 * minute, unlocked.remaining)
+        val paused = sample(3 * minute + 7_000, false)
+        assertEquals(7_000L, paused.used)
+        assertFalse(paused.counting)
+        assertEquals(paused, sample(5 * minute, false))
+        assertSame(child, book.child)
+        val resumed = sample(6 * minute, true)
+        assertTrue(resumed.counting)
+        assertEquals(paused.remaining, resumed.remaining)
+        assertTrue(sample(6 * minute + 1_000, false, close = true).needsProfile)
+        book.open(child, book.generation, 9 * minute, 1)
+        assertEquals(8_000L, sample(9 * minute, true).used)
+    }
+
     @Test fun resetRestoresBaseOnceAndPreservesRenewalBonusAndManualBlock() {
         val prefs = preferences()
         var book = ScreenLedger(prefs)

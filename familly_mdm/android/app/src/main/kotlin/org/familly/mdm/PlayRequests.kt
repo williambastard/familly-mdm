@@ -215,10 +215,10 @@ internal class PlayRequests(private val directory: File) {
         state.saveHistory(updated)
     }
 
-    fun clearHistory() = synchronized(indexLock) {
+    fun clearHistory(through: Long = Long.MAX_VALUE) = synchronized(indexLock) {
         if (index.exists()) {
             val state = load()
-            state.save(state.rows.filter { it["status"] !in terminal })
+            state.save(state.rows.filter { it["status"] !in terminal || (it["createdAt"] as Long) > through })
         }
     }
 }

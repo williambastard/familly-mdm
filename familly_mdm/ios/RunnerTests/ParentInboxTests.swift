@@ -114,6 +114,25 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertThrowsError(try inbox.profilesCommand(channel: channel, values: profiles))
   }
 
+  func testRemoteMaintenanceRequiresACapablePhoneAndSurvivesRestart() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    XCTAssertThrowsError(try inbox.maintenanceCommand(channel: channel, action: "check"))
+    let state: [String: Any] = ["protected": true,
+      "maintenance": ["version": "1.2.3", "catalog": ["version": 4]] as [String: Any],
+      "time": ["minutes": 25, "numbers": [], "level": 1, "bonus": 10, "repeat": false] as [String: Any]]
+    let token = try ParentInbox.seal(state, channel: channel, key: Data(0...15), purpose: "device-state")
+    XCTAssertTrue(try inbox.receiveDeviceState(token))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    XCTAssertFalse(try inbox.receiveDeviceState(token))
+    let settings = try XCTUnwrap(inbox.children.first?["settings"] as? [String: Any])
+    let details = try XCTUnwrap(settings["maintenance"] as? [String: Any])
+    XCTAssertEqual(details["version"] as? String, "1.2.3")
+    let command = try inbox.maintenanceCommand(channel: channel, action: "catalog")
+    XCTAssertEqual(command.id, "ae000000000000000000000000000001")
+    XCTAssertThrowsError(try inbox.maintenanceCommand(channel: channel, action: "unknown"))
+  }
+
   func testFamilyImportIsAtomicAndPreservesHistoryUntilExplicitRemoval() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "École", code: code.uppercased())

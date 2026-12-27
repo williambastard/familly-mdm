@@ -24,6 +24,113 @@ FamilyJson _balance(int charged, List<int> running) => {
 };
 
 void main() {
+  testWidgets('Un parent lance puis arrête la punition du profil sélectionné', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.view.physicalSize = const Size(390, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const channel = MethodChannel('org.familly.mdm/control');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late FamilyAccount account;
+    late String child;
+    final commands = <FamilyJson>[];
+    final session = 'f' * 32;
+    Future<FamilyJson> transport(Uri uri, String auth, FamilyJson? body) async {
+      if (body != null) {
+        if (uri.path.endsWith('/punishment')) {
+          expect(auth, startsWith('FamillyParent '));
+          commands.add(body);
+        }
+        return {};
+      }
+      if (!uri.pathSegments.contains('time-live')) {
+        return {'version': account.roster!.version, 'pending': []};
+      }
+      if (uri.pathSegments.last != 'time-live') {
+        return Completer<FamilyJson>().future;
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return {
+        'version': account.roster!.version,
+        'revision': 'a' * 64,
+        'budgets': {
+          child: {
+            ..._balance(0, []),
+            if (commands.length == 1)
+              'punishment': {
+                'id': session,
+                'minutes': 15,
+                'started': now,
+                'deadline': now + 900000,
+                'answered': 0,
+                'correct': 0,
+                'total': 15,
+              },
+          },
+        },
+      };
+    }
+
+    account = (await tester.runAsync(() async {
+      final api = FamilyApi(
+        defaultFamilyServer,
+        FamilyApi.generateCode(),
+        transport: transport,
+      );
+      final parent = await api.create('Parent', [_phone]);
+      return api.edit(parent, (r) {
+        child = r.editGroup(null, 'Lou', {_phone['channel']!});
+      });
+    }))!;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'familyRead') return account.save();
+      if (call.method == 'state') {
+        return {
+          'configured': true,
+          'admin': true,
+          'parent': true,
+          'ios': true,
+          'familySupported': true,
+          'relay': true,
+          'children': [_phone],
+          'requests': [],
+        };
+      }
+      fail('Appel inattendu ${call.method}');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      MaterialApp(home: FamilyHome(familyTransport: transport)),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Mode punition');
+    await tap('Lancer la punition');
+    expect(commands.single, {
+      'version': account.roster!.version,
+      'child': child,
+      'minutes': 15,
+    });
+    expect(find.textContaining('0 / 15 questions'), findsOneWidget);
+    await tap('Punition en cours');
+    await tap('Arrêter la punition');
+    expect(commands.last, {
+      'version': account.roster!.version,
+      'child': child,
+      'session': session,
+    });
+    expect(find.text('Mode punition'), findsOneWidget);
+  });
+
   testWidgets('Un ancien relevé local ne décompte plus en direct', (
     tester,
   ) async {

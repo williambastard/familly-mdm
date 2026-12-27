@@ -1,6 +1,108 @@
 part of 'main.dart';
 
 extension _FamilyManagement on _FamilyHomeState {
+  Future<void> forgetConsole() async {
+    if (!admin || !familyConsole || busy || familyRefreshing) return;
+    final started = epoch;
+    final confirmed = await prompt(
+      const Prompt(
+        'Retirer cet accès parent ?',
+        'Les données parentales et les associations de cet espace seront effacées sur cet appareil. '
+            'Le profil enfant, la supervision et les autres parents resteront en place.',
+        [],
+        action: 'Retirer l’accès',
+      ),
+    );
+    if (confirmed == null || !active(started) || !admin || familyRefreshing) {
+      return;
+    }
+    stopSubscriptions();
+    stopLiveTime();
+    familySetState(() => busy = true);
+    try {
+      await channel.invokeMethod<void>('forgetConsole');
+      screenRequests.removeWhere((key, _) => key.$1);
+      if (active(started)) await lock();
+    } on PlatformException catch (error) {
+      if (active(started)) notify(_familyMessage(error));
+    } finally {
+      if (mounted) familySetState(() => busy = false);
+      if (active(started)) listenForRequests();
+    }
+  }
+
+  Future<void> selectConsole(bool enabled) async {
+    if (!consoleAvailable || busy || familyConsole == enabled) return;
+    final started = ++epoch;
+    stopSubscriptions();
+    stopLiveTime();
+    refresh?.cancel();
+    ScaffoldMessenger.of(context).clearSnackBars();
+    familySetState(() {
+      busy = true;
+      syncing = false;
+      childMembership = enabled ? family : null;
+      familyConsole = enabled;
+      family = null;
+      familyError = null;
+      familyLoaded = familyReading = familyRefreshing = false;
+      apps = null;
+      tab = 0;
+    });
+    try {
+      await load();
+    } finally {
+      if (mounted) familySetState(() => busy = false);
+      if (active(started)) listenForRequests();
+    }
+  }
+
+  // Knowing a child's family code only permits a new enrollment request.
+  // The other parent has to approve this distinct identity on their device.
+  Future<void> requestFamilyAccess() async {
+    final child = childMembership;
+    if (!familyConsole ||
+        !admin ||
+        busy ||
+        family != null ||
+        child == null ||
+        child.parent ||
+        !child.approved) {
+      return;
+    }
+    final started = epoch;
+    final confirmed = await prompt(
+      const Prompt(
+        'Autoriser un nouvel espace parent ?',
+        'Un parent déjà associé devra valider la demande dans Téléphones. '
+            'Le mot de passe administrateur de cet appareil donnera ensuite accès à toute la famille.',
+        [],
+        action: 'Envoyer la demande',
+      ),
+    );
+    if (confirmed == null || !active(started) || !admin || family != null) {
+      return;
+    }
+    familySetState(() => busy = true);
+    try {
+      final api = _api(child);
+      final invitation = await api.verifyInvitation();
+      if (!active(started)) return;
+      final name = 'Parent · ${child.name}';
+      final account = await api.prepare(
+        invitation,
+        name.length <= 40 ? name : child.name,
+      );
+      await _saveFamily(account, started, first: true);
+      if (active(started)) await refreshFamily(manual: true);
+    } catch (error) {
+      if (active(started)) notify(_familyMessage(error));
+    } finally {
+      if (mounted) familySetState(() => busy = false);
+      if (active(started)) listenForRequests();
+    }
+  }
+
   bool get supportsFamily => state?['familySupported'] == true;
   FamilyRoster? get roster => family?.roster;
   bool get familyMissing =>
@@ -102,9 +204,8 @@ extension _FamilyManagement on _FamilyHomeState {
     _ => 'Impossible de vérifier les données de la famille.',
   };
 
-  Future<List<RowData>> _familyDevices() async => rows(
-    await _FamilyHomeState.channel.invokeMethod<Object?>('familyDevices'),
-  );
+  Future<List<RowData>> _familyDevices() async =>
+      rows(await channel.invokeMethod<Object?>('familyDevices'));
 
   // Only the active unlocked session may import devices or persist new keys.
   Future<void> _saveFamily(
@@ -126,7 +227,7 @@ extension _FamilyManagement on _FamilyHomeState {
       final removals = old.where((id) => !devices.containsKey(id)).toList();
       _checkFamilyCapacity(devices.keys, removals);
       if (devices.isNotEmpty || removals.isNotEmpty) {
-        await _FamilyHomeState.channel.invokeMethod<void>('familyApply', {
+        await channel.invokeMethod<void>('familyApply', {
           'devices': devices.values.toList(),
           'removeChannels': removals,
           'server': next!.server,
@@ -135,7 +236,7 @@ extension _FamilyManagement on _FamilyHomeState {
     }
     if (!active(started)) return;
     if (first || previous?.save() != next?.save()) {
-      await _FamilyHomeState.channel.invokeMethod<void>('familyWrite', {
+      await channel.invokeMethod<void>('familyWrite', {
         'json': next?.save() ?? '',
         if (next != null) 'server': next.server,
       });
@@ -166,9 +267,7 @@ extension _FamilyManagement on _FamilyHomeState {
   Future<void> readFamily(int started, {required bool asParent}) async {
     familyReading = true;
     try {
-      final saved = await _FamilyHomeState.channel.invokeMethod<String>(
-        'familyRead',
-      );
+      final saved = await channel.invokeMethod<String>('familyRead');
       if (!active(started)) return;
       final account = saved == null || saved.isEmpty
           ? null
@@ -209,9 +308,7 @@ extension _FamilyManagement on _FamilyHomeState {
           next.submitted &&
           !next.denied &&
           !next.parent) {
-        await _FamilyHomeState.channel.invokeMethod<void>(
-          'familySetupComplete',
-        );
+        await channel.invokeMethod<void>('familySetupComplete');
         if (active(started)) await load();
       }
       // Persist the grant before fetching the shared list. A network failure
@@ -372,7 +469,7 @@ extension _FamilyManagement on _FamilyHomeState {
     familySetState(() => busy = true);
     try {
       if (creation != null) {
-        await _FamilyHomeState.channel.invokeMethod<void>('create', creation);
+        await channel.invokeMethod<void>('create', creation);
         if (!active(started)) return;
         if (!isParent) armSession(const Duration(minutes: 2));
       }
@@ -792,7 +889,7 @@ extension _FamilyManagement on _FamilyHomeState {
         }
         if (!devicesFor(profile).any((d) => d['channel'] == channel)) continue;
         try {
-          await _FamilyHomeState.channel.invokeMethod<void>('installChildApp', {
+          await this.channel.invokeMethod<void>('installChildApp', {
             ...result,
             'channel': channel,
           });
@@ -826,11 +923,10 @@ extension _FamilyManagement on _FamilyHomeState {
       id: id,
       initialDevice: initialDevice,
       device: device,
-      derive: (pin) async =>
-          (await _FamilyHomeState.channel.invokeMethod<String>(
-            'familyVerifier',
-            {'pin': pin, 'salt': r.profileSalt},
-          ))!,
+      derive: (pin) async => (await channel.invokeMethod<String>(
+        'familyVerifier',
+        {'pin': pin, 'salt': r.profileSalt},
+      ))!,
     ),
   );
 
@@ -959,6 +1055,13 @@ extension _FamilyManagement on _FamilyHomeState {
   }
 
   List<Widget> get familySetupOptions => [
+    if (familyConsole && family == null && childMembership?.approved == true)
+      option(
+        'Accéder à la famille de cet appareil',
+        Icons.family_restroom_rounded,
+        requestFamilyAccess,
+        'Demander la validation sur le téléphone parent déjà associé.',
+      ),
     if (parent)
       option(
         'Créer un code Famille',

@@ -21,6 +21,7 @@ struct ParentInbox: Codable {
     var platform: String?
     var managedTarget: String?
     var profiles: Profiles?
+    var maintenance: Data?
     var localTime: LocalTime?
     var reportedSettings: DeviceSettings?
     var desiredSettings: DeviceSettings?
@@ -32,6 +33,9 @@ struct ParentInbox: Codable {
       var row = (desiredSettings ?? reportedSettings)?.row ?? [:]
       if platform != "ios" && managedTarget == nil {
         row["profiles"] = profiles?.row
+        if let maintenance {
+          row["maintenance"] = try? JSONSerialization.jsonObject(with: maintenance)
+        }
         row["localTime"] = localTime?.row
       }
       return row
@@ -39,7 +43,7 @@ struct ParentInbox: Codable {
     var canFactoryReset: Bool { platform != "ios" && managedTarget == nil && resetNonce != nil }
 
     private enum CodingKeys: String, CodingKey {
-      case name, key, items, apps, uninstall, policyVersion, rules, localTime
+      case name, key, items, apps, uninstall, policyVersion, rules, localTime, maintenance
       case platform, managedTarget, profiles, reportedSettings, desiredSettings, settingsVersion, access, updates, resetNonce
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
@@ -63,6 +67,7 @@ struct ParentInbox: Codable {
       managedTarget = try values.decodeIfPresent(String.self, forKey: .managedTarget)
       platform = try values.decodeIfPresent(String.self, forKey: .platform)
       profiles = try values.decodeIfPresent(Profiles.self, forKey: .profiles)
+      maintenance = try values.decodeIfPresent(Data.self, forKey: .maintenance)
       localTime = try values.decodeIfPresent(LocalTime.self, forKey: .localTime)
       reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
@@ -474,17 +479,31 @@ struct ParentInbox: Codable {
       else { throw Self.invalid }
       profiles = parsed
     }
+    let maintenance = try (body["maintenance"] as? [String: Any]).map {
+      try JSONSerialization.data(withJSONObject: $0, options: .sortedKeys)
+    }
     let localTime = LocalTime(time)
-    let changed = phone.localTime != localTime || phone.profiles != profiles ||
+    let changed = phone.maintenance != maintenance || phone.localTime != localTime || phone.profiles != profiles ||
       phone.reportedSettings != settings || previous != phone.updates ||
       phone.managedTarget != nil || phone.resetNonce != nonce
     phone.resetNonce = nonce
     phone.managedTarget = nil
     phone.profiles = profiles
+    phone.maintenance = maintenance
     phone.localTime = localTime
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
+  }
+
+  func maintenanceCommand(channel: String, action: String) throws -> (id: String, message: String) {
+    let slots = ["catalog": 1, "check": 2, "update": 3, "history": 4]
+    guard let phone = phones[channel], phone.platform != "ios", phone.managedTarget == nil,
+      phone.maintenance != nil, let slot = slots[action]
+    else { throw ParentError("Synchronisez d’abord cet Android géré.") }
+    let message = try Self.seal(["action": action, "issued": Int64(Date().timeIntervalSince1970 * 1000)],
+      channel: channel, key: phone.key, purpose: "maintenance")
+    return (String(format: "ae%030x", slot), message)
   }
 
   func timeResetCommand(channel: String, revision: String, slot: Int) throws -> (id: String, message: String) {

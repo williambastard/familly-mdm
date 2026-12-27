@@ -90,7 +90,7 @@ class _ProfileUnlockState extends State<ProfileUnlock> {
         ),
         SizedBox(height: 8),
         Text(
-          'Entre ton code pour démarrer ton temps. Verrouille l’écran quand tu as fini.',
+          'Ton temps reste en pause pendant que tu tapes ton code. Verrouille l’écran quand tu as fini.',
         ),
       ],
     ),

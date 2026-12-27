@@ -100,13 +100,24 @@ import UserNotifications
     parent.onRequestsChanged = { [weak self] in
       self?.control?.invokeMethod("requestsChanged", arguments: nil)
     }
+    registerControl(channel, console: false)
+    registerControl(FlutterMethodChannel(
+      name: "org.familly.mdm/parent", binaryMessenger: engineBridge.applicationRegistrar.messenger()),
+      console: true)
+  }
+
+  private func registerControl(_ channel: FlutterMethodChannel, console: Bool) {
     channel.setMethodCallHandler { [self] call, reply in
+      if console && UIApplication.shared.applicationState != .active {
+        reply(FlutterError(code: "mdm", message: "Session interrompue.", details: nil))
+        return
+      }
       switch call.method {
       case "lock":
         lockParent()
         reply(nil)
       case "state":
-        reply(parent.state())
+        reply(parent.state(console: console))
       case "parentRemaining", "parentActivity":
         reply(parent.parentRemaining(activity: call.method == "parentActivity" &&
           UIApplication.shared.applicationState == .active))
@@ -132,7 +143,8 @@ import UserNotifications
           await previous?.value
           do {
             try Task.checkCancellation()
-            let value = try await parent.handle(call.method, call.arguments as? [String: Any] ?? [:])
+            let value = try await parent.handle(call.method, call.arguments as? [String: Any] ?? [:],
+              console: console)
             try Task.checkCancellation()
             if let frame = value as? ParentInbox.ScreenFrame {
               var payload: [String: Any] = ["capturedAt": frame.capturedAt,

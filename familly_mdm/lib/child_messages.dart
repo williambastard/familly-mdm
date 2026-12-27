@@ -506,7 +506,7 @@ class ParentOverview extends StatelessWidget {
   final bool online;
   final bool notifications;
   final VoidCallback onMessage;
-  final VoidCallback onNotifications;
+  final VoidCallback? onNotifications;
 
   @override
   Widget build(BuildContext context) {
@@ -574,7 +574,7 @@ class ParentOverview extends StatelessWidget {
                       size: Size(artWidth, 56),
                       painter: const _PaperPlane(),
                     ),
-                  if (online) ...[
+                  if (online && onNotifications != null) ...[
                     const SizedBox(width: 8),
                     IconButton.filled(
                       tooltip: notifications

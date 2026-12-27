@@ -390,7 +390,9 @@ class _EntryFormState extends State<EntryForm> {
             ? 'Téléphone de l’enfant'
             : 'Bienvenue en famille',
         !widget.create
-            ? widget.unlockDevice == null
+            ? widget.owner
+                  ? 'Saisissez le mot de passe administrateur. Le temps d’écran de l’enfant reste en pause.'
+                  : widget.unlockDevice == null
                   ? 'Saisissez le mot de passe administrateur pour gérer les demandes et les réglages.'
                   : 'Utilisez la biométrie, le code du téléphone ou votre mot de passe administrateur.'
             : widget.owner

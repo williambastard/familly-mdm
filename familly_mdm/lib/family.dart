@@ -178,18 +178,22 @@ class FamilyRoster {
     return {for (final id in ids) ...allowed[id]!};
   }
 
+  void _requireCodes(String channel, Iterable<String> ids) {
+    if (devices[channel]!['platform'] != 'android') return;
+    final missing = ids.where((id) => !hasCode(id)).map((id) => profiles[id]);
+    if (missing.isNotEmpty) {
+      throw FamilyError(
+        'Définissez d’abord un code pour ${missing.join(', ')} avant de partager cet appareil.',
+      );
+    }
+  }
+
   void assign(String channel, Set<String> ids) {
     if (!devices.containsKey(channel) ||
         !profiles.keys.toSet().containsAll(ids)) {
       throw const FamilyError('Vérifiez les appareils et les profils.');
     }
-    if (ids.length > 1 &&
-        devices[channel]!['platform'] == 'android' &&
-        !ids.every(hasCode)) {
-      throw FamilyError(
-        'Définissez d’abord un code pour ${ids.where((id) => !hasCode(id)).map((id) => profiles[id]).join(', ')} avant de partager cet appareil.',
-      );
-    }
+    if (ids.length > 1) _requireCodes(channel, ids);
     if (ids.isEmpty && managedProfiles(channel)) _retired.add(channel);
     if (ids.isNotEmpty) _retired.remove(channel);
     _shared.remove(channel);
@@ -227,6 +231,11 @@ class FamilyRoster {
     }
     if (_codes.entries.any((e) => e.key != key && e.value == code)) {
       throw const FamilyError('Ce code est déjà utilisé par un autre enfant.');
+    }
+    // Validate all existing users of the selected devices before changing
+    // either a code or a membership, including during legacy migration.
+    for (final device in channels) {
+      _requireCodes(device, profilesFor(device).where((other) => other != key));
     }
     profiles[key] = name;
     _codes[key] = code;
@@ -491,13 +500,38 @@ class FamilyAccount {
   });
 }
 
+Map<String, FamilyJson> _readBudgets(Map data) {
+  final budgets = Map<String, FamilyJson>.from(data);
+  for (final budget in budgets.values) {
+    final session = budget['punishment'];
+    if (session == null) continue;
+    if (session case {
+      'id': final String id,
+      'minutes': final int minutes,
+      'started': final int started,
+      'deadline': final int deadline,
+      'answered': final int answered,
+      'correct': final int correct,
+      'total': final int total,
+    } when _idPattern.hasMatch(id) &&
+        minutes >= 1 && minutes <= 1440 &&
+        started > 0 && deadline >= started &&
+        correct >= 0 && correct <= answered && answered <= total &&
+        total >= minutes && (total - minutes) % 10 == 0) {
+      continue;
+    }
+    throw const FormatException('Progression de punition invalide.');
+  }
+  return budgets;
+}
+
 // Kept outside FamilyAccount so an update never replaces an account being
 // edited, writes the encrypted roster or restarts a countdown on a rebuild.
 class FamilyTime {
   FamilyTime.read(FamilyJson result)
     : revision = result['revision'] as String,
       version = result['version'] as int,
-      budgets = Map<String, FamilyJson>.from(result['budgets'] as Map) {
+      budgets = _readBudgets(result['budgets'] as Map) {
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(revision) ||
         budgets.length > 10 ||
         version < 1) {
@@ -990,7 +1024,7 @@ class FamilyApi {
       current._data,
       roster,
       pending,
-      Map<String, FamilyJson>.from(result['budgets'] as Map? ?? {}),
+      _readBudgets(result['budgets'] as Map? ?? {}),
     );
   }
 

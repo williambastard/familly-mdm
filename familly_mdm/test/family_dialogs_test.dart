@@ -113,6 +113,29 @@ void main() {
   final louCode = base64.encode(List.filled(32, 1));
   final noeCode = base64.encode(List.filled(32, 2));
 
+  test(
+    'Un ancien profil garde ses appareils et ses règles à la création du code',
+    () {
+      final old = roster();
+      final lou = old.editGroup(null, 'Lou', {phone, tablet});
+      old.allowed[lou] = {'org.example.draw'};
+      final r = FamilyRoster.read(1, jsonDecode(jsonEncode(old.toJson())));
+      expect(
+        () => r.editProfile(null, 'Noé', {tablet}, verifier: noeCode),
+        throwsA(isA<FamilyError>()),
+      );
+      expect(r.profiles, {lou: 'Lou'});
+      r.editProfile(lou, 'Lou', {phone, tablet}, verifier: louCode);
+      final noe = r.editProfile(null, 'Noé', {tablet}, verifier: noeCode);
+      expect(r.toJson(), isNot(contains('groups')));
+      expect(r.profilesFor(phone), {lou});
+      expect(r.profilesFor(tablet), {lou, noe});
+      expect(r.plans[lou]!.toJson(), old.plans[lou]!.toJson());
+      expect(r.allowed[lou], {'org.example.draw'});
+      expect(r.allowed[noe], isEmpty);
+    },
+  );
+
   testWidgets(
     'Un appareil partagé conserve les deux profils et le code inchangé',
     (tester) async {

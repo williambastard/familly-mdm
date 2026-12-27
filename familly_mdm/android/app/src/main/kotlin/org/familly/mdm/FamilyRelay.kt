@@ -33,7 +33,8 @@ class FamilyRelay internal constructor(
         private fun validToken(value: String) = value.length >= 32 && value.all { it.code in 33..126 }
     }
 
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "relay.conf"), {
+    constructor(context: Context, console: Boolean = false) : this(
+        File(context.noBackupFilesDir, if (console) "parent-console.conf" else "relay.conf"), {
         it.openConnection() as HttpsURLConnection
     })
 
