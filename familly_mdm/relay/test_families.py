@@ -275,6 +275,36 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(self.request("PUT", families.TIME_ROUTE, "FamillyApps "+members[0], {
             "active": True, "lease": "", "unused": -1})[0], 400)
 
+    def test_midnight_and_reassignment_do_not_mix_children_or_days(self):
+        auth = "FamillyApps " + "11" * 32
+        member = hashlib.sha256(bytes.fromhex("11" * 32)).hexdigest()
+        plan = {"id": FIRST, "school": [0] * 7, "holiday": [4] * 7,
+                "mode": "dates", "from": "2026-03-29", "until": "2026-03-29"}
+        entry = {"group": FIRST, "grant": "sealed", "time": plan}
+        grants = {member: entry}
+        midnight = families.datetime(2026, 3, 30, tzinfo=families.ZONE).timestamp()
+
+        def reserve(lease="", unused=0):
+            return self.request("PUT", families.TIME_ROUTE, auth, {
+                "active": True, "lease": lease, "unused": unused})[1]
+
+        # The background cleanup and the request handler must see the same day.
+        with patch.object(self.server.boxes, "clock", return_value=midnight - 10) as clock, \
+                patch.object(self.server.boxes.families, "clock", clock):
+            self.assertEqual(self.request("PUT", data={**CREATE, "appSync": grants})[0], 201)
+            before = reserve()
+            self.assertEqual((before["minutes"], before["credit"]), (4, 10000))
+            clock.return_value = midnight
+            after = reserve(before["lease"], 10000)
+            self.assertEqual((after["credit"], after["remaining"]), (0, 0))
+            self.assertEqual(self.request()[1]["budgets"][FIRST]["charged"], 0)
+            plan.update(id=SECOND, school=[3] * 7)
+            entry["group"] = SECOND
+            self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "appSync": grants})[0], 204)
+            reassigned = reserve(before["lease"], 10000)
+            self.assertEqual((reassigned["id"], reassigned["remaining"]), (SECOND, 180000))
+            self.assertEqual(self.request()[1]["budgets"][SECOND]["charged"], 30000)
+
     def test_calendar_and_schedule_validation(self):
         plan = {"id": FIRST, "school": list(range(7)), "holiday": list(range(10,17)),
                 "mode": "dates", "from": "2026-03-29", "until": "2026-03-29"}

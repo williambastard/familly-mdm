@@ -50,8 +50,7 @@ internal object ScreenTime {
         val elapsed = SystemClock.elapsedRealtime()
         val shared = sharedTime(context)
         val active = !pause && !ScreenTimeService.configuring && !end
-        val countLocal = !shared.enabled || (book.child != null && shared.hasCredit)
-        val local = book.sample(now, elapsed, boot(context), active = active && countLocal, close = end)
+        val local = book.sample(now, elapsed, boot(context), active, close = end, shared = shared.balance(now))
         return shared.apply(local, now, elapsed, active)
     }
 
@@ -182,7 +181,9 @@ internal object ScreenTime {
             put("remaining", b.displayRemaining)
             if (b.shared != null) {
                 put("shared", true)
-                put("waitingForTime", sharedTime(context).waiting)
+                put("waitingForTime", b.locked && sharedTime(context).waiting &&
+                    (b.displayRemaining > 0 || b.shared.renewal == 0L))
+                put("checkingTime", b.locked && b.displayRemaining > 0 && !sharedTime(context).waiting)
                 if (!admin) put("minutes", if (b.profileId == null) b.shared.minutes
                     else minOf(b.shared.minutes, b.rules.minutes))
             }

@@ -480,9 +480,11 @@ void main() {
       'earned': 420000,
       'questionNumber': 22,
       'questionCount': 22,
+      'shared': true,
     };
     await phone.start(tester);
     expect(find.text('Série 2 sur 3'), findsOneWidget);
+    expect(find.textContaining('sur cet appareil uniquement'), findsOneWidget);
     expect(find.text('19 / 20 bonnes réponses'), findsOneWidget);
     expect(find.text('Question 22 sur 22'), findsOneWidget);
     expect(

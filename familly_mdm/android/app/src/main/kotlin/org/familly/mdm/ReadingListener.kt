@@ -1,17 +1,12 @@
 package org.familly.mdm
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 /** Foreground only. Never fall back to a recognizer that could send a child's voice to a server. */
 internal class ReadingListener(
@@ -20,8 +15,11 @@ internal class ReadingListener(
 ) {
     private val channel = MethodChannel(messenger, "org.familly.mdm/reading")
     private val handler = Handler(Looper.getMainLooper())
-    private var active: Session? = null
-    private var recognizer: SpeechRecognizer? = null
+    @Volatile private var active: Session? = null
+
+    private companion object {
+        val worker = Executors.newSingleThreadExecutor()
+    }
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -35,9 +33,6 @@ internal class ReadingListener(
                     val progress = current(id)
                     when {
                         progress == null || progress.complete -> result.error("expired", "Lecture terminée.", null)
-                        Build.VERSION.SDK_INT < 31 || !runCatching {
-                            SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
-                        }.getOrDefault(false) -> result.error("offline", "Lecture vocale locale indisponible.", null)
                         call.method == "permission" -> requestPermission(result)
                         activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                             result.error("denied", "Micro non autorisé.", null)
@@ -70,74 +65,60 @@ internal class ReadingListener(
         val session = active ?: return
         active = null
         handler.removeCallbacksAndMessages(null)
-        release()
         session.send(status)
     }
 
-    private fun release() {
-        val previous = recognizer
-        recognizer = null
-        runCatching { previous?.cancel() }
-        runCatching { previous?.destroy() }
-    }
+    internal inner class Session(val id: String, val progress: ReadingProgress) {
+        val cancelled get() = active !== this
+        private var start = progress.count
+        private val timeout = Runnable { if (!cancelled) stop("retry") }
 
-    private inner class Session(val id: String, val progress: ReadingProgress) {
         fun send(status: String) {
             channel.invokeMethod("progress", mapOf("id" to id, "read" to progress.count, "status" to status))
         }
 
         fun listen() {
-            if (active !== this) return
-            if (Build.VERSION.SDK_INT < 31 || current(id) !== progress) return stop()
-            val start = progress.count
-            try {
-                val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
-                recognizer = engine
-                engine.setRecognitionListener(object : RecognitionListener {
-                    private fun live() = active === this@Session && recognizer === engine
+            worker.execute {
+                try {
+                    FrenchSpeech.listen(activity.applicationContext, this)
+                } catch (_: SecurityException) {
+                    fail("denied")
+                } catch (_: LinkageError) {
+                    fail("offline")
+                } catch (_: Exception) {
+                    fail("offline")
+                }
+            }
+        }
 
-                    private fun update(results: Bundle?, final: Boolean) {
-                        if (!live()) return
-                        if (current(id) !== progress) return stop()
-                        progress.hear(start, results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty())
-                        when {
-                            progress.complete -> stop("done")
-                            !final -> send("listening")
-                            progress.count == start -> stop("retry")
-                            else -> {
-                                release()
-                                send("resuming")
-                                handler.postDelayed({ listen() }, 300)
-                            }
-                        }
-                    }
+        fun fail(status: String) {
+            handler.post { if (!cancelled) stop(status) }
+        }
 
-                    override fun onPartialResults(partialResults: Bundle?) = update(partialResults, false)
-                    override fun onResults(results: Bundle?) = update(results, true)
-                    override fun onReadyForSpeech(params: Bundle?) { if (live()) send("listening") }
-                    override fun onError(error: Int) {
-                        if (!live()) return
-                        stop(when (error) {
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH -> "retry"
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "denied"
-                            else -> "offline"
-                        })
-                    }
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-                engine.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                })
-            } catch (_: RuntimeException) {
-                stop("offline")
+        fun ready() {
+            handler.post {
+                if (cancelled) return@post
+                if (current(id) !== progress) return@post stop()
+                send("listening")
+                handler.postDelayed(timeout, 30_000)
+            }
+        }
+
+        fun heard(text: String, final: Boolean) {
+            handler.post {
+                if (cancelled) return@post
+                if (current(id) !== progress) return@post stop()
+                val before = progress.count
+                progress.hear(start, listOf(text))
+                // Vosk starts a fresh utterance after a pause. A partial result
+                // still replaces the preceding partial for this utterance.
+                if (final) start = progress.count
+                if (progress.complete) return@post stop("done")
+                if (progress.count > before) {
+                    handler.removeCallbacks(timeout)
+                    handler.postDelayed(timeout, 30_000)
+                    send("listening")
+                }
             }
         }
     }

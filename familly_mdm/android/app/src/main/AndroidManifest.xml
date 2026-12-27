@@ -129,9 +129,6 @@
     </application>
     <queries>
         <intent>
-            <action android:name="android.speech.RecognitionService"/>
-        </intent>
-        <intent>
             <action android:name="android.app.action.ADD_DEVICE_ADMIN"/>
         </intent>
         <intent>

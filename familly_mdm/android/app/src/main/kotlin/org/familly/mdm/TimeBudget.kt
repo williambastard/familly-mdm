@@ -108,16 +108,25 @@ internal data class TimeBudget(
         }
     }
 
-    private val baseRemaining get() = (MINUTES.toMillis(rules.minutes.toLong()) - (used - bonusUsed)).coerceAtLeast(0)
-    // A group reservation can cap an individual allowance, never replace it.
-    private val personalRemaining get() = baseRemaining + earned - bonusUsed
-    private fun capped(value: Long) = if (profileId == null) value else minOf(value, personalRemaining)
-    val remaining get() = shared?.let { capped(it.credit) } ?: personalRemaining
-    val displayRemaining get() = shared?.let { capped(it.remaining) } ?: personalRemaining
+    val baseRemaining get() = (MINUTES.toMillis(rules.minutes.toLong()) - (used - bonusUsed)).coerceAtLeast(0)
+    val bonusRemaining get() = earned - bonusUsed
+    // A reservation caps the base allowance only. Finish local minutes before
+    // requesting another lease, even if a different device returns some time.
+    private fun capped(value: Long) = if (profileId == null) value else minOf(value, baseRemaining)
+    val remaining get() = when {
+        shared == null -> baseRemaining + bonusRemaining
+        bonusRemaining > 0 -> bonusRemaining
+        else -> capped(shared.credit)
+    }
+    val displayRemaining get() = (shared?.let { capped(it.remaining) } ?: baseRemaining) + bonusRemaining
+    val needsLease get() = !needsProfile && !access.blocked &&
+        (shared == null || bonusRemaining == 0L && (profileId == null || baseRemaining > 0))
     val locked get() = needsProfile || access.blocked || remaining == 0L
-    val canEarn get() = shared == null && !needsProfile && !access.blocked && remaining == 0L && rules.bonusMinutes > 0 &&
+    // Zero credit may just mean that the relay hasn't issued the next lease.
+    val canEarn get() = (shared == null || shared.renewal > 0) && !needsProfile && !access.blocked &&
+        displayRemaining == 0L && rules.bonusMinutes > 0 &&
         (rules.seriesPerDay == null || completedSeries < rules.seriesPerDay)
-    private val exerciseKey get() = "${profileId.orEmpty()}/$renewAt/${rules.level}/$index"
+    private val exerciseKey get() = "${profileId.orEmpty()}/${shared?.id.orEmpty()}/${shared?.renewal ?: renewAt}/${rules.level}/$index"
 
     fun current(turn: ExerciseTurn) = canEarn && turn.key == exerciseKey
 
@@ -149,6 +158,15 @@ internal data class TimeBudget(
             return fresh.meter(carry, counting, elapsed)
         }
         return copy(boot = bootCount).meter(delta, counting, elapsed)
+    }
+
+    fun tickBonus(elapsed: Long, bootCount: Int, active: Boolean): TimeBudget {
+        val delta = if (runningSince >= 0 && boot == bootCount && !access.blocked)
+            (elapsed - runningSince).coerceIn(0, bonusRemaining) else 0L
+        return copy(
+            bonusUsed = bonusUsed + delta, boot = bootCount,
+            runningSince = if (active && !access.blocked && delta < bonusRemaining) elapsed else -1,
+        )
     }
 
     private fun meter(delta: Long, active: Boolean, elapsed: Long) = copy(

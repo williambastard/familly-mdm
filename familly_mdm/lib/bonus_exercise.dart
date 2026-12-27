@@ -275,10 +275,11 @@ class _ReadAloudState extends State<_ReadAloud> {
 
   String get instruction => switch (status) {
     'permission' => 'Autorise le micro pour commencer la lecture.',
-    'starting' || 'resuming' => 'Préparation du micro…',
+    'starting' || 'resuming' => 'Préparation de la lecture en français… Attends le signal pour lire.',
     'listening' => 'Je t’écoute. Lis à partir du mot souligné.',
     'denied' => 'Micro non autorisé. Tu peux choisir un autre exercice.',
-    'offline' => 'La reconnaissance vocale en français est indisponible sur ce téléphone. Tu peux changer d’exercice.',
+    'microphone' => 'Micro indisponible. Ferme les autres applications qui utilisent le micro et réessaie.',
+    'offline' => 'Impossible de charger la lecture en français. Vérifie l’espace libre ou change d’exercice.',
     'retry' => 'Je n’ai pas bien entendu. Reprends au mot souligné.',
     'paused' => 'Lecture en pause. Reprends au mot souligné.',
     _ => 'Lis à haute voix. Les mots reconnus deviennent verts. Ta voix est traitée sur ce téléphone.',

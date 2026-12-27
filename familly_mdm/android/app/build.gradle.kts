@@ -1,3 +1,5 @@
+import java.net.URI
+import java.security.DigestInputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Properties
@@ -40,6 +42,7 @@ android {
         buildConfigField("String", "UPDATE_ORIGIN", "\"$updateOrigin\"")
         buildConfigField("boolean", "PARENT_ONLY", parentOnly.toString())
     }
+    sourceSets.getByName("main").java.srcDir(if (parentOnly) "src/parent/kotlin" else "src/child/kotlin")
     if (parentOnly) {
         sourceSets.getByName("main") {
             manifest.srcFile("src/parent/AndroidManifest.xml")
@@ -71,7 +74,42 @@ android {
     buildTypes {
         release {
             if (!isolatedBuild) signingConfig = signingConfigs.getByName("production")
+            if (!parentOnly) proguardFiles("src/child/reading.pro")
         }
+    }
+}
+
+// Bundle a verified model in the child APK. A locked device must never need
+// Play Services, an installed language pack or a network request to read.
+abstract class PrepareFrenchReading : DefaultTask() {
+    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        val model = "vosk-model-small-fr-0.22.zip"
+        val sha256 = "cabf6180e177eb9b3a9a9d43a437bd5e549f3a7d09525e5d69a3fed787be12ad"
+        val target = assetsDir.get().file(model).asFile
+        val archive = temporaryDir.resolve(model)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val connection = URI("https://alphacephei.com/vosk/models/$model").toURL().openConnection()
+        connection.connectTimeout = 30_000
+        connection.readTimeout = 60_000
+        DigestInputStream(connection.getInputStream(), digest).use { input ->
+            archive.outputStream().use { input.copyTo(it) }
+        }
+        check(digest.digest().joinToString("") { "%02x".format(it) } == sha256) {
+            "Empreinte incorrecte du modèle vocal français."
+        }
+        archive.copyTo(target, overwrite = true)
+    }
+}
+
+if (!parentOnly) {
+    val frenchReading = tasks.register<PrepareFrenchReading>("prepareFrenchReading") {
+        assetsDir.set(layout.buildDirectory.dir("generated/frenchReading"))
+    }
+    androidComponents.onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(frenchReading, PrepareFrenchReading::assetsDir)
     }
 }
 
@@ -102,6 +140,10 @@ if (!isolatedBuild) {
 }
 
 dependencies {
+    if (!parentOnly) {
+        implementation("com.alphacephei:vosk-android:0.3.75@aar")
+        implementation("net.java.dev.jna:jna:5.18.1@aar")
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

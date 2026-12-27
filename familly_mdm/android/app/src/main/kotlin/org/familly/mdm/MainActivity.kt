@@ -232,6 +232,12 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    internal fun uninstallFinished(success: Boolean) {
+        if (::control.isInitialized && auth.unlocked && !parent) {
+            control.invokeMethod("uninstallFinished", success)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         control = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
@@ -907,6 +913,7 @@ class MainActivity : FlutterActivity() {
             }
             "apps" -> policy.apps()
             "suspend" -> policy.suspendApp(string("packageName"), bool("blocked"))
+            "uninstallApp" -> policy.uninstallApp(string("packageName"))
             "clear" -> queue.clearHistory()
             else -> error("Action inconnue.")
         }

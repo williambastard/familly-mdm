@@ -28,8 +28,8 @@ internal class ScreenLedger(private val p: SharedPreferences) {
     )
 
     // Unprefixed keys preserve the original single-user ledger, including when profiles are disabled.
-    private fun read(profile: ChildProfile?): TimeBudget {
-        val key = profile?.prefix.orEmpty()
+    private fun read(profile: ChildProfile?, group: Boolean = false): TimeBudget {
+        val key = profile?.prefix.orEmpty() + if (group) "group." else ""
         val rules = profile?.rules(defaults) ?: defaults
         return TimeBudget(
             rules = rules,
@@ -50,8 +50,10 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         )
     }
 
-    private fun SharedPreferences.Editor.write(profile: ChildProfile?, budget: TimeBudget): SharedPreferences.Editor {
-        val key = profile?.prefix.orEmpty()
+    private fun SharedPreferences.Editor.write(
+        profile: ChildProfile?, budget: TimeBudget, group: Boolean = false,
+    ): SharedPreferences.Editor {
+        val key = profile?.prefix.orEmpty() + if (group) "group." else ""
         return putLong(key + "renew", budget.renewAt)
             .putLong(key + "used", budget.used)
             .putLong(key + "earned", budget.earned)
@@ -75,9 +77,12 @@ internal class ScreenLedger(private val p: SharedPreferences) {
             .putInt("questionsPerSeries", rules.questionsPerSeries)
             .putBoolean("repeat", rules.seriesPerDay == null)
             .putInt("seriesPerDay", rules.seriesPerDay ?: 1)
-            .write(null, read(null).configure(rules))
-        for (profile in profiles.children) {
-            edit.write(profile, read(profile).configure(profile.rules(rules)))
+        for (profile in listOf(null) + profiles.children) {
+            val next = profile?.rules(rules) ?: rules
+            edit.write(profile, read(profile).configure(next))
+            if (p.contains(profile?.prefix.orEmpty() + "group.id")) {
+                edit.write(profile, read(profile, group = true).configure(next), group = true)
+            }
         }
         check(edit.commit()) { "Enregistrement du temps impossible." }
     }
@@ -112,21 +117,59 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         }
         check(profile in profiles.children)
         // Discard a stale checkpoint from a killed process. The intervening time was locked.
-        check(p.edit().remove(profile.prefix + "since").remove("pinFailures")
+        check(p.edit().remove(profile.prefix + "since").remove(profile.prefix + "group.since").remove("pinFailures")
             .remove("pinTime").remove("pinBoot").commit())
         child = profile
     }
 
-    fun sample(now: Long, elapsed: Long, boot: Int, active: Boolean, close: Boolean = false): TimeBudget {
+    // Keep progress and rewards on this device. The relay owns only the base
+    // quota and defines the day, independently of a profile's local anniversary.
+    private fun groupBonus(
+        balance: SharedBalance, now: Long, elapsed: Long, boot: Int, active: Boolean,
+    ): TimeBudget {
+        val key = child?.prefix.orEmpty() + "group.id"
+        val prior = read(child, group = true)
+        val sameDay = p.getString(key, null) == balance.id && prior.renewAt > now &&
+            (balance.renewal == 0L || prior.renewAt == balance.renewal)
+        if (!sameDay) {
+            val fresh = TimeBudget(
+                rules = prior.rules, access = access, profileId = child?.id,
+                renewAt = balance.renewal, seed = random.nextLong(), boot = boot,
+            )
+            if (balance.renewal > now) {
+                p.edit().putString(key, balance.id).write(child, fresh, group = true).apply()
+            }
+            return fresh
+        }
+        val next = prior.tickBonus(elapsed, boot, active)
+        if (next != prior && (next.runningSince < 0 || prior.runningSince < 0 ||
+                next.boot != prior.boot || next.bonusUsed - prior.bonusUsed >= 20_000)) {
+            p.edit().write(child, next, group = true).apply()
+        }
+        return next
+    }
+
+    fun sample(
+        now: Long, elapsed: Long, boot: Int, active: Boolean, close: Boolean = false, shared: SharedBalance? = null,
+    ): TimeBudget {
         if (close) generation++
         if (!needsProfile) {
+            val bonus = shared?.let { groupBonus(it, now, elapsed, boot, active && !close) }
+            val countLocal = shared == null || (child != null && shared.credit > 0 && bonus?.bonusRemaining == 0L)
             val prior = read(child)
-            val budget = prior.tick(now, elapsed, boot, active && !close, ZoneId.systemDefault(), random::nextLong)
+            val budget = prior.tick(now, elapsed, boot, active && !close && countLocal, ZoneId.systemDefault(), random::nextLong)
             if (budget != prior && (budget.renewAt != prior.renewAt || budget.boot != prior.boot ||
                     budget.runningSince < 0 || prior.runningSince < 0 || budget.used - prior.used >= 20_000)) {
                 p.edit().write(child, budget).apply()
             }
-            if (!close || child == null) return budget
+            if (!close || child == null) {
+                if (bonus == null) return budget
+                return bonus.copy(
+                    shared = shared, used = budget.used - budget.bonusUsed + bonus.bonusUsed,
+                    renewAt = if (child != null && bonus.bonusRemaining == 0L &&
+                        budget.baseRemaining < shared.remaining) budget.renewAt else bonus.renewAt,
+                )
+            }
             child = null
         }
         return TimeBudget(rules = defaults, access = access, needsProfile = true)
@@ -140,7 +183,10 @@ internal class ScreenLedger(private val p: SharedPreferences) {
     fun saveAnswer(b: TimeBudget) {
         check(!needsProfile && b.profileId == child?.id)
         val position = position(b)
-        check(p.edit().write(child, b)
+        val edit = p.edit()
+        if (b.shared == null) edit.write(child, b)
+        else edit.write(child, b.copy(renewAt = b.shared.renewal, used = 0, runningSince = -1), group = true)
+        check(edit
             .putInt(positionKey(b), if (position == Int.MAX_VALUE) 0 else position + 1)
             .putLong(seedKey, drawSeed(b)).commit()) { "Enregistrement du temps impossible." }
     }

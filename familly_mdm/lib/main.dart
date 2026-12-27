@@ -173,6 +173,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         await load();
         return;
       }
+      if (call.method == 'uninstallFinished') {
+        if (!admin || parent || !owner) return;
+        if (call.arguments == true) {
+          setState(() => apps = null);
+          notify('Application désinstallée.');
+          if (!busy) await execute('apps');
+        } else {
+          notify('Android a refusé la désinstallation.');
+        }
+        return;
+      }
       if (call.method == 'openRequests') {
         if (parent && admin) {
           setState(() => tab = 0);
@@ -1180,11 +1191,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     await execute('remove', {'channel': channel});
   }
 
-  Future<void> uninstallChildApp(RowData child, RowData app) async {
+  Future<void> uninstallChildApp(RowData? child, RowData app) async {
+    final started = epoch;
     final values = await prompt(
       Prompt(
-        'Désinstaller cette application à distance ?',
-        '${child['name']}\n\n${app['label']}\n${app['packageName']}\n\n'
+        child == null
+            ? 'Désinstaller de cet appareil ?'
+            : 'Désinstaller cette application à distance ?',
+        child == null
+            ? '${app['label']}\n${app['packageName']}\n\n'
+                'Android supprimera cette application et ses données pour tous les profils de cet appareil. '
+                'Une réinstallation nécessitera un nouvel accord.'
+            : '${child['name']}\n\n${app['label']}\n${app['packageName']}\n\n'
             'À sa prochaine synchronisation, cet appareil supprimera l’application et ses données. '
             'L’application restera installée sur les autres appareils. '
             'Toute réinstallation nécessitera un nouvel accord.',
@@ -1192,7 +1210,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         action: 'Désinstaller',
       ),
     );
-    if (values == null || !admin) return;
+    if (values == null || !active(started) || !admin) return;
+    if (child == null) {
+      await execute('uninstallApp', {'packageName': app['packageName']});
+      return;
+    }
     await execute('uninstallChildApp', {
       'channel': child['channel'],
       'packageName': app['packageName'],
@@ -2051,10 +2073,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         status,
         space,
       ],
-      if (parent && admin && roster != null && !familyMissing) ...[
-        const SectionTitle('Mes enfants'),
-        ...childCards(roster!),
-      ],
       if (parent && admin && managedChildren.isNotEmpty)
         AccessActions(devices: managedChildren, onChange: manageAccess),
       if (admin && family != null && (family!.waiting || family!.denied))
@@ -2160,6 +2178,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       for (final batch in batches) pendingCard(batch),
+      if (parent && admin && roster != null && !familyMissing) ...[
+        const SectionTitle('Mes enfants'),
+        ...childCards(roster!),
+      ],
       if (childHome && canRequestPlay)
         TextButton.icon(
           onPressed: requestPlay,
@@ -2446,16 +2468,20 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
       if (apps?.isEmpty == true)
         const Text('Aucune application à gérer sur ce téléphone.'),
-      for (final app in apps ?? <RowData>[])
+      if (apps?.isNotEmpty == true)
         Panel(
-          child: SwitchListTile(
-            title: Text(app['label'] as String),
-            subtitle: Text(app['packageName'] as String),
-            value: app['blocked'] == false,
-            onChanged: (value) => execute('suspend', {
-              'packageName': app['packageName'],
-              'blocked': !value,
-            }),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: DeviceApps(
+              local: true,
+              apps: apps!,
+              allowed: null,
+              onBlock: (app, blocked) => execute('suspend', {
+                'packageName': app['packageName'],
+                'blocked': blocked,
+              }),
+              onUninstall: (app) => uninstallChildApp(null, app),
+            ),
           ),
         ),
     ],

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -69,11 +70,12 @@ internal class SharedTime(private val app: Context) {
     private val prefs = app.getSharedPreferences("shared_time", Context.MODE_PRIVATE)
     private val meter = SharedMeter(prefs.getString("budget", null)?.let { SharedBalance(it) })
     private var pending = false
+    private var appsPending = false
     private var due = 0L
     private var generation = 0L
     private var offline = true
     val enabled get() = meter.balance != null
-    val hasCredit get() = (meter.balance?.credit ?: 0L) > 0L
+    fun balance(now: Long) = meter.balance?.let { if (it.renewal > now) it else SharedBalance(it.id) }
     val waiting get() = enabled && offline && meter.balance?.credit == 0L
     @Volatile var allowed: Set<String>? = prefs.getStringSet("allowed", null)
         private set
@@ -86,14 +88,14 @@ internal class SharedTime(private val app: Context) {
         generation++
         check(prefs.edit().clear().commit())
         allowed = null
+        appsPending = false
         meter.balance = null
         due = 0
     }
 
     // Called under ScreenTime's monitor. The network never holds it.
     fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean): TimeBudget {
-        val running = active && !local.needsProfile && !local.access.blocked &&
-            (local.profileId == null || local.remaining > 0)
+        val running = active && local.needsLease
         val changed = running != meter.active
         meter.tick(now, elapsed, running)
         if (!pending && (elapsed >= due || changed)) {
@@ -104,17 +106,14 @@ internal class SharedTime(private val app: Context) {
             worker.execute { exchange(request, billed, epoch) }
         }
         val b = meter.balance ?: return local
-        if (local.profileId != null) return local.copy(
-            shared = b, renewAt = if (local.remaining <= b.remaining) local.renewAt else b.renewal,
-            runningSince = if (running && hasCredit) elapsed else -1,
+        return local.copy(
+            shared = b,
+            runningSince = if (running && b.credit > 0) elapsed else local.runningSince,
         )
-        return local.copy(shared = b, renewAt = b.renewal, earned = 0, bonusUsed = 0,
-            runningSince = if (running && b.credit > 0) elapsed else -1)
     }
 
     private fun exchange(request: JSONObject, billed: Long, epoch: Long) {
         var notify = false
-        var applyApps = false
         try {
             val remote = RemoteApprovals(app)
             if (!remote.linked || !remote.relay.configured) return
@@ -137,10 +136,11 @@ internal class SharedTime(private val app: Context) {
                     require(group.version >= prefs.getLong(key, 0))
                     if (group.version != prefs.getLong(key, 0)) prefs.edit().putLong(key, group.version).apply()
                 }
-                applyApps = allowed != group?.allowed
+                val applyApps = allowed != group?.allowed
                 if (applyApps || next?.id != meter.balance?.id) {
                     check(prefs.edit().putString("budget", next?.id).putStringSet("allowed", group?.allowed).commit())
                     allowed = group?.allowed
+                    if (applyApps) appsPending = true
                 }
                 notify = enabled || next != null || applyApps
                 meter.tick(System.currentTimeMillis(), elapsed, meter.active)
@@ -153,7 +153,7 @@ internal class SharedTime(private val app: Context) {
                 offline = true
             }
         } finally {
-            synchronized(ScreenTime) {
+            val retryApps = synchronized(ScreenTime) {
                 pending = false
                 val changed = meter.active != request.getBoolean("active")
                 due = SystemClock.elapsedRealtime() + when {
@@ -163,11 +163,21 @@ internal class SharedTime(private val app: Context) {
                     else -> 10_000L
                 }
                 if (changed) notify = true
+                appsPending && generation == epoch
             }
-            if (applyApps) runCatching { FamilyPolicy(app).refreshProfileApps() }
             if (notify) Handler(Looper.getMainLooper()).post {
                 ScreenTimeService.accessChanged(app)
                 MainActivity.foreground?.timeChanged()
+            }
+            // Android can temporarily refuse a suspension during a package update.
+            // Keep retrying the cached rules even if the next exchange is offline.
+            if (retryApps) {
+                try {
+                    FamilyPolicy(app).refreshProfileApps()
+                    synchronized(ScreenTime) { if (generation == epoch) appsPending = false }
+                } catch (e: RuntimeException) {
+                    Log.w("FamillyTime", "Nouvel essai de contrôle des applications à la prochaine synchronisation.", e)
+                }
             }
         }
     }

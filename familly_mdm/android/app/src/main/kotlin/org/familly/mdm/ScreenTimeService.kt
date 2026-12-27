@@ -298,7 +298,7 @@ class ScreenTimeService : Service() {
                 applyPolicy("appels") { TimeoutCalls.enforce(this, b.locked) }
                 applyPolicy("superpositions") { restriction(UserManager.DISALLOW_CREATE_WINDOWS, kiosk) }
                 applyPolicy("verrouillage") { configureKiosk(kiosk) }
-                if (b.needsProfile || needsProfile != false) {
+                if (b.needsProfile || needsProfile != false || oldWarning.isNotEmpty()) {
                     applyPolicy("applications") { installations.refreshProfileApps() }
                 }
                 if (wasConfiguring != configuring) {

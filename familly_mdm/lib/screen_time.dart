@@ -121,7 +121,9 @@ class _RemainingTimeState extends State<RemainingTime> {
                           vertical: 3,
                         ),
                         child: Text(
-                          'Bonus +$bonus min',
+                          time['shared'] == true
+                              ? 'Bonus +$bonus min sur cet appareil'
+                              : 'Bonus +$bonus min',
                           style: const TextStyle(
                             color: Color(0xff7d4806),
                             fontSize: 13,
@@ -266,6 +268,7 @@ class TimeOut extends StatelessWidget {
   Widget build(BuildContext context) {
     final blocked = time['accessBlocked'] == true;
     final waiting = time['waitingForTime'] == true && !blocked;
+    final checking = time['checkingTime'] == true && !blocked;
     final exercise = blocked ? null : time['exercise'] as RowData?;
     final numbers = (time['numbers'] as List).cast<String>();
     return Column(
@@ -276,6 +279,7 @@ class TimeOut extends StatelessWidget {
           footer: Text(
             blocked
                 ? 'Ton parent peut te redonner accès à distance.'
+                : checking ? 'Ton temps est partagé entre tes appareils.'
                 : waiting ? 'Le compteur commun reprendra dès la reconnexion.'
                 : _renewal(time, forChild: true),
             style: const TextStyle(color: ink, fontWeight: FontWeight.w600),
@@ -284,7 +288,9 @@ class TimeOut extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                blocked ? 'Accès bloqué' : waiting ? 'Connexion requise' : 'Time Out !',
+                blocked ? 'Accès bloqué'
+                    : checking ? 'Vérification en cours'
+                    : waiting ? 'Connexion requise' : 'Time Out !',
                 style: const TextStyle(
                   color: ink,
                   fontSize: 26,
@@ -297,6 +303,7 @@ class TimeOut extends StatelessWidget {
               Text(
                 blocked
                     ? 'Ton parent a mis le téléphone en pause.'
+                    : checking ? 'Je vérifie le temps qu’il te reste aujourd’hui.'
                     : waiting ? 'Vérifie ta connexion avec ton parent.' : 'C’est l’heure de faire une pause.',
                 style: const TextStyle(
                   color: ink,
@@ -338,7 +345,7 @@ class TimeOut extends StatelessWidget {
         const SizedBox(height: 20),
         if (exercise != null)
           _QuizCard(time: time, exercise: exercise, onAnswer: onAnswer)
-        else if (!blocked && time['earned'] != 0) ...[
+        else if (!blocked && !waiting && !checking && time['earned'] != 0) ...[
           Text(
             (time['completedSeries'] as int? ?? 1) > 1
                 ? 'Tu as utilisé tous tes bonus pour cette journée.'
@@ -420,6 +427,8 @@ class _QuizCardState extends State<_QuizCard> {
                       fontWeight: FontWeight.w900,
                     ),
                   ),
+                  if (time['shared'] == true)
+                    const Text('Ce bonus est valable sur cet appareil uniquement.'),
                   const SizedBox(height: 10),
                   Row(
                     children: [
@@ -697,7 +706,7 @@ class _TimeSettingsState extends State<TimeSettings> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Les exercices alternent entre français, maths, géographie, SVT, sciences physiques, histoire et anglais. La lecture à voix haute utilise le micro et la reconnaissance locale du français, si disponible.',
+              'Les exercices alternent entre français, maths, géographie, SVT, sciences physiques, histoire et anglais. La lecture à voix haute utilise le micro. La reconnaissance du français fonctionne hors ligne.',
             ),
             space,
             numberField('Questions par série', questions),
@@ -713,7 +722,8 @@ class _TimeSettingsState extends State<TimeSettings> {
             const SizedBox(height: 8),
             const Text(
               'La série suivante est disponible quand le temps gagné est écoulé. '
-              'Le nombre de séries se renouvelle avec le temps d’écran.',
+              'Le nombre de séries se renouvelle avec le temps d’écran. '
+              'Avec un planning partagé, chaque appareil a ses propres séries et garde les minutes gagnées.',
             ),
           ],
         ],

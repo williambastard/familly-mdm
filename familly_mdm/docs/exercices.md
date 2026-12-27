@@ -22,6 +22,8 @@ Dans **Temps d’écran → Gagner du temps**, choisissez le niveau et le nombre
 
 Par exemple, avec trois séries de 20 questions et dix minutes par série, l’enfant peut gagner jusqu’à 30 minutes par jour. La première série commence une fois le temps d’écran épuisé. Chaque série suivante devient disponible à la fin du bonus précédent. Les séries inutilisées ne se reportent pas au lendemain.
 
+Avec un **planning partagé**, seuls les appareils sur lesquels les exercices sont activés proposent des séries. Le temps de départ est commun. Chaque appareil conserve ses réponses, son plafond de séries et les minutes gagnées. Un bonus de dix minutes sur le téléphone laisse la tablette en pause. Pour y gagner du temps, l’enfant doit y réussir une série. Sur une tablette à codes, chaque profil a ses propres bonus. Le compteur de séries du planning repart à zéro à minuit, heure de Paris.
+
 Changer le niveau ou le nombre de questions, ou désactiver les exercices, réinitialise la série en cours. Modifier le plafond quotidien ou la durée d’un bonus conserve la progression. Les bonus déjà gagnés restent comptabilisés dans tous les cas.
 
 ### Gagner une étoile
@@ -34,9 +36,11 @@ Le téléphone mélange les huit séries de questions sans remise dans chaque s�
 
 ### Lire une histoire à voix haute
 
-L’enfant appuie sur **Lire à voix haute** et autorise le micro sur le téléphone. La fonction utilise la [reconnaissance sur l’appareil d’Android](https://developer.android.com/reference/android/speech/SpeechRecognizer#createOnDeviceSpeechRecognizer(android.content.Context)) à partir d’Android 12 avec un moteur local prenant en charge le français. Familly ne conserve ni enregistrement ni transcription. L’écoute s’arrête en quittant l’écran ou en appuyant sur **Pause**.
+L’enfant appuie sur **Lire à voix haute** et autorise le micro sur le téléphone. L’application enfant intègre le [modèle français de Vosk](https://alphacephei.com/vosk/models) et reconnaît la voix hors ligne dès Android 10. À la première lecture, le téléphone décompresse le modèle dans son stockage privé (environ 65 Mio). Attendez le message **Je t’écoute** avant de commencer. Familly ne conserve ni enregistrement ni transcription. L’écoute s’arrête en quittant l’écran ou en appuyant sur **Pause**.
 
-Les mots reconnus dans l’ordre passent en vert. Le prochain mot est souligné. Le moteur peut fournir les résultats par groupes de mots. Si le suivi s’arrête, reprenez au mot souligné. Le compteur de lecture est conservé pendant la question en mémoire et peut être perdu si Android ferme le processus. La question de compréhension apparaît après le dernier mot reconnu. Seule une bonne réponse après la lecture donne une étoile. Sans micro, sans modèle vocal local ou en cas de difficulté, **Passer sans gagner d’étoile** donne accès à l’exercice suivant.
+Les mots reconnus dans l’ordre passent en vert. Le prochain mot est souligné. Le moteur peut fournir les résultats par groupes de mots. Si le suivi s’arrête, reprenez au mot souligné. Le compteur de lecture est conservé pendant la question en mémoire et peut être perdu si Android ferme le processus. La question de compréhension apparaît après le dernier mot reconnu. Seule une bonne réponse après la lecture donne une étoile. Sans micro ou en cas de difficulté, **Passer sans gagner d’étoile** donne accès à l’exercice suivant.
+
+La compilation Android enfant télécharge `vosk-model-small-fr-0.22.zip`, vérifie son empreinte SHA-256 et l’intègre à l’APK. Le modèle et les bibliothèques de reconnaissance ne font pas partie de l’application parent.
 
 ## Modifier une matière pour la prochaine édition
 

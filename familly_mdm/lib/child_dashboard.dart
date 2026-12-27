@@ -26,6 +26,12 @@ String durationLabel(int minutes) {
       : '$hours h ${(minutes % 60).toString().padLeft(2, '0')}';
 }
 
+String _allowedLabel(int count) => switch (count) {
+  0 => 'Aucune application autorisée',
+  1 => '1 application autorisée',
+  _ => '$count applications autorisées',
+};
+
 class FamilyChildCard extends StatelessWidget {
   const FamilyChildCard({
     super.key,
@@ -100,9 +106,14 @@ class FamilyChildCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        devices.isEmpty
-                            ? 'Aucun appareil'
-                            : devices.join(' · '),
+                        switch (devices.length) {
+                          0 => 'Aucun appareil',
+                          1 => devices.single,
+                          _ =>
+                            '${devices.take(devices.length - 1).join(', ')} et ${devices.last}',
+                        },
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
@@ -167,7 +178,7 @@ class FamilyChildCard extends StatelessWidget {
                         const SizedBox(height: 8),
                         Text(
                           limit == 0
-                              ? 'Journée sans écran'
+                              ? '0 min de temps prévu'
                               : remaining == null
                               ? '${durationLabel(limit)} aujourd’hui'
                               : '${durationLabel(remaining)} sur ${durationLabel(limit)}',
@@ -222,7 +233,7 @@ class FamilyChildCard extends StatelessWidget {
               subtitle: Text(
                 appCount == null
                     ? 'Selon les règles de chaque appareil'
-                    : '$appCount autorisée(s)',
+                    : _allowedLabel(appCount!),
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: onApps,
@@ -257,7 +268,7 @@ class _PlanEditorState extends State<PlanEditor> {
   late String mode = widget.plan.mode;
   late DateTime? start = widget.plan.from;
   late DateTime? end = widget.plan.until;
-  int tab = 0;
+  late int tab = widget.plan.onHoliday(DateTime.now()) ? 1 : 0;
   bool errors = false;
 
   @override
@@ -317,6 +328,7 @@ class _PlanEditorState extends State<PlanEditor> {
     if (!mounted || result == null) return;
     setState(() {
       mode = 'dates';
+      tab = 1;
       start = result.start;
       end = result.end;
     });
@@ -347,7 +359,10 @@ class _PlanEditorState extends State<PlanEditor> {
                 if (choice.$1 == 'dates') {
                   pickDates();
                 } else {
-                  setState(() => mode = choice.$1);
+                  setState(() {
+                    mode = choice.$1;
+                    tab = mode == 'holiday' ? 1 : 0;
+                  });
                 }
               },
             ),
@@ -363,7 +378,7 @@ class _PlanEditorState extends State<PlanEditor> {
         ),
       const SectionTitle('Durées par jour'),
       const Text(
-        'Modifiez les deux semaines séparément. 0 min pour une journée sans écran.',
+        'Modifiez les deux semaines séparément. Saisissez 0 pour ne prévoir aucune minute ce jour-là.',
       ),
       space,
       Wrap(
@@ -449,7 +464,7 @@ class _PlanEditorState extends State<PlanEditor> {
       ),
       space,
       const Text(
-        'Une connexion au relais est nécessaire. Le planning remplace la durée de l’appareil et désactive les bonus. Un profil à code peut imposer une limite plus courte.',
+        'Le planning remplace la durée de chaque appareil et nécessite une connexion au relais. Un profil à code peut imposer une limite plus courte. Les bonus d’exercices, si vous les activez, restent propres à chaque appareil.',
       ),
     ],
   );
@@ -581,7 +596,7 @@ class _ChildAppsEditorState extends State<ChildAppsEditor> {
             title: const Text('Limiter à ma sélection'),
             subtitle: Text(
               restrict
-                  ? '${selected.length} application(s) autorisée(s)'
+                  ? _allowedLabel(selected.length)
                   : 'Toutes les applications non bloquées sont accessibles.',
             ),
             onChanged: (v) => setState(() => restrict = v),
@@ -660,11 +675,13 @@ class DeviceApps extends StatefulWidget {
     required this.allowed,
     required this.onBlock,
     required this.onUninstall,
+    this.local = false,
   });
   final List<RowData> apps;
   final Set<String>? allowed;
   final void Function(RowData app, bool blocked) onBlock;
   final ValueChanged<RowData> onUninstall;
+  final bool local;
 
   @override
   State<DeviceApps> createState() => _DeviceAppsState();
@@ -730,7 +747,9 @@ class _DeviceAppsState extends State<DeviceApps> {
                     child: Icon(Icons.android_rounded),
                   )
                 : IconButton(
-                    tooltip: 'Désinstaller à distance',
+                    tooltip: widget.local
+                        ? 'Désinstaller de cet appareil'
+                        : 'Désinstaller à distance',
                     onPressed: () => widget.onUninstall(app),
                     icon: const Icon(
                       Icons.delete_outline_rounded,

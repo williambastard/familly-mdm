@@ -144,6 +144,10 @@ Future<List<MethodCall>> _start(
     if (call.method == 'state') return state;
     calls.add(call);
     switch (call.method) {
+      case 'apps':
+        return state['inventory'];
+      case 'uninstallApp':
+        return null;
       case 'consumePlayShare':
         state['playShare'] = '';
         return null;
@@ -341,6 +345,39 @@ void main() {
     expect(find.textContaining('Installer'), findsNothing);
     expect(find.text('Choisir un nouveau fichier APK'), findsNothing);
     expect(calls, isEmpty);
+  });
+
+  testWidgets('Désinstaller sur place exige la confirmation du parent', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'admin': true,
+      'inventory': [
+        {'label': 'Dessin', 'packageName': _package, 'blocked': false},
+        {
+          'label': 'Vidéo',
+          'packageName': 'org.test.video',
+          'blocked': false,
+          'system': true,
+        },
+      ],
+    });
+    await _tap(tester, 'Applications');
+    final remove = find.byTooltip('Désinstaller de cet appareil');
+    expect(remove, findsOneWidget);
+    expect(find.text('Vidéo'), findsOneWidget);
+    await tester.ensureVisible(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('tous les profils'), findsOneWidget);
+    await _tap(tester, 'Annuler');
+    expect(calls.map((call) => call.method), ['apps']);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Désinstaller');
+    expect(calls.map((call) => call.method), ['apps', 'uninstallApp']);
+    expect(calls.last.arguments, {'packageName': _package});
   });
 
   testWidgets('La désinstallation concerne seulement le téléphone choisi', (

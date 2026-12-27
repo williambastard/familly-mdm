@@ -99,6 +99,36 @@ void main() {
       final joined = await familyHttp(route, auth(16), null);
       expect((joined['catalogs'] as Map).values.single, 'opaque');
       expect(joined['grant'], isNot(initial['grant']));
+
+      // Exercise the same HTTP route and member credentials as both Androids.
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<FamilyJson> reserve(int device) async {
+        final request = await client.putUrl(route.resolve('time'));
+        request.headers
+          ..set(HttpHeaders.authorizationHeader, auth(device))
+          ..contentType = ContentType.json;
+        final bytes = utf8.encode(
+          jsonEncode({'active': true, 'lease': '', 'unused': 0}),
+        );
+        request.contentLength = bytes.length;
+        request.add(bytes);
+        final response = await request.close();
+        expect(response.statusCode, 200);
+        return jsonDecode(await response.transform(utf8.decoder).join());
+      }
+
+      final reservations = await Future.wait([reserve(0), reserve(16)]);
+      final balance = (await api.refresh(parent)).budgets[group]!;
+      expect(balance['minutes'], 30);
+      expect(reservations.map((r) => r['id']), everyElement(group));
+      expect(reservations.map((r) => r['lease']).toSet(), hasLength(2));
+      final reserved = reservations
+          .where((r) => r['renewAt'] == balance['renewAt'])
+          .fold<int>(0, (total, r) => total + (r['credit'] as int));
+      expect(balance['charged'], reserved);
+      expect(reservations.map((r) => r['credit']), everyElement(isPositive));
+
       parent = await api.edit(
         parent,
         (r) => r.editGroup(null, 'Sam', {tablet}),

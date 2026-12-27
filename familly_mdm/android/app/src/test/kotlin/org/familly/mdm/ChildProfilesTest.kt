@@ -158,6 +158,114 @@ class ChildProfilesTest {
         assertEquals(1, book.position(resumed))
     }
 
+    @Test fun oneSharedDayHasSeparateProgressBonusAndSeriesLimitOnEachDevice() {
+        val rules = TimeRules(bonusMinutes = 1, questionsPerSeries = 2, seriesPerDay = 2)
+        val prefs = preferences()
+        var phone = ScreenLedger(prefs).apply { configure(rules) }
+        val tablet = ScreenLedger(preferences()).apply { configure(rules) }
+        val empty = SharedBalance("a".repeat(32), minutes = 30, renewal = start + 60 * minute)
+        fun tick(book: ScreenLedger, t: Long, balance: SharedBalance = empty, active: Boolean = true) =
+            book.sample(start + t, t, 1, active, shared = balance)
+        fun correct(book: ScreenLedger, t: Long) {
+            val budget = tick(book, t)
+            val turn = checkNotNull(budget.turn(testCatalog))
+            book.saveAnswer(budget.answer(turn.id, turn.exercise.correct, turn))
+        }
+
+        assertFalse(tick(phone, 0, SharedBalance(empty.id)).canEarn)
+        assertFalse(tick(phone, 0, empty.copy(remaining = minute)).canEarn)
+        correct(phone, 0)
+        assertEquals(1, tick(phone, 0).successes)
+        assertEquals(0, tick(tablet, 0).successes)
+        phone = ScreenLedger(prefs)
+        correct(phone, 0)
+        val reward = tick(phone, 0)
+        assertFalse(reward.locked)
+        assertFalse(reward.needsLease)
+        assertEquals(minute, reward.displayRemaining)
+        assertEquals(0, tick(tablet, 0).completedSeries)
+        assertTrue(tick(tablet, 0).canEarn)
+        assertEquals(50_000, tick(phone, 10_000, active = false).remaining)
+        phone = ScreenLedger(prefs)
+        assertEquals(50_000, tick(phone, minute, SharedBalance(empty.id)).remaining)
+        assertTrue(tick(phone, minute + 50_000).canEarn)
+        repeat(2) { correct(phone, 2 * minute) }
+        assertEquals(minute, tick(phone, 2 * minute).remaining)
+        val finished = tick(phone, 3 * minute)
+        assertTrue(finished.locked)
+        assertFalse(finished.canEarn)
+        assertEquals(2, finished.completedSeries)
+        assertTrue(tick(tablet, 3 * minute).canEarn)
+        assertFalse(tick(phone, 60 * minute, SharedBalance(empty.id)).canEarn)
+        val tomorrow = tick(phone, 60 * minute, empty.copy(renewal = empty.renewal + 1440 * minute))
+        assertEquals(0, tomorrow.completedSeries)
+        assertEquals(0, tomorrow.earned)
+        assertTrue(tomorrow.canEarn)
+    }
+
+    @Test fun changingSettingsAndBlockingAccessCannotResetOrSpendSharedDayRewards() {
+        val book = ScreenLedger(preferences())
+        val rules = TimeRules(bonusMinutes = 2, questionsPerSeries = 2)
+        book.configure(rules)
+        val group = SharedBalance("a".repeat(32), minutes = 30, renewal = start + 60 * minute)
+        fun tick(t: Long, active: Boolean = true) = book.sample(start + t, t, 1, active, shared = group)
+        fun answer() {
+            val before = tick(0)
+            val turn = checkNotNull(before.turn(testCatalog))
+            book.saveAnswer(before.answer(turn.id, turn.exercise.correct, turn))
+        }
+        answer()
+        book.configure(rules.copy(seriesPerDay = 3))
+        assertEquals(1, tick(0).successes)
+        book.configure(rules.copy(questionsPerSeries = 1))
+        assertEquals(0, tick(0).successes)
+        answer()
+        tick(0)
+        tick(10_000, active = false)
+        book.setAccess(DeviceAccess(1, true))
+        val blocked = tick(3 * minute)
+        assertTrue(blocked.locked)
+        assertFalse(blocked.needsLease)
+        assertFalse(blocked.canEarn)
+        book.setAccess(DeviceAccess(2, false))
+        book.configure(rules.copy(bonusMinutes = 0))
+        assertEquals(110_000, tick(4 * minute).remaining)
+        assertEquals(1, tick(4 * minute).completedSeries)
+        assertFalse(tick(6 * minute).canEarn)
+        // Removing the shared plan restores the original standalone ledger.
+        val local = book.sample(start + 6 * minute, 6 * minute, 1, true)
+        assertEquals(0L, local.earned)
+        assertEquals(30 * minute, local.remaining)
+    }
+
+    @Test fun profileBonusPausesOnLogoutAndNeverConsumesReturnedGroupTime() {
+        val book = ScreenLedger(preferences())
+        book.configure(TimeRules(minutes = 1, bonusMinutes = 2, questionsPerSeries = 1))
+        book.replace(book.profiles.replace(listOf(first, second)), true)
+        val empty = SharedBalance("a".repeat(32), minutes = 30, renewal = start + 60 * minute)
+        fun tick(t: Long, balance: SharedBalance = empty, close: Boolean = false) =
+            book.sample(start + t, t, 1, true, close, balance)
+        book.open(book.profiles.children[0], book.generation, 0, 1)
+        val expired = tick(0)
+        val turn = checkNotNull(expired.turn(testCatalog))
+        book.saveAnswer(expired.answer(turn.id, turn.exercise.correct, turn))
+        tick(0)
+        tick(10_000, close = true)
+        book.open(book.profiles.children[1], book.generation, minute, 1)
+        assertTrue(tick(minute).canEarn)
+        tick(minute, close = true)
+        book.open(book.profiles.children[0], book.generation, 2 * minute, 1)
+        val returned = empty.copy(credit = 20_000, remaining = minute)
+        val resumed = tick(2 * minute, returned)
+        assertEquals(110_000, resumed.remaining)
+        assertEquals(170_000, resumed.displayRemaining)
+        assertFalse(resumed.needsLease)
+        assertEquals(minute, tick(3 * minute, returned).baseRemaining)
+        assertTrue(tick(4 * minute, returned).needsLease)
+        assertEquals(20_000, tick(4 * minute, returned).remaining)
+        assertEquals(0, tick(4 * minute, empty.copy(id = "b".repeat(32))).earned)
+    }
+
     @Test fun appSwitchesPreserveGlobalBlocksAndSuspendNewAppsBeforeReleasingAny() {
         val actual = mutableMapOf(math to false, drawing to false, "global" to true)
         var temporary = emptySet<String>()

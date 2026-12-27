@@ -490,6 +490,7 @@ class FamilyPolicy(private val context: Context) {
 class RemoteUninstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        MainActivity.foreground?.uninstallFinished(status == PackageInstaller.STATUS_SUCCESS)
         if (status != PackageInstaller.STATUS_SUCCESS) {
             Log.w("FamillyMDM", "La désinstallation distante n’a pas abouti.")
         } else {

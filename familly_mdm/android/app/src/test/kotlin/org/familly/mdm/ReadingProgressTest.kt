@@ -1,6 +1,7 @@
 package org.familly.mdm
 
 import java.io.File
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,6 +22,24 @@ class ReadingProgressTest {
         assertEquals(5, reading.count)
         reading.hear(5, listOf("sur l'ile"))
         assertTrue(reading.complete)
+    }
+
+    @Test fun frenchGrammarKeepsAccentsCompoundsAndResumesFromTheUnderlinedWord() {
+        val reading = ReadingProgress("L’été, nous dessinons jusqu’à l’île de mon grand-père.")
+        val grammar = JSONArray(reading.grammar())
+        assertEquals("l'été nous dessine on jusqu'à l'île de mon grand-père", grammar.getString(0))
+        assertEquals("[unk]", grammar.getString(1))
+        reading.hear(0, listOf("[unk]"))
+        assertEquals(0, reading.count)
+        reading.hear(0, listOf("l'été nous dessine"))
+        assertEquals(2, reading.count)
+        reading.hear(0, listOf("l'été nous dessine on jusqu'à"))
+        assertEquals("l'île de mon grand-père", JSONArray(reading.grammar()).getString(0))
+        reading.hear(4, listOf("l île de mon grand père"))
+        assertTrue(reading.complete)
+        val restart = ReadingProgress("sa montre")
+        restart.hear(0, listOf("sa mon montre"))
+        assertTrue(restart.complete)
     }
 
     @Test fun onlyACompleteReadingAndCorrectAnswerCanEarnTime() {

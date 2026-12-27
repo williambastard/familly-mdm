@@ -5,6 +5,7 @@ import 'package:familly_mdm/child_plan.dart';
 import 'package:familly_mdm/components.dart';
 import 'package:familly_mdm/family.dart';
 import 'package:familly_mdm/remote_install.dart';
+import 'package:familly_mdm/screen_time.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -122,8 +123,11 @@ void main() {
     await tester.enterText(find.byType(TextField).first, '0');
     await tap(tester, 'Semaine de vacances');
     await tester.enterText(find.byType(TextField).first, '90');
-    await tester.scrollUntilVisible(find.text('Vacances'), -160,
-        scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(
+      find.text('Vacances'),
+      -160,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tap(tester, 'Vacances');
     await tap(tester, 'Enregistrer');
     final plan = (await result)!;
@@ -145,6 +149,55 @@ void main() {
     await tap(tester, 'Jeu');
     await tap(tester, 'Enregistrer');
     expect((await result)!.allowed, {'org.test.art'});
+  });
+
+  testWidgets('Activer les vacances affiche immédiatement leurs durées', (
+    tester,
+  ) async {
+    final context = await open(tester);
+    final plan = ChildPlan(
+      school: List.filled(7, 40),
+      holiday: List.filled(7, 80),
+      mode: 'holiday',
+    );
+    final result = showDialog<ChildPlan>(
+      context: context,
+      builder: (_) => PlanEditor(name: 'Lou', plan: plan),
+    );
+    await tester.pumpAndSettle();
+    String monday() =>
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text;
+    expect(monday(), '80');
+    await tap(tester, 'École');
+    expect(monday(), '40');
+    await tap(tester, 'Vacances');
+    expect(monday(), '80');
+    await tap(tester, 'Enregistrer');
+    expect((await result)!.toJson(), plan.toJson());
+  });
+
+  testWidgets('La vérification du solde ne signale pas une fin de quota', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [
+              TimeOut(
+                const {'checkingTime': true, 'numbers': <String>[]},
+                onAnswer: null,
+                onCall: (_) {},
+                onEmergency: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Vérification en cours'), findsOneWidget);
+    expect(find.text('Time Out !'), findsNothing);
+    expect(find.text('Appel d’urgence'), findsOneWidget);
   });
 
   testWidgets(
