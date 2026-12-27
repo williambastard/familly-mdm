@@ -13,8 +13,7 @@ import java.util.concurrent.Executors
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Revoke stale approvals and remove backups created by older releases.
- * There are no new uploads, downloads or installs. */
+/** Serializes deletion receipts with uninstall and pairing revocation. */
 internal object ArchiveSync {
     private val callbacks = Executors.newSingleThreadExecutor()
     private val grants = Any()
@@ -24,7 +23,29 @@ internal object ArchiveSync {
 
     fun clear(context: Context) = synchronized(grants) {
         check(prefs(context).edit().clear().commit())
-        ArchiveReceipts(context).clearActive()
+        ArchiveReceipts(context).queueAll(System.currentTimeMillis())
+        ArchiveRemovalJob.schedule(context, immediate = true)
+    }
+
+    fun track(context: Context, name: String, endpoint: ArchiveEndpoint, authorized: () -> String) =
+        synchronized(grants) {
+            check(!prefs(context).contains("removed:$name") && PlayRequests(context).allowsSync(name))
+            val receipts = ArchiveReceipts(context)
+            check(!receipts.hasPending(endpoint.slot))
+            receipts.remember(name, SYNC_ID, endpoint, authorized)
+        }
+
+    // ArchiveReceipts includes the slot and package hash in the file name.
+    // Use a reserved receipt ID so group rotation retires only catalog uploads.
+    private const val SYNC_ID = "00000000-0000-4000-8000-000000000001"
+
+    fun changeGroup(context: Context, group: String) = synchronized(grants) {
+        val state = prefs(context)
+        if (state.getString("catalog", null) == group) return@synchronized
+        val receipts = ArchiveReceipts(context)
+        receipts.retire(SYNC_ID, System.currentTimeMillis())
+        check(state.edit().putString("catalog", group).commit())
+        ArchiveRemovalJob.schedule(context, immediate = true)
     }
 
     private fun remember(context: Context, link: FamilyLink, grant: JSONObject, relay: FamilyRelay) {
@@ -78,6 +99,7 @@ internal object ArchiveSync {
                     FamilyPolicy(context).closeApprovedPlay(onlyPackage = name)
                     refresh()
                 }
+                AppSync.refresh(context)
             } catch (_: Exception) {
                 android.util.Log.w("FamillyMDM", "Retrait de la sauvegarde à reprendre.")
             } finally {

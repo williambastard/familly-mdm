@@ -59,7 +59,7 @@
 		}
 		@largeUpload {
 			method PUT
-			path_regexp large ^/v1/([0-9a-f]{32}/screen|families/[0-9a-f]{32}(/roster|/joins/[0-9a-f]{32})?)$
+			path_regexp large ^/v1/([0-9a-f]{32}/screen|families/apps|families/[0-9a-f]{32}(/roster|/apps|/joins/[0-9a-f]{32})?)$
 		}
 		handle @largeUpload {
 			request_body {

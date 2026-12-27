@@ -10,6 +10,10 @@ import 'requests.dart';
 import 'updates.dart';
 
 const _grades = ['CE2', 'CM1', 'CM2', '6ᵉ', '5ᵉ', '4ᵉ'];
+const _defaultQuestions = 20;
+
+int? _seriesPerDay(RowData time) =>
+    time['seriesPerDay'] as int? ?? (time['repeat'] == true ? null : 1);
 
 String _renewal(RowData time, {bool forChild = false}) {
   final at = time['renewAt'] as int;
@@ -250,11 +254,13 @@ class TimeOut extends StatelessWidget {
     required this.onAnswer,
     required this.onCall,
     required this.onEmergency,
+    this.unlock,
   });
   final RowData time;
   final SubmitAnswer? onAnswer;
   final ValueChanged<String> onCall;
   final VoidCallback onEmergency;
+  final Widget? unlock;
 
   @override
   Widget build(BuildContext context) {
@@ -264,7 +270,7 @@ class TimeOut extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        KidSky(
+        if (!blocked && unlock != null) unlock! else KidSky(
           sleepy: true,
           footer: Text(
             blocked
@@ -331,7 +337,11 @@ class TimeOut extends StatelessWidget {
         if (exercise != null)
           _QuizCard(time: time, exercise: exercise, onAnswer: onAnswer)
         else if (!blocked && time['earned'] != 0) ...[
-          const Text('Tu as déjà utilisé ton bonus pour cette journée.'),
+          Text(
+            (time['completedSeries'] as int? ?? 1) > 1
+                ? 'Tu as utilisé tous tes bonus pour cette journée.'
+                : 'Tu as déjà utilisé ton bonus pour cette journée.',
+          ),
           space,
         ],
       ],
@@ -375,8 +385,11 @@ class _QuizCardState extends State<_QuizCard> {
     final time = widget.time;
     final exercise = widget.exercise;
     final done = time['successes'] as int;
+    final goal = time['questionsPerSeries'] as int? ?? _defaultQuestions;
+    final limit = _seriesPerDay(time);
+    final series = (time['completedSeries'] as int? ?? 0) + 1;
     final number = time['questionNumber'] as int? ?? done + 1;
-    final total = time['questionCount'] as int? ?? 5;
+    final total = time['questionCount'] as int? ?? goal;
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -389,6 +402,15 @@ class _QuizCardState extends State<_QuizCard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
+                    limit == null
+                        ? 'Série $series'
+                        : 'Série $series sur $limit',
+                    style: const TextStyle(
+                      color: indigo,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
                     'Gagne ${time['bonus']} min',
                     style: const TextStyle(
                       color: ink,
@@ -397,40 +419,37 @@ class _QuizCardState extends State<_QuizCard> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  Row(
                     children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < 5; i++)
-                            AnimatedSwitcher(
-                              duration: MediaQuery.disableAnimationsOf(context)
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 200),
-                              child: Icon(
-                                i < done
-                                    ? Icons.star_rounded
-                                    : Icons.star_border_rounded,
-                                key: ValueKey(i < done),
-                                size: 26,
-                                color: i < done
-                                    ? kidGold
-                                    : const Color(0xff7169ae),
-                              ),
-                            ),
-                        ],
+                      Icon(
+                        done > 0
+                            ? Icons.star_rounded
+                            : Icons.star_border_rounded,
+                        color: done > 0 ? kidGold : indigo,
+                        size: 26,
                       ),
-                      Text(
-                        '$done / 5 bonnes réponses',
-                        style: const TextStyle(
-                          color: indigo,
-                          fontWeight: FontWeight.w700,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          goal == 1
+                              ? '$done / 1 bonne réponse'
+                              : '$done / $goal bonnes réponses',
+                          style: const TextStyle(
+                            color: indigo,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    value: done / goal,
+                    minHeight: 8,
+                    borderRadius: BorderRadius.circular(8),
+                    backgroundColor: Colors.white,
+                    color: indigo,
+                    semanticsLabel: 'Progression dans la série',
                   ),
                 ],
               ),
@@ -561,7 +580,13 @@ class _TimeSettingsState extends State<TimeSettings> {
   );
   late bool enabled = widget.time['bonus'] != 0;
   late int level = widget.time['level'] as int;
-  late bool repeat = widget.time['repeat'] == true;
+  late bool unlimited = _seriesPerDay(widget.time) == null;
+  late final questions = TextEditingController(
+    text: '${widget.time['questionsPerSeries'] ?? _defaultQuestions}',
+  );
+  late final series = TextEditingController(
+    text: '${_seriesPerDay(widget.time) ?? 1}',
+  );
   late final bonus = TextEditingController(
     text: widget.time['bonus'] == 0 ? '10' : '${widget.time['bonus']}',
   );
@@ -571,18 +596,27 @@ class _TimeSettingsState extends State<TimeSettings> {
     minutes.dispose();
     numbers.dispose();
     bonus.dispose();
+    questions.dispose();
+    series.dispose();
     super.dispose();
   }
 
-  Widget duration(String label, TextEditingController input) => TextFormField(
+  Widget numberField(
+    String label,
+    TextEditingController input, {
+    bool duration = false,
+  }) => TextFormField(
     controller: input,
     keyboardType: TextInputType.number,
     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-    decoration: InputDecoration(labelText: label, suffixText: 'min'),
+    decoration: InputDecoration(
+      labelText: label,
+      suffixText: duration ? 'min' : null,
+    ),
     validator: (value) {
       final number = int.tryParse(value ?? '');
-      if (number == null || number < 1 || number > 1440) {
-        return 'De 1 à 1 440 minutes';
+      if (number == null || number < 1 || number > (duration ? 1440 : 999)) {
+        return duration ? 'De 1 à 1 440 minutes' : 'De 1 à 999';
       }
       return null;
     },
@@ -598,7 +632,7 @@ class _TimeSettingsState extends State<TimeSettings> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          duration('Durée par jour', minutes),
+          numberField('Durée par jour', minutes, duration: true),
           const SizedBox(height: 8),
           const Text(
             'Écran déverrouillé uniquement. Si la journée commence à 9 h, le temps revient à 9 h le lendemain.',
@@ -643,7 +677,7 @@ class _TimeSettingsState extends State<TimeSettings> {
             contentPadding: EdgeInsets.zero,
             title: const Text('Gagner du temps'),
             subtitle: const Text(
-              'Après 5 bonnes réponses. Chaque erreur ajoute une question.',
+              'Chaque bonne réponse rapporte une étoile. Chaque erreur ajoute une question.',
             ),
             value: enabled,
             onChanged: (v) => setState(() => enabled = v),
@@ -664,17 +698,20 @@ class _TimeSettingsState extends State<TimeSettings> {
               'Les exercices alternent entre français, maths, géographie, SVT, sciences physiques, histoire et anglais. La lecture à voix haute utilise le micro et la reconnaissance locale du français, si disponible.',
             ),
             space,
-            duration('Temps gagné', bonus),
+            numberField('Questions par série', questions),
+            space,
+            if (!unlimited) numberField('Séries bonus par jour', series),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Répéter le bonus'),
-              subtitle: Text(
-                repeat
-                    ? 'Une nouvelle série à chaque fin de bonus.'
-                    : 'Un seul bonus par journée.',
-              ),
-              value: repeat,
-              onChanged: (v) => setState(() => repeat = v),
+              title: const Text('Séries illimitées'),
+              value: unlimited,
+              onChanged: (v) => setState(() => unlimited = v),
+            ),
+            numberField('Temps gagné par série', bonus, duration: true),
+            const SizedBox(height: 8),
+            const Text(
+              'La série suivante est disponible quand le temps gagné est écoulé. '
+              'Le nombre de séries se renouvelle avec le temps d’écran.',
             ),
           ],
         ],
@@ -696,7 +733,14 @@ class _TimeSettingsState extends State<TimeSettings> {
                 .toList(),
             'level': level,
             'bonus': enabled ? int.parse(bonus.text) : 0,
-            'repeat': enabled && repeat,
+            'questionsPerSeries': enabled
+                ? int.parse(questions.text)
+                : widget.time['questionsPerSeries'] ?? _defaultQuestions,
+            if (!unlimited)
+              'seriesPerDay': enabled
+                  ? int.parse(series.text)
+                  : _seriesPerDay(widget.time) ?? 1,
+            'repeat': unlimited,
           });
         },
         child: const Text('Enregistrer'),

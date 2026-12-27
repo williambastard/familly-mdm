@@ -74,7 +74,7 @@ class MainActivity : FlutterActivity() {
     private class ShareRequest(val result: MethodChannel.Result, val untilLock: Boolean, val inviteId: String?)
     private var shareRequest: ShareRequest? = null
     private var awaitingConsent = false
-    @Volatile private var choosePlay = false
+    @Volatile private var sharedPlay = ""
     private class AppPermission(val permission: String, val result: MethodChannel.Result, val child: Boolean) {
         var expectingPause = true
         var granted: Boolean? = null
@@ -92,7 +92,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
-        choosePlay = savedInstanceState == null && intent.action == PlayAttemptService.CHOOSE
+        if (savedInstanceState == null) readPlayShare(intent)
         worker.execute {
             if (BuildConfig.PARENT_ONLY) {
                 ManagedUpdateJob.configure(applicationContext)
@@ -103,10 +103,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Exported intents are proposals only. Never submit or open a URL on receipt.
+    private fun readPlayShare(intent: Intent) {
+        sharedPlay = if (!BuildConfig.PARENT_ONLY && intent.action == Intent.ACTION_SEND &&
+            intent.type == "text/plain" && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            PlayStore.packageFromLink(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()).orEmpty()
+        } else ""
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == PlayAttemptService.CHOOSE) {
-            choosePlay = true
+        if (intent.action == Intent.ACTION_SEND) {
+            readPlayShare(intent)
             requestsChanged()
         }
         if (parent && intent.getStringExtra("kind") == "install_request" && ::control.isInitialized) {
@@ -235,6 +243,18 @@ class MainActivity : FlutterActivity() {
         control.setMethodCallHandler { call, result ->
             when (call.method) {
                 "unlockDevice" -> unlockWithDevice(result)
+                "unlockProfile" -> {
+                    val started = generation
+                    run(result) {
+                        ScreenTime.unlockProfile(this, requireNotNull(call.argument<String>("pin"))) {
+                            started == generation
+                        }
+                    }
+                }
+                "closeProfile" -> {
+                    ScreenTime.endProfile(this)
+                    result.success(null)
+                }
                 "parentActivity", "parentRemaining" -> result.success(
                     auth.parentRemaining(call.method == "parentActivity" && foreground === this)
                 )
@@ -620,7 +640,9 @@ class MainActivity : FlutterActivity() {
             "managedPlay" to managedPlay,
             "playClicks" to (admin && policy.owner && PlayAttemptService.enabled(this)),
             "playConsent" to (admin && policy.owner && PlayAttemptService.consented(this)),
-            "choosePlay" to (choosePlay && !admin && !parent && policy.guarded && PlayAttemptService.consented(this)),
+            "playShare" to if (auth.configured && !admin && !parent && (policy.guarded || !policy.owner))
+                sharedPlay else "",
+            "directPlay" to (!admin && !parent && policy.guarded && PlayAttemptService.enabled(this)),
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
             "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
             "cleanup" to if (admin && policy.owner) InitialCleanup(applicationContext).summary() else "",
@@ -664,6 +686,7 @@ class MainActivity : FlutterActivity() {
             "unlock" -> {
                 if (ScreenShareService.active) ScreenShareService.stop(this)
                 auth.unlock(string("password"))
+                ScreenTime.endProfile(this)
                 ScreenTimeService.refresh(this)
                 return Unit
             }
@@ -705,8 +728,18 @@ class MainActivity : FlutterActivity() {
                     ApprovedPlay.open(applicationContext, string("id"), admin = auth.unlocked)
                     return Unit
                 }
-                "consumePlayPicker" -> {
-                    choosePlay = false
+                "consumePlayShare" -> {
+                    if (sharedPlay == string("packageName")) sharedPlay = ""
+                    return Unit
+                }
+                "browsePlay" -> {
+                    check(!BuildConfig.PARENT_ONLY && !auth.unlocked && foreground === this &&
+                        (policy.guarded || !policy.owner)) { "Google Play indisponible." }
+                    val store = packageManager.getLaunchIntentForPackage(PlayStore.STORE)
+                    check(store != null && !packageManager.isPackageSuspended(PlayStore.STORE)) {
+                        "Le Play Store est indisponible sur ce téléphone."
+                    }
+                    startActivity(store)
                     return Unit
                 }
                 "requestPlay" -> {
@@ -726,7 +759,6 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     queue.submitPlay(name, target)
-                    choosePlay = false
                     PlaySyncJob.refresh(applicationContext)
                     return Unit
                 }
@@ -825,6 +857,8 @@ class MainActivity : FlutterActivity() {
                     bool("blocked"), auth::requireUnlocked,
                 )
                 "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
+                "setChildProfiles" -> remote.setChildProfiles(string("channel"),
+                    requireNotNull(call.argument<Map<String, Any>>("profiles")))
                 "setChildSettings" -> remote.setChildSettings(
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
                     call.argument<Map<String, Any>>("settings") ?: error("Réglages manquants."),
@@ -838,14 +872,10 @@ class MainActivity : FlutterActivity() {
                 saveRole(true)
                 auth.refreshSessionPolicy()
             }
+            "setProfiles" -> ScreenTime.setProfiles(this, string("revision"),
+                requireNotNull(call.argument<List<*>>("children")), auth::requireUnlocked)
             "setTime" -> {
-                ScreenTime.configure(this, TimeRules(
-                    minutes = requireNotNull(call.argument<Int>("minutes")),
-                    numbers = requireNotNull(call.argument<List<String>>("numbers")),
-                    level = requireNotNull(call.argument<Int>("level")),
-                    bonusMinutes = requireNotNull(call.argument<Int>("bonus")),
-                    repeatBonus = bool("repeat"),
-                ))
+                ScreenTime.configure(this, TimeRules.fromSettings(call.arguments as Map<*, *>))
                 ScreenTimeService.refresh(this)
             }
             "pairCode" -> remote.pairCode().also { PlaySyncJob.refresh(applicationContext) }

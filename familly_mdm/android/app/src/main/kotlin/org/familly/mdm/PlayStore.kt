@@ -3,7 +3,7 @@ package org.familly.mdm
 import java.net.URI
 import java.security.MessageDigest
 
-/** A store click is never an authorization. An ambiguous click opens the picker. */
+/** A store click is never an authorization. Only an exact listing may be approved. */
 internal object PlayStore {
     const val STORE = "com.android.vending"
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
@@ -31,14 +31,12 @@ internal object PlayStore {
     // A click is only an advisory signal. Some versions expose just the button
     // label. Never infer a package from a display name, search result or previous tap.
     fun clickedPackage(sender: String?, labels: List<String>): String? {
-        if (sender != STORE) return null
-        if (labels.none { it.trim().lowercase() in setOf("installer", "install") }) {
-            // A combined label such as "Installer, Dessin" can only open the picker.
-            return if (labels.any { installLabel.containsMatchIn(it.trim()) }) "" else null
-        }
+        if (sender != STORE || labels.none { installLabel.containsMatchIn(it.trim()) }) return null
         val urls = labels.flatMap { it.trim().split(Regex("\\s+")) }
             .filter { it.startsWith("https://") || it.startsWith("market://") }.distinct()
-        return urls.singleOrNull()?.let(::packageFromLink).orEmpty()
+        // A text label and its URL span can refer to the same listing with
+        // different tracking parameters. Reject conflicting or malformed links.
+        return urls.map { packageFromLink(it) ?: return "" }.distinct().singleOrNull().orEmpty()
     }
 
     fun digest(name: String) = MessageDigest.getInstance("SHA-256")

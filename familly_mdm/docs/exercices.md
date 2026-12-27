@@ -16,11 +16,19 @@ Les six niveaux sont le CE2, le CM1, le CM2, la 6ᵉ, la 5ᵉ et la 4ᵉ. Chaque
 
 Les [générateurs Python](../tool/lessons/) déclinent des familles de problèmes et de phrases. Chaque niveau comporte 1 200 conjugaisons, 400 accords et mises au pluriel, 680 exercices de grammaire, 300 homophones et 20 mots à compléter à partir d’une définition. Les 31 200 nouveaux énoncés écrits sont distincts entre les six classes. Des notions et certains anciens QCM reviennent d’un niveau à l’autre. Les fiches et les modèles du JSON restent disponibles en complément, hors décompte.
 
+### Régler les séries bonus
+
+Dans **Temps d’écran → Gagner du temps**, choisissez le niveau et le nombre de minutes gagnées à chaque série réussie. **Questions par série** fixe le nombre de bonnes réponses à obtenir (20 par défaut). **Séries bonus par jour** fixe le nombre de bonus accessibles avant le prochain renouvellement du temps d’écran (1 par défaut). Les deux champs acceptent de 1 à 999. L’ancien réglage **Répéter le bonus** devient **Séries illimitées**. Désactivez-le pour fixer un plafond.
+
+Par exemple, avec trois séries de 20 questions et dix minutes par série, l’enfant peut gagner jusqu’à 30 minutes par jour. La première série commence une fois le temps d’écran épuisé. Chaque série suivante devient disponible à la fin du bonus précédent. Les séries inutilisées ne se reportent pas au lendemain.
+
+Changer le niveau ou le nombre de questions, ou désactiver les exercices, réinitialise la série en cours. Modifier le plafond quotidien ou la durée d’un bonus conserve la progression. Les bonus déjà gagnés restent comptabilisés dans tous les cas.
+
 ### Gagner une étoile
 
-Dans **Gagner du temps**, choisissez le niveau et la durée du bonus. Une fois le quota épuisé, l’enfant peut ouvrir **Un coup de pouce** pour obtenir une astuce et un moyen de la retenir. Le téléphone compare les réponses écrites en conservant les accents et en acceptant les variations de casse, d’espaces et d’apostrophe. Pour une équation, il faut saisir uniquement la valeur de X. Cinq bonnes réponses donnent le bonus.
+L’enfant peut ouvrir **Un coup de pouce** pour obtenir une astuce et un moyen de la retenir. Le téléphone compare les réponses écrites en conservant les accents et en acceptant les variations de casse, d’espaces et d’apostrophe. Pour une équation, il faut saisir uniquement la valeur de X.
 
-Après une erreur, l’application passe automatiquement à la question suivante. La bonne réponse reste visible au-dessus de cette question jusqu’à la prochaine réponse. Chaque erreur ajoute une question à la série et l’enfant conserve ses étoiles. Par exemple, avec deux erreurs, la série compte sept questions et le bonus arrive à la cinquième réussite. Une lecture passée est remplacée sans compter comme une erreur.
+Après une erreur, l’application passe automatiquement à la question suivante. La bonne réponse reste visible au-dessus de cette question jusqu’à la prochaine réponse. Chaque erreur ajoute une question à la série et l’enfant conserve ses étoiles. Avec le réglage par défaut et deux erreurs, la série compte 22 questions et le bonus arrive à la vingtième réussite. Une lecture passée est remplacée sans compter comme une erreur.
 
 Le téléphone mélange les huit séries de questions sans remise dans chaque série. Une histoire s’insère à la quatrième position puis toutes les deux rotations, soit tous les 17 tours. Les cinq histoires se succèdent dans un ordre mélangé. La position du tirage est enregistrée par niveau après chaque réponse ou passage, indépendamment du quota journalier. Une nouvelle édition peut modifier l’ordre des prochaines questions.
 
@@ -83,6 +91,6 @@ Après publication, `python3 -B tool/verify_release.py --exercises-only` vérifi
 
 Sur un Android entièrement géré et configuré, ouvrez **Espace parent → Réglages → Base d’exercices**. L’icône d’actualisation lance une vérification immédiate. La vérification automatique se fait à l’ouverture et environ une fois par heure, sous réserve de réseau et de planification par Android.
 
-Le téléphone consulte `/exercises/v3/manifest.json`. Il télécharge `/exercises/v3/catalog.zip` uniquement si la version est plus récente. La taille, l’empreinte SHA-256, la version et les 54 séries sont vérifiées avant de remplacer la base locale. En cas d’échec, la dernière édition valide reste utilisable. La nouvelle édition prend effet à la prochaine question, sans interrompre une série de cinq bonnes réponses.
+Le téléphone consulte `/exercises/v3/manifest.json`. Il télécharge `/exercises/v3/catalog.zip` uniquement si la version est plus récente. La taille, l’empreinte SHA-256, la version et les 54 séries sont vérifiées avant de remplacer la base locale. En cas d’échec, la dernière édition valide reste utilisable. La nouvelle édition prend effet à la prochaine question, sans interrompre la série en cours.
 
 Les anciens téléphones conservent le JSON sous `/exercises/v1/` ou les 36 séries de QCM à cinq colonnes sous `/exercises/v2/`. Une mise à jour de l’application enfant est nécessaire pour afficher les aides, les réponses écrites et les histoires.

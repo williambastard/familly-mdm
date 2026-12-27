@@ -99,6 +99,8 @@ class PlaySyncJob : JobService() {
                     val success = result.isSuccess && (messages == null || messages == legacy || runCatching {
                         remote.syncChild(received = messages)
                     }.isSuccess)
+                    // Catalogs outlive the approval mailbox and can change without a new decision.
+                    if (success) AppSync.refresh(context, periodic = true)
                     if (messages != null && messages != legacy) {
                         main.post { MainActivity.foreground?.requestsChanged() }
                     } else if (success && ManagedPlay.enabled(context)) {

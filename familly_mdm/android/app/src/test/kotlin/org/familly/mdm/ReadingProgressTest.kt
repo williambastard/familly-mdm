@@ -8,7 +8,9 @@ class ReadingProgressTest {
     private val catalog by lazy {
         ExerciseCatalog.parseArchive(File("src/main/assets/exercises.zip").readBytes(), validate = false)
     }
-    private val budget = TimeBudget(TimeRules(minutes = 1, bonusMinutes = 7), used = 60_000, successes = 4)
+    private val budget = TimeBudget(
+        TimeRules(minutes = 1, bonusMinutes = 7, questionsPerSeries = 5), used = 60_000, successes = 4,
+    )
 
     @Test fun repeatedPartialsAccentsAndApostrophesDoNotSkipUnreadWords() {
         val reading = ReadingProgress("L’été, la la pluie tombe sur l’île.")

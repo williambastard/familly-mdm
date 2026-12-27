@@ -3,16 +3,12 @@ package org.familly.mdm
 import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
-import android.content.SharedPreferences
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import java.security.SecureRandom
-import java.time.ZoneId
 
 /** The activity, service and phone filter share one serialized ledger in this process. */
 internal object ScreenTime {
-    private val random = SecureRandom()
     private var displayed: ExerciseTurn? = null
 
     fun managed(context: Context) =
@@ -23,87 +19,100 @@ internal object ScreenTime {
         context.getSystemService(PowerManager::class.java).isInteractive &&
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    private fun prefs(context: Context) = context.getSharedPreferences("screen_time", Context.MODE_PRIVATE)
+    private var current: ScreenLedger? = null
+    private fun ledger(context: Context) = current ?: ScreenLedger(
+        context.getSharedPreferences("screen_time", Context.MODE_PRIVATE)
+    ).also { current = it }
 
-    private fun read(p: SharedPreferences) = TimeBudget(
-        rules = TimeRules(
-            minutes = p.getInt("minutes", 30),
-            numbers = p.getString("numbers", "").orEmpty().lines().filter(String::isNotEmpty),
-            level = p.getInt("level", 0),
-            bonusMinutes = p.getInt("bonus", 0),
-            repeatBonus = p.getBoolean("repeat", false),
-        ),
-        renewAt = p.getLong("renew", 0),
-        used = p.getLong("used", 0),
-        earned = p.getLong("earned", 0),
-        bonusUsed = p.getLong("bonusUsed", 0),
-        runningSince = p.getLong("since", -1),
-        boot = p.getInt("boot", -1),
-        seed = p.getLong("seed", 0),
-        index = p.getInt("index", 0),
-        successes = p.getInt("successes", 0),
-        mistakes = p.getInt("mistakes", 0),
-        lastSolution = p.getString("lastSolution", null),
-        access = DeviceAccess(p.getLong("accessVersion", 0), p.getBoolean("accessBlocked", false)),
-    )
+    private fun boot(context: Context) =
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 
-    private fun save(context: Context, budget: TimeBudget, sync: Boolean, answered: Boolean = false) {
-        val settings = prefs(context)
-        val edit = settings.edit()
-            .putInt("minutes", budget.rules.minutes)
-            .putString("numbers", budget.rules.numbers.joinToString("\n"))
-            .putInt("level", budget.rules.level)
-            .putInt("bonus", budget.rules.bonusMinutes)
-            .putBoolean("repeat", budget.rules.repeatBonus)
-            .putLong("renew", budget.renewAt)
-            .putLong("used", budget.used)
-            .putLong("earned", budget.earned)
-            .putLong("bonusUsed", budget.bonusUsed)
-            .putLong("since", budget.runningSince)
-            .putInt("boot", budget.boot)
-            .putLong("seed", budget.seed)
-            .putInt("index", budget.index)
-            .putInt("successes", budget.successes)
-            .putInt("mistakes", budget.mistakes)
-            .putString("lastSolution", budget.lastSolution)
-            .putLong("accessVersion", budget.access.version)
-            .putBoolean("accessBlocked", budget.access.blocked)
-        if (answered) {
-            // Advance the shuffle atomically with the answer, independently of daily bonus resets.
-            val key = "position.${budget.rules.level}"
-            val position = settings.getInt(key, 0)
-            edit.putInt(key, if (position == Int.MAX_VALUE) 0 else position + 1)
-                .putLong("drawSeed", settings.getLong("drawSeed", budget.seed))
-        }
-        if (sync) check(edit.commit()) { "Enregistrement du temps impossible." }
-        else edit.apply()
+    @Synchronized
+    fun sample(context: Context, pause: Boolean = false, close: Boolean = false): TimeBudget {
+        val book = ledger(context)
+        val end = close || !interactive(context) || MainActivity.foreground?.parentSession == true
+        if (end && book.child != null) displayed = null
+        return book.sample(System.currentTimeMillis(), SystemClock.elapsedRealtime(), boot(context),
+            active = !pause && !ScreenTimeService.configuring, close = end)
     }
 
     @Synchronized
-    fun sample(context: Context, pause: Boolean = false): TimeBudget {
-        val prior = read(prefs(context))
-        val active = !pause && interactive(context) && MainActivity.foreground?.parentSession != true &&
-            !ScreenTimeService.configuring
-        val budget = prior.tick(
-            System.currentTimeMillis(), SystemClock.elapsedRealtime(),
-            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
-            active, ZoneId.systemDefault(), random::nextLong,
-        )
-        // Checkpoint regularly, and always on sleep, wake, reboot or a boundary.
-        if (budget != prior && (budget.renewAt != prior.renewAt || budget.boot != prior.boot ||
-                budget.runningSince < 0 || prior.runningSince < 0 || budget.used - prior.used >= 20_000)) {
-            save(context, budget, sync = false)
+    fun allowedApps(context: Context): Set<String>? {
+        val book = ledger(context)
+        return if (book.needsProfile) emptySet() else book.child?.allowed
+    }
+
+    @Synchronized
+    fun profileOpen(context: Context) = ledger(context).child != null
+
+    @Synchronized
+    fun endProfile(context: Context) {
+        if (!managed(context) || ledger(context).profiles.children.isEmpty()) return
+        sample(context, close = true)
+        if (ScreenShareService.active) ScreenShareService.stop(context)
+        ScreenTimeService.accessChanged(context)
+    }
+
+    fun unlockProfile(activity: MainActivity, pin: String, currentSession: () -> Boolean) {
+        fun ready() = currentSession() && MainActivity.foreground === activity && !activity.parentSession &&
+            interactive(activity) && managed(activity) && !ScreenTimeService.configuring
+        val (profiles, started) = synchronized(this) {
+            val book = ledger(activity)
+            check(ready() && book.needsProfile && !book.access.blocked) { "Déverrouillage indisponible." }
+            book.attempts.checkDelay(SystemClock.elapsedRealtime(), boot(activity))
+            book.profiles to book.generation
         }
-        return budget
+        // Never block the service's SCREEN_OFF handler during password derivation.
+        val profile = profiles.identify(pin)
+        fun open() = synchronized(this) {
+            check(ready()) { "Session interrompue." }
+            val book = ledger(activity)
+            book.open(profile, started, SystemClock.elapsedRealtime(), boot(activity))
+            displayed = null
+            sample(activity)
+            ScreenTimeService.accessChanged(activity)
+        }
+        if (profile == null) open() else FamilyPolicy(activity).enterProfile(profile.allowed, ::open)
+    }
+
+    // Local edits require the live admin session. Remote edits come from the authenticated mailbox.
+    fun setProfiles(context: Context, revision: String, rows: List<*>, requireAdmin: (() -> Unit)? = null) {
+        check(managed(context))
+        val before = synchronized(this) { ledger(context).profiles }
+        if (revision != before.revision) {
+            if (requireAdmin == null) return
+            error("Les profils ont changé. Rouvrez les réglages.")
+        }
+        val next = try {
+            before.replace(rows)
+        } catch (e: IllegalArgumentException) {
+            if (requireAdmin != null) throw e
+            synchronized(this) {
+                val book = ledger(context)
+                if (before === book.profiles) book.replace(before.rejected(e.message ?: "Profil invalide."), false)
+            }
+            return
+        }
+        synchronized(this) {
+            requireAdmin?.invoke()
+            val book = ledger(context)
+            check(before === book.profiles) { "Les profils ont changé." }
+            sample(context, close = true)
+            displayed = null
+            book.replace(next, true)
+            if (ScreenShareService.active) ScreenShareService.stop(context)
+            ScreenTimeService.accessChanged(context)
+        }
     }
 
     @Synchronized
     fun updateAccess(context: Context, access: DeviceAccess) {
         check(managed(context))
+        val book = ledger(context)
         // Revision zero is reserved for revocation of the local pairing.
-        if (access.version != 0L && access.version <= read(prefs(context)).access.version) return
-        val paused = sample(context, pause = true)
-        save(context, paused.copy(access = access), sync = true)
+        if (access.version != 0L && access.version <= book.access.version) return
+        sample(context, pause = true, close = access.blocked)
+        book.setAccess(access)
         displayed = null
         ScreenTimeService.accessChanged(context)
         if (access.blocked && ScreenShareService.active) ScreenShareService.stop(context)
@@ -113,7 +122,8 @@ internal object ScreenTime {
     fun configure(context: Context, rules: TimeRules) {
         check(managed(context))
         val normalized = rules.copy(numbers = TimeoutCalls.normalize(rules.numbers))
-        save(context, sample(context).configure(normalized), sync = true)
+        sample(context, pause = true)
+        ledger(context).configure(normalized)
     }
 
     @Synchronized
@@ -129,7 +139,7 @@ internal object ScreenTime {
         val before = sample(context)
         val turn = checkNotNull(displayed)
         val after = before.answer(id, choice, turn, text, skipReading)
-        save(context, after, sync = true, answered = true)
+        ledger(context).saveAnswer(after)
         displayed = null
         return when {
             after.earned > before.earned -> "Bravo ! Tu as gagné ${after.rules.bonusMinutes} min."
@@ -143,29 +153,36 @@ internal object ScreenTime {
         if (managed(context)) sample(context).takeIf { it.locked }?.rules?.numbers else null
 
     @Synchronized
+    fun profileReport(context: Context) = ledger(context).profiles.report()
+
+    @Synchronized
     fun snapshot(context: Context, admin: Boolean): Map<String, Any> {
         val b = sample(context)
         return buildMap {
-            put("minutes", b.rules.minutes)
+            putAll(b.rules.settings(includeNumbers = admin || b.locked))
             put("remaining", b.remaining)
             put("earned", b.earned)
             put("renewAt", b.renewAt)
             put("locked", b.locked)
+            val book = ledger(context)
+            put("needsProfile", b.needsProfile)
+            if (admin) {
+                put("profiles", book.profiles.summary())
+                // A remote report always describes the device defaults, even during a child's session.
+                if (book.child != null) put("minutes", book.defaultMinutes)
+            } else {
+                book.child?.let { put("profileName", it.name) }
+            }
             put("accessBlocked", b.access.blocked)
             put("warning", ScreenTimeService.warning)
-            put("bonus", b.rules.bonusMinutes)
-            put("level", b.rules.level)
-            put("repeat", b.rules.repeatBonus)
+            put("completedSeries", b.completedSeries)
             put("successes", b.successes)
-            if (admin || b.locked) {
-                put("numbers", b.rules.numbers)
-                put("filter", TimeoutCalls.hasFilter(context))
-            }
+            if (admin || b.locked) put("filter", TimeoutCalls.hasFilter(context))
             if (!admin && b.canEarn) {
-                val settings = prefs(context)
+                val settings = ledger(context)
                 val turn = checkNotNull(b.turn(
                     ExerciseUpdates.catalog(context), displayed,
-                    settings.getLong("drawSeed", b.seed), settings.getInt("position.${b.rules.level}", 0),
+                    settings.drawSeed(b), settings.position(b),
                 ))
                 if (turn !== displayed) ExerciseUpdates.refreshIfDue(context)
                 displayed = turn

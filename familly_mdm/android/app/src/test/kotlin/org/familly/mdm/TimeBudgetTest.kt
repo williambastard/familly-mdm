@@ -11,7 +11,7 @@ class TimeBudgetTest {
     private val minute = 60_000L
     private val hour = 60 * minute
     private val day = 24 * hour
-    private val withBonus = TimeRules(bonusMinutes = 7, level = 2)
+    private val withBonus = TimeRules(bonusMinutes = 7, level = 2, questionsPerSeries = 5)
 
     // Both clocks start at 09:00 unless the test simulates a clock adjustment or a reboot.
     private fun TimeBudget.at(
@@ -76,6 +76,10 @@ class TimeBudgetTest {
         }
         for (invalid in listOf(-1, 6)) {
             assertThrows(IllegalArgumentException::class.java) { TimeRules(level = invalid) }
+        }
+        for (invalid in listOf(-1, 0, 1000)) {
+            assertThrows(IllegalArgumentException::class.java) { TimeRules(questionsPerSeries = invalid) }
+            assertThrows(IllegalArgumentException::class.java) { TimeRules(seriesPerDay = invalid) }
         }
         assertEquals(minute, TimeBudget(TimeRules(minutes = 1)).remaining)
         assertEquals(day, TimeBudget(TimeRules(minutes = 1440, bonusMinutes = 1440, level = 5)).remaining)
@@ -194,7 +198,7 @@ class TimeBudgetTest {
     }
 
     @Test fun everyMistakeAddsOneNewQuestionAndOnlyTheLatestCorrectionStaysVisible() {
-        var budget = expired(withBonus.copy(repeatBonus = true)).solve(3)
+        var budget = expired(withBonus.copy(seriesPerDay = 2)).solve(3)
         assertEquals(4, budget.questionNumber)
         assertEquals(5, budget.questionCount)
         repeat(2) { i ->
@@ -262,8 +266,68 @@ class TimeBudgetTest {
         assertTrue(spent.at(day).at(day + 30 * minute).canEarn)
     }
 
+    @Test fun defaultSeriesNeedsTwentyCorrectAnswersAndOnlyOneBonusIsAvailable() {
+        val before = expired(TimeRules(bonusMinutes = 10)).solve(19)
+        assertTrue(before.locked)
+        assertEquals(20, before.questionCount)
+        assertEquals(20, before.questionNumber)
+        val turn = checkNotNull(before.turn(testCatalog))
+        val wrong = before.answer(turn.id, (turn.exercise.correct + 1) % 4, turn)
+        assertEquals(21, wrong.questionCount)
+        assertEquals(0, wrong.completedSeries)
+        val earned = wrong.solve(1)
+        assertEquals(10 * minute, earned.remaining)
+        assertEquals(1, earned.completedSeries)
+        assertFalse(earned.at(hour).at(hour + 10 * minute).canEarn)
+    }
+
+    @Test fun theDailyCapCountsCompletedSeriesEvenWhenTheParentChangesTheReward() {
+        val rules = withBonus.copy(questionsPerSeries = 2, seriesPerDay = 2)
+        val first = expired(rules).solve(2)
+        assertEquals(1, first.completedSeries)
+        assertNull(first.turn(testCatalog))
+        val next = first.at(hour).at(hour + 7 * minute, bootId = 1).at(hour + 8 * minute, bootId = 2)
+        assertEquals(1, next.questionNumber)
+        assertEquals(2, next.questionCount)
+        val updated = next.solve(1).configure(rules.copy(bonusMinutes = 3))
+        val second = updated.solve(1)
+        assertEquals(2, second.completedSeries)
+        assertEquals(10 * minute, second.earned)
+        assertEquals(3 * minute, second.remaining)
+        val spent = second.at(2 * hour).at(2 * hour + 3 * minute)
+        assertTrue(spent.locked)
+        assertNull(spent.turn(testCatalog))
+        assertFalse(spent.configure(rules.copy(bonusMinutes = 0)).configure(rules).canEarn)
+        assertFalse(spent.configure(rules.copy(seriesPerDay = 1, level = 0)).canEarn)
+        val extra = spent.configure(rules.copy(seriesPerDay = 3, questionsPerSeries = 1))
+        assertEquals(3, extra.solve(1).completedSeries)
+        val tomorrow = spent.at(day).at(day + 30 * minute)
+        assertEquals(0, tomorrow.completedSeries)
+        assertTrue(tomorrow.canEarn)
+    }
+
+    @Test fun changingTheTargetResetsOnlyTheCurrentSeriesAndInvalidatesItsQuestion() {
+        val rules = withBonus.copy(seriesPerDay = 2)
+        val before = expired(rules).solve(5).at(hour).at(hour + 7 * minute).solve(3)
+        val turn = checkNotNull(before.turn(testCatalog))
+        val changed = before.configure(rules.copy(questionsPerSeries = 1))
+        assertEquals(1, changed.questionNumber)
+        assertEquals(1, changed.questionCount)
+        assertEquals(1, changed.completedSeries)
+        assertEquals(before.earned, changed.earned)
+        assertThrows(IllegalArgumentException::class.java) { changed.answer(turn.id, turn.exercise.correct, turn) }
+        assertEquals(2, changed.solve(1).completedSeries)
+    }
+
+    @Test fun existingBonusesAreCountedWhenUpgradingALegacyLedger() {
+        assertEquals(0, TimeBudget.legacySeries(0L, 7))
+        assertEquals(1, TimeBudget.legacySeries(7 * minute, 0))
+        assertEquals(1, TimeBudget.legacySeries(7 * minute, 10))
+        assertEquals(3, TimeBudget.legacySeries(21 * minute, 7))
+    }
+
     @Test fun optionalRepeatedRewardsAndProgressExpireAtTheNextRenewal() {
-        val rules = withBonus.copy(repeatBonus = true)
+        val rules = withBonus.copy(seriesPerDay = null)
         val first = expired(rules).solve(5).at(hour).at(hour + 7 * minute)
         assertTrue(first.canEarn)
         val second = first.solve(5)

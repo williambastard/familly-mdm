@@ -81,14 +81,52 @@ class PlayStoreTest {
         assertTrue(store.list().isEmpty())
     }
 
-    @Test fun combinedInstallLabelsOnlyOpenThePicker() {
+    @Test fun combinedInstallLabelsUseOnlyAnUnambiguousLinkFromThatClick() {
         for (label in listOf("Installer, Dessin", "Installer\nDessin", "INSTALL Dessin", "Installer : Dessin")) {
-            assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf(label, link)))
+            assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf(label)))
+            assertEquals(name, PlayStore.clickedPackage(PlayStore.STORE, listOf(label, link)))
             assertNull(PlayStore.clickedPackage("org.example", listOf(label, link)))
         }
+        assertEquals(name, PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer $link", "market://details?id=$name")))
+        assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", name)))
+        assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", link, "https://example.org")))
+        assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", link, "${link}2")))
         for (label in listOf("Désinstaller Dessin", "Réinstaller", "Installation", "Uninstall Dessin", "Comment installer")) {
             assertNull(PlayStore.clickedPackage(PlayStore.STORE, listOf(label, link)))
         }
+    }
+
+    @Test fun unidentifiedTapReachesParentOnlyOnceAndCanNeverAuthorizeAnInstall() {
+        store.reportUnidentifiedClick()
+        val restored = PlayRequests(folder.root)
+        assertThrows(IllegalArgumentException::class.java) { restored.reportUnidentifiedClick() }
+        val alert = restored.list().single()
+        val id = alert["id"] as String
+        val request = parent.readRequest(child.request(alert))
+        assertEquals("", request.getString("packageName"))
+        assertThrows(IllegalArgumentException::class.java) { parent.answer(request, true) }
+        assertFalse(restored.transition(id, "pending", "approved"))
+        assertThrows(IllegalStateException::class.java) { restored.startPlayWindow(id, "1:123", "missing") }
+
+        restored.submitPlay(name)
+        val listing = store.list().first()
+        assertNotEquals(id, listing["id"])
+        val denial = parent.answer(request, false)
+        assertEquals(id to false, child.readAnswer(denial, store.list()))
+        assertTrue(store.transition(id, "pending", "denied"))
+        assertEquals("pending", store.list().first()["status"])
+        val answer = parent.answer(parent.readRequest(child.request(listing)), true)
+        assertEquals(listing["id"] to true, child.readAnswer(answer, store.list()))
+        assertTrue(store.transition(listing["id"] as String, "pending", "approved"))
+        assertEquals("denied", store.list().last()["status"])
+    }
+
+    @Test fun singleUnknownAlertDoesNotBlockPreciseRequests() {
+        store.reportUnidentifiedClick()
+        repeat(8) { store.submitPlay("org.example.app$it") }
+        assertThrows(IllegalStateException::class.java) { store.submitPlay(name) }
+        assertThrows(IllegalArgumentException::class.java) { store.reportUnidentifiedClick() }
+        assertEquals(1, store.list().count { it["packageName"] == "" })
     }
 
     @Test fun decisionsBindTheExactListingAndNeverBecomeAnApkInstall() {

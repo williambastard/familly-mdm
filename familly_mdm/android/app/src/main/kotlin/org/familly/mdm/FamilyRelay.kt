@@ -17,7 +17,7 @@ import javax.net.ssl.HttpsURLConnection
 /** Call from the background worker. Requests and decisions stay encrypted. */
 class FamilyRelay internal constructor(
     private val file: File,
-    private val open: (URL) -> HttpsURLConnection,
+    internal val open: (URL) -> HttpsURLConnection,
 ) {
     companion object {
         const val DEFAULT_ORIGIN = "https://mdm.corevault.fr"
@@ -86,6 +86,22 @@ class FamilyRelay internal constructor(
         require(ID.matches(id)) { "Identifiant du message invalide." }
         require(validMessage(message)) { "Message du relais invalide ou trop volumineux." }
         exchange("${route(channel, direction)}/$id", message, auth)
+    }
+
+    internal fun appCatalogs(link: FamilyLink, server: String, publish: ByteArray? = null): AppCatalogs? {
+        require(publish == null || publish.size <= 262144)
+        val auth = link.appSecret("auth").updateHex()
+        return exchange("/v1/families/apps", if (publish == null) "GET" else "PUT",
+            publish, "application/json", 10000, server, auth,
+            prepare = { it.setRequestProperty("Authorization", "FamillyApps $auth") }) { connection, status ->
+            when {
+                publish != null && status == 204 -> null
+                publish == null && status == 404 -> null
+                publish == null && status == 200 ->
+                    AppCatalogs(link, parseUpdateObject(readBody(connection, 2 * 1024 * 1024, 15_000_000_000L)))
+                else -> throw RelayError("Catalogue des applications indisponible (HTTP $status).")
+            }
+        }
     }
 
     private fun managedPlayPath(link: FamilyLink, id: String): String {

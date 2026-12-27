@@ -128,7 +128,10 @@ class FamilyPolicy(private val context: Context) {
         if (!owner) return@synchronized
         if (name in photoPackages) restoreEssentialApp(name)
         if (name in GoogleSupervision.packages) restoreGoogleSupervision(name)
-        if (!enabled) return@synchronized
+        if (!enabled) {
+            refreshProfileApps()
+            return@synchronized
+        }
         val target = storeUpdates.approvedPlay
         val pending = storeUpdates.pendingPlay(name)
         try {
@@ -137,6 +140,7 @@ class FamilyPolicy(private val context: Context) {
         } finally {
             // A new package ends the interactive window, even if another store installed it.
             if (target != null) closeApprovedPlay()
+            refreshProfileApps()
         }
     }
 
@@ -401,7 +405,7 @@ class FamilyPolicy(private val context: Context) {
         }
 
     @Suppress("DEPRECATION")
-    fun apps(): List<Map<String, Any>> {
+    private fun manageableApps(): List<ApplicationInfo> {
         requireOwner()
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return pm.queryIntentActivities(launcher, 0)
@@ -409,29 +413,55 @@ class FamilyPolicy(private val context: Context) {
             .distinctBy { it.packageName }
             .filter { canManageApp(it.packageName, it.flags, context.packageName,
                 GoogleSupervision.trusted(pm, it.packageName, it.flags)) }
-            .sortedBy { it.loadLabel(pm).toString().lowercase() }
-            .map {
-                mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),
-                    "blocked" to pm.isPackageSuspended(it.packageName))
-            }
     }
 
-    fun suspendApp(name: String, blocked: Boolean) {
-        require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
-        check(dpm.setPackagesSuspended(admin, arrayOf(name), blocked).isEmpty()) {
-            "Android ne permet pas de suspendre cette application."
+    private val temporary get() = settings.getStringSet("profileSuspensions", null).orEmpty()
+
+    private fun profileApps(apps: List<ApplicationInfo>) = ProfileApps(
+        apps.associate { it.packageName to pm.isPackageSuspended(it.packageName) }, temporary,
+    )
+
+    fun apps(): List<Map<String, Any>> = synchronized(FamilyPolicy::class.java) {
+        val apps = manageableApps()
+        val policy = profileApps(apps)
+        apps.sortedBy { it.loadLabel(pm).toString().lowercase() }.map {
+            mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),
+                "blocked" to policy.globallyBlocked(it.packageName))
         }
     }
 
-    fun applySyncedApps(rules: Map<String, Boolean>) {
-        requireOwner()
-        val installed = apps().associateBy { it["packageName"] as String }
-        for ((name, blocked) in rules) {
-            if (name !in installed || installed[name]?.get("blocked") == blocked) continue
-            check(dpm.setPackagesSuspended(admin, arrayOf(name), blocked).isEmpty()) {
-                "Android ne permet pas de synchroniser l’accès à une application."
-            }
+    private fun applyApps(allowed: Set<String>?, rules: Map<String, Boolean> = emptyMap(),
+                          apps: List<ApplicationInfo> = manageableApps()) {
+        profileApps(apps).apply(allowed, rules, { names ->
+            check(settings.edit().putStringSet("profileSuspensions", names).commit())
+        }) { names, blocked -> dpm.setPackagesSuspended(admin, names.toTypedArray(), blocked).toSet() }
+    }
+
+    // Keep the kiosk closed until Android confirms all suspensions for this profile.
+    internal fun enterProfile(allowed: Set<String>, open: () -> Unit) = synchronized(FamilyPolicy::class.java) {
+        applyApps(allowed)
+        open()
+    }
+
+    internal fun refreshProfileApps() = synchronized(FamilyPolicy::class.java) {
+        val allowed = ScreenTime.allowedApps(context)
+        if (allowed == null && temporary.isEmpty()) return@synchronized
+        try {
+            applyApps(allowed)
+        } catch (e: RuntimeException) {
+            if (allowed != null && ScreenTime.profileOpen(context)) ScreenTime.endProfile(context)
+            throw e
         }
+    }
+
+    fun suspendApp(name: String, blocked: Boolean) = synchronized(FamilyPolicy::class.java) {
+        val apps = manageableApps()
+        require(apps.any { it.packageName == name }) { "Application non modifiable." }
+        applyApps(ScreenTime.allowedApps(context), mapOf(name to blocked), apps)
+    }
+
+    fun applySyncedApps(rules: Map<String, Boolean>) = synchronized(FamilyPolicy::class.java) {
+        applyApps(ScreenTime.allowedApps(context), rules)
     }
 
     fun uninstallApp(name: String) {

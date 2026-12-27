@@ -3,9 +3,10 @@ package org.familly.mdm
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.text.Spanned
+import android.text.style.URLSpan
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
@@ -20,7 +21,6 @@ internal fun playClickConsent(read: (String, Boolean) -> Boolean) =
 /** Opt-in, Play Store clicks only. No window access, screen captures or automated taps. */
 class PlayAttemptService : AccessibilityService() {
     companion object {
-        const val CHOOSE = "org.familly.mdm.CHOOSE_PLAY"
         private fun prefs(context: Context) = context.getSharedPreferences("device", MODE_PRIVATE)
         fun consented(context: Context) = playClickConsent(prefs(context)::getBoolean)
 
@@ -37,41 +37,42 @@ class PlayAttemptService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED || !consented(this)) return
+        val labels = event.text + listOfNotNull(event.contentDescription)
+        // A link may be attached to the button instead of being displayed.
+        // Read only the current click, before returning the event to Android.
+        val urls = labels.filterIsInstance<Spanned>().flatMap { label ->
+            label.getSpans(0, label.length, URLSpan::class.java).mapNotNull { it.url }
+        }
         val name = PlayStore.clickedPackage(event.packageName?.toString(),
-            (event.text + listOfNotNull(event.contentDescription)).map { it.toString() }) ?: return
+            labels.map { it.toString() } + urls) ?: return
         val context = applicationContext
         MainActivity.worker.execute {
             val policy = FamilyPolicy(context)
             if (!consented(context) || !policy.guarded || !AdminAuth(context).configured ||
                 !ScreenTime.interactive(context) || ScreenTimeService.configuring ||
                 ScreenTime.allowedDuringTimeout(context) != null) return@execute
-            // Some Play versions expose only the button label. Never use a previous
-            // listing, the clipboard or an app title to guess what was clicked.
-            if (name.isEmpty()) {
-                // Android can ignore a background activity launch without throwing.
-                toast("Choisis l’application dans Familly → Demander sur Google Play.")
-                runCatching {
-                    context.startActivity(Intent(context, MainActivity::class.java)
-                        .setAction(CHOOSE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                }
-                return@execute
-            }
             val queue = PlayRequests(context)
             try {
-                val latest = queue.list().firstOrNull { it["packageName"] == name }
-                if (latest != null && ApprovedPlay.history(context, listOf(latest), false).single()["playAction"] == "open") {
-                    toast("Application autorisée. Ouvre-la depuis Familly pour l’installer.")
-                    return@execute
+                if (name.isEmpty()) {
+                    queue.reportUnidentifiedClick()
+                } else {
+                    val latest = queue.list().firstOrNull { it["packageName"] == name }
+                    if (latest != null && ApprovedPlay.history(context, listOf(latest), false).single()["playAction"] == "open") {
+                        toast("Application autorisée. Ouvre-la depuis Familly pour l’installer.")
+                        return@execute
+                    }
+                    queue.submitPlay(name)
                 }
-                queue.submitPlay(name)
             } catch (_: IllegalArgumentException) {
-                toast("Demande déjà en attente dans Familly.")
+                toast(if (name.isEmpty()) "Pour préciser l’appli, touche Partager → Familly MDM."
+                    else "Demande déjà en attente dans Familly.")
                 return@execute
             } catch (_: Exception) {
                 toast("Vérifie les demandes en attente dans Familly.")
                 return@execute
             }
-            toast("Demande Google Play enregistrée dans Familly.")
+            toast(if (name.isEmpty()) "Alerte enregistrée. Précise l’appli via Partager → Familly MDM."
+                else "Demande enregistrée pour ton parent.")
             PlaySyncJob.refresh(context, immediate = true)
         }
     }

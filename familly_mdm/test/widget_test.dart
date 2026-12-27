@@ -42,6 +42,8 @@ final _timeout = {
   'numbers': ['0612345678'],
   'filter': true,
   'bonus': 7,
+  'questionsPerSeries': 5,
+  'seriesPerDay': 1,
   'successes': 4,
   'exercise': {
     'id': '123/4',
@@ -465,6 +467,53 @@ void main() {
     expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
   });
 
+  testWidgets('La série en cours affiche son rang et les bonnes réponses', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = {
+      ..._timeout,
+      'questionsPerSeries': 20,
+      'successes': 19,
+      'completedSeries': 1,
+      'seriesPerDay': 3,
+      'earned': 420000,
+      'questionNumber': 22,
+      'questionCount': 22,
+    };
+    await phone.start(tester);
+    expect(find.text('Série 2 sur 3'), findsOneWidget);
+    expect(find.text('19 / 20 bonnes réponses'), findsOneWidget);
+    expect(find.text('Question 22 sur 22'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      19 / 20,
+    );
+    tester.view.physicalSize = const Size(320, 640);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('La dernière série épuisée ne propose plus de questions', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = {
+      ..._timeout,
+      'exercise': null,
+      'completedSeries': 3,
+      'seriesPerDay': 3,
+      'earned': 1260000,
+    };
+    await phone.start(tester);
+    expect(find.textContaining('tous tes bonus'), findsOneWidget);
+    expect(find.textContaining('bonnes réponses'), findsNothing);
+  });
+
   testWidgets('Chaque erreur affiche la correction et ajoute une question', (
     tester,
   ) async {
@@ -614,6 +663,8 @@ void main() {
       );
       await _tap(tester, 'Gagner du temps');
       expect(find.text('10'), findsOneWidget);
+      expect(find.text('20'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
       await _tap(tester, 'CE2');
       await _tap(tester, '4ᵉ');
       await tester.enterText(find.byType(TextFormField).last, '9');
@@ -623,6 +674,8 @@ void main() {
         'minutes': 45,
         'numbers': ['06 12 34 56 78', '+442079460000'],
         'bonus': 9,
+        'questionsPerSeries': 20,
+        'seriesPerDay': 1,
         'repeat': false,
         'level': 5,
       });

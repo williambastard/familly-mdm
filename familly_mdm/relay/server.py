@@ -611,12 +611,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_family(self):
         route = families.ROUTE.fullmatch(self.path)
-        if not route:
+        apps = self.path == families.APPS_ROUTE
+        if not route and not apps:
             return self.reply(404)
         if self.command not in ("GET", "PUT"):
             return self.reply(405)
         headers = self.headers.get_all("Authorization", [])
-        auth = families.AUTHORIZATION.fullmatch(headers[0]) if len(headers) == 1 else None
+        pattern = families.APPS_AUTH if apps else families.AUTHORIZATION
+        auth = pattern.fullmatch(headers[0]) if len(headers) == 1 else None
         if not auth:
             return self.reply(401)
         if "Transfer-Encoding" in self.headers:
@@ -635,7 +637,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400)
         elif self.headers.get_all("Content-Length", []) not in ([], ["0"]):
             return self.reply(400)
-        status, body = self.server.boxes.families.handle(route, auth, data)
+        registry = self.server.boxes.families
+        status, body = registry.apps(auth, data) if apps else registry.handle(route, auth, data)
         self.reply(status, json.dumps(body, separators=(",", ":")).encode("utf-8") if body else b"")
 
     def handle_managed_play(self, channel, identifier):

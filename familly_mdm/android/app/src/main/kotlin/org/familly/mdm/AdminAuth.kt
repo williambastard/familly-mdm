@@ -145,18 +145,7 @@ class AdminAuth internal constructor(
             "Choisissez un mot de passe de 10 à 128 caractères."
         }
         val salt = ByteArray(16).also(SecureRandom()::nextBytes)
-        return Account(salt, derive(password, salt))
-    }
-
-    private fun derive(password: String, salt: ByteArray): ByteArray {
-        val chars = password.toCharArray()
-        val spec = PBEKeySpec(chars, salt, 600_000, 256)
-        chars.fill('\u0000')
-        return try {
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        } finally {
-            spec.clearPassword()
-        }
+        return Account(salt, derivePassword(password, salt))
     }
 
     private fun verify(password: String): Account {
@@ -173,7 +162,7 @@ class AdminAuth internal constructor(
             }
         }
         if (password.length in 10..128 &&
-            MessageDigest.isEqual(account.verifier, derive(password, account.salt))
+            MessageDigest.isEqual(account.verifier, derivePassword(password, account.salt))
         ) return account
 
         lock()
@@ -215,5 +204,16 @@ class AdminAuth internal constructor(
         } finally {
             temp.delete()
         }
+    }
+}
+
+internal fun derivePassword(password: String, salt: ByteArray): ByteArray {
+    val chars = password.toCharArray()
+    val spec = PBEKeySpec(chars, salt, 600_000, 256)
+    chars.fill('\u0000')
+    return try {
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    } finally {
+        spec.clearPassword()
     }
 }

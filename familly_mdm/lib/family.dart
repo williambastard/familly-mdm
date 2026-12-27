@@ -124,6 +124,7 @@ class FamilyRoster {
   final Map<String, String> groups;
   final Map<String, Map<String, String>> devices;
   final Map<String, String> assignments;
+  final Map<String, String> _appEpochs = {};
 
   factory FamilyRoster.read(int version, FamilyJson json) {
     Map<String, String> labels(String key) => {
@@ -140,11 +141,15 @@ class FamilyRoster {
     for (final item in json['devices'] as List) {
       roster.addDevice(item);
     }
+    if (json.containsKey('appEpochs')) {
+      roster._appEpochs.addAll(Map<String, String>.from(json['appEpochs']));
+    }
     if (version < 1 ||
         roster.parents.isEmpty ||
         [
           ...roster.groups.keys,
           ...roster.parents.keys,
+          ...roster._appEpochs.values,
         ].any((id) => !_idPattern.hasMatch(id)) ||
         roster.assignments.entries.any(
           (e) =>
@@ -161,6 +166,7 @@ class FamilyRoster {
     'groups': groups,
     'devices': devices.values.toList(),
     'assignments': assignments,
+    if (_appEpochs.isNotEmpty) 'appEpochs': _appEpochs,
   };
   FamilyRoster edited() => FamilyRoster._(
     version + 1,
@@ -168,7 +174,20 @@ class FamilyRoster {
     {...groups},
     {...devices},
     {...assignments},
-  );
+  ).._appEpochs.addAll(_appEpochs);
+
+  // Adding a tablet preserves the phone's encrypted catalog. A departure
+  // rotates the key before any remaining device can publish a new catalog.
+  void _rotateAppKeys(FamilyRoster previous) {
+    for (final entry in previous.assignments.entries) {
+      if (previous.platforms[entry.key] == 'android' &&
+          (assignments[entry.key] != entry.value ||
+              platforms[entry.key] != 'android')) {
+        _appEpochs[entry.value] = _id();
+      }
+    }
+    _appEpochs.removeWhere((group, _) => !groups.containsKey(group));
+  }
 
   void addDevice(Map item) {
     final device = familyDevice(item);
@@ -376,11 +395,18 @@ class FamilyApi {
     final auth = master == null
         ? 'FamillyJoin $_joinToken'
         : 'FamillyParent ${_digest(await (await _parentKey(master, 'admin')).extractBytes())}';
-    return transport(
-      Uri.parse('$server/v1/families/$_family$path'),
-      auth,
-      body,
-    );
+    final uri = Uri.parse('$server/v1/families/$_family$path');
+    try {
+      return await transport(uri, auth, body);
+    } on FamilyError catch (error) {
+      // Older relays reject unknown roster fields before writing anything.
+      if (error.status != 400 ||
+          body == null ||
+          !body.containsKey('appSync') ||
+          path == '/apps')
+        rethrow;
+      return transport(uri, auth, {...body}..remove('appSync'));
+    }
   }
 
   Future<String> _encryptRoster(String master, FamilyRoster roster) async {
@@ -390,6 +416,47 @@ class FamilyApi {
       roster.toJson(),
     );
     return _encoded(sealed);
+  }
+
+  // Only an approved parent can derive the group key. A device receives
+  // neither the roster nor the pairing secrets of its peers.
+  Future<FamilyJson> _appMembers(String master, FamilyRoster roster) async {
+    final result = <String, dynamic>{};
+    for (final group in roster.assignments.values.toSet()) {
+      final keys = <String, SecretKey>{};
+      for (final entry in roster.assignments.entries) {
+        final device = roster.devices[entry.key]!;
+        if (entry.value != group || device['platform'] != 'android') continue;
+        final code = device['code']!.replaceAll('-', '');
+        final hmac = hash.Hmac(hash.sha256, [
+          for (var i = 0; i < 32; i += 2)
+            int.parse(code.substring(i, i + 2), radix: 16),
+        ]);
+        List<int> derive(String use) =>
+            hmac.convert(utf8.encode('familly/apps/v1/$use')).bytes;
+        keys[_digest(derive('auth'))] = SecretKey(derive('grant'));
+      }
+      if (keys.isEmpty) continue;
+      final epoch = roster._appEpochs[group] ?? 'initial';
+      final secret = await (await _parentKey(
+        master,
+        'apps/$group/$epoch',
+      )).extractBytes();
+      for (final member in keys.entries) {
+        result[member.key] = {
+          'group': _digest(secret).substring(0, 32),
+          'grant': _encoded(
+            await _seal(member.value, 'familly/apps/v1/${member.key}', {
+              'family': _family,
+              'version': roster.version,
+              'key': _encoded(secret),
+              'members': keys.keys.toList(),
+            }),
+          ),
+        };
+      }
+    }
+    return result;
   }
 
   Future<FamilyAccount> create(
@@ -434,6 +501,7 @@ class FamilyApi {
         'publicKey': pub,
         'publicKeyTag': _tag(pub),
         'roster': await _encryptRoster(master, roster),
+        'appSync': await _appMembers(master, roster),
         if (roster.version > 1) 'version': roster.version,
       },
     );
@@ -570,6 +638,16 @@ class FamilyApi {
             ),
           );
     if (!roster.parents.containsKey(current.id)) throw const FormatException();
+    if (result['appSync'] == false && roster.assignments.isNotEmpty) {
+      final members = await _appMembers(current._master, roster);
+      if (members.isNotEmpty) {
+        await _call(
+          master: current._master,
+          path: '/apps',
+          body: {'version': version, 'appSync': members},
+        );
+      }
+    }
     final pending = <FamilyJoin>[];
     final proposals = result['pending'] as List;
     if (proposals.isNotEmpty) {
@@ -627,12 +705,14 @@ class FamilyApi {
       }
       decisions.add({'id': join.id, 'reply': reply});
     }
+    roster._rotateAppKeys(current.roster!);
     await _call(
       master: current._master,
       path: '/roster',
       body: {
         'version': current.roster!.version,
         'roster': await _encryptRoster(current._master, roster),
+        'appSync': await _appMembers(current._master, roster),
         'decisions': decisions,
       },
     );

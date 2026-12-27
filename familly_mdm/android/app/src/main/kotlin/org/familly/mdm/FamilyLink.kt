@@ -51,6 +51,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     val channel = MessageDigest.getInstance("SHA-256").digest(key).hex().take(32)
     val relayCredential: String get() = hmac(key, "familly/relay/v1").hex()
+    internal fun appSecret(use: String) = hmac(key, "familly/apps/v1/$use")
     private val approvalKey get() = hmac(key, "familly/managed-play/v1")
     internal val managedPlayKey: String get() = approvalKey.hex()
     val code get() = (key.hex() + channel.take(4)).chunked(4).joinToString("-")
@@ -201,39 +202,44 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             return mapOf("managedTarget" to target)
         }
         val time = body.getJSONObject("time")
-        val numbers = time.getJSONArray("numbers")
-        require(numbers.length() <= 20)
-        val cleanNumbers = (0 until numbers.length()).map { numbers.getString(it) }
         val updates = if (body.has("autoUpdates")) AutomaticUpdates(
             body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean,
         ) else AutomaticUpdates()
         val nonce = (body.opt("resetNonce") as? String)?.takeIf(resetNonce::matches)
         return mapOf("protected" to body.getBoolean("protected"),
-            "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
-            "minutes" to time.getInt("minutes"), "numbers" to cleanNumbers,
-            "level" to time.getInt("level"), "bonus" to time.getInt("bonus"),
-            "repeat" to time.getBoolean("repeat"), "filter" to time.optBoolean("filter", false),
-        )) + if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)
+            "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
+            "time" to (readTimeSettings(time) + ("filter" to time.optBoolean("filter", false))),
+        ) + (if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)) +
+            (body.optJSONObject("profiles")?.let { mapOf("profiles" to readProfiles(it, command = false)) } ?: emptyMap())
     }
+
+    fun childProfiles(values: Map<String, Any>): String {
+        val body = JSONObject(values)
+        readProfiles(body, command = true)
+        return seal("child-profiles", body).also {
+            require(it.length <= 8192) { "Liste trop longue. Modifiez les profils sur l’appareil." }
+        }
+    }
+
+    fun readChildProfiles(token: String) = readProfiles(open("child-profiles", token), command = true)
 
     fun deviceSettings(settings: Map<String, Any>, version: Long): String =
         seal("device-settings", JSONObject().put("version", version).put("settings", JSONObject(settings)))
 
     fun readDeviceSettings(token: String): Pair<Long, Map<String, Any>> {
         val body = open("device-settings", token)
-        val settings = readDeviceStateSettings(body.getJSONObject("settings"))
+        val values = body.getJSONObject("settings")
+        val settings = readTimeSettings(values) + ("protected" to values.getBoolean("protected"))
         return body.getLong("version") to settings
     }
 
-    private fun readDeviceStateSettings(time: JSONObject): Map<String, Any> {
-        val minutes = time.getInt("minutes")
-        val level = time.getInt("level")
-        val bonus = time.getInt("bonus")
+    private fun readTimeSettings(time: JSONObject): Map<String, Any> {
         val numbers = time.getJSONArray("numbers")
-        require(minutes in 1..1440 && level in 0..5 && bonus in 0..1440 && numbers.length() <= 20)
-        return mapOf("protected" to time.getBoolean("protected"), "minutes" to minutes,
-            "numbers" to (0 until numbers.length()).map { numbers.getString(it) }, "level" to level,
-            "bonus" to bonus, "repeat" to time.getBoolean("repeat"))
+        require(numbers.length() <= 20)
+        val values = time.keys().asSequence().associateWith { key ->
+            if (key == "numbers") (0 until numbers.length()).map { numbers.getString(it) } else time.get(key)
+        }
+        return TimeRules.fromSettings(values).settings()
     }
 
     fun uninstallCommand(id: String, packageName: String, now: Long = System.currentTimeMillis()): String =

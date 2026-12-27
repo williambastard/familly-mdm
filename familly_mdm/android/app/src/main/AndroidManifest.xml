@@ -41,6 +41,11 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <intent-filter android:label="Demander à mon parent">
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
         </activity>
         <activity android:name=".ChildMessageActivity" android:exported="false"
             android:theme="@style/ChildMessageTheme"
@@ -55,6 +60,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".RemoteUninstallReceiver" android:exported="false" />
+        <receiver android:name=".AppSyncResultReceiver" android:exported="false" />
         <receiver android:name=".ApplicationRemovedReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED"/>

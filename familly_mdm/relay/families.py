@@ -6,7 +6,9 @@ import json
 import re
 
 
-ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster)|/joins/([0-9a-f]{32}))?")
+ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps)|/joins/([0-9a-f]{32}))?")
+APPS_ROUTE = "/v1/families/apps"
+APPS_AUTH = re.compile(r"FamillyApps ([0-9a-f]{64})")
 AUTHORIZATION = re.compile(r"(FamillyParent|FamillyJoin) ([0-9a-f]{64})")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}")
 HEX_TOKEN = re.compile(r"[0-9a-f]{64}")
@@ -19,6 +21,7 @@ MAX_PENDING = 16
 MAX_ENVELOPE = 8192
 MAX_ROSTER = 65536
 MAX_JSON = 262144
+MAX_CATALOG = 196608
 JOIN_TTL = 7 * 86400
 FAMILY_TTL = 365 * 86400
 
@@ -49,6 +52,15 @@ def _digest(token):
     return hashlib.sha256(bytes.fromhex(token)).digest()
 
 
+def _valid_members(entries):
+    return isinstance(entries, dict) and len(entries) <= 10 and all(
+        _matches(HEX_TOKEN, member) and isinstance(entry, dict)
+        and entry.keys() == {"group", "grant"} and _matches(IDENTIFIER, entry["group"])
+        and _opaque(entry["grant"], MAX_ENVELOPE)
+        for member, entry in entries.items()
+    )
+
+
 class Registry:
     def __init__(self, db, lock, clock):
         self.db = db
@@ -67,7 +79,50 @@ class Registry:
                 PRIMARY KEY(family, id)
             );
             CREATE INDEX IF NOT EXISTS join_age ON family_joins(touched);
+            CREATE TABLE IF NOT EXISTS app_members (
+                family TEXT REFERENCES families(id) ON DELETE CASCADE,
+                member TEXT NOT NULL, cohort TEXT NOT NULL, grant TEXT NOT NULL, catalog TEXT,
+                PRIMARY KEY(family, member)
+            );
+            CREATE INDEX IF NOT EXISTS app_member ON app_members(member);
         """)
+
+    def _members(self, family, entries):
+        # Roster and access change in one transaction. Preserve an offline phone's
+        # catalog when a tablet joins, never when the phone moves to another group.
+        old = {(member, group): catalog for member, group, catalog in self.db.execute(
+            "SELECT member,cohort,catalog FROM app_members WHERE family=?", (family,))}
+        self.db.execute("DELETE FROM app_members WHERE family=?", (family,))
+        self.db.executemany("""
+            INSERT INTO app_members(family,member,cohort,grant,catalog) VALUES(?,?,?,?,?)
+        """, ((family, member, item["group"], item["grant"], old.get((member, item["group"])))
+              for member, item in entries.items()))
+
+    def apps(self, auth, data):
+        member = _digest(auth[1]).hex()
+        with self.lock, self.db:
+            self.expire(self.clock())
+            rows = self.db.execute(
+                "SELECT family,cohort,grant FROM app_members WHERE member=? LIMIT 2", (member,)
+            ).fetchall()
+            if not rows:
+                return 404, None
+            if len(rows) != 1:
+                return 409, None
+            family, group, grant = rows[0]
+            if data is not None:
+                if (data.keys() != {"grant", "catalog"} or not _opaque(data["grant"], MAX_ENVELOPE)
+                        or not _opaque(data["catalog"], MAX_CATALOG)):
+                    return 400, None
+                if not hmac.compare_digest(data["grant"], grant):
+                    return 409, None
+                self.db.execute("UPDATE app_members SET catalog=? WHERE family=? AND member=?",
+                                (data["catalog"], family, member))
+                return 204, None
+            catalogs = dict(self.db.execute("""
+                SELECT member,catalog FROM app_members WHERE family=? AND cohort=? AND catalog IS NOT NULL
+            """, (family, group)))
+            return 200, {"grant": grant, "catalogs": catalogs}
 
     def expire(self, now):
         # Caller holds the mailbox lock and the SQLite transaction.
@@ -100,11 +155,23 @@ class Registry:
                 return 401, None
             if applicant:
                 return self._join(family, applicant, data, now)
+            if roster == "apps":
+                # Upgrade a registry created before catalog support without rewriting
+                # the roster or acting on an outdated local copy.
+                if (data.keys() != {"version", "appSync"} or type(data["version"]) is not int
+                        or not _valid_members(data["appSync"])):
+                    return 400, None
+                if data["version"] != row[5]:
+                    return 409, None
+                self._members(family, data["appSync"])
+                return 204, None
             if roster:
                 return self._update(family, row[5], data, now), None
             result = {"publicKey": row[2], "publicKeyTag": row[3]}
             if parent:
                 self.db.execute("UPDATE families SET touched=? WHERE id=?", (now, family))
+                result["appSync"] = bool(self.db.execute(
+                    "SELECT 1 FROM app_members WHERE family=? LIMIT 1", (family,)).fetchone())
                 result.update(roster=row[4], version=row[5], pending=[
                     {"id": key, "payload": payload}
                     for key, payload in self.db.execute("""
@@ -118,7 +185,8 @@ class Registry:
         # A parent restoring its encrypted copy must keep the original version.
         # It is authenticated with the roster and older versions are rejected.
         version = data.get("version", 1)
-        if (data.keys() - {"version"} != {"joinToken", "publicKey", "publicKeyTag", "roster"}
+        if (data.keys() - {"version", "appSync"} != {"joinToken", "publicKey", "publicKeyTag", "roster"}
+                or not _valid_members(data.get("appSync", {}))
                 or type(version) is not int or not 1 <= version <= 2**31 - 1
                 or not _matches(HEX_TOKEN, data["joinToken"])
                 or not _matches(HEX_TOKEN, data["publicKeyTag"])
@@ -136,6 +204,7 @@ class Registry:
             INSERT INTO families(id,parent_digest,join_digest,public_key,public_key_tag,roster,version,touched)
             VALUES(?,?,?,?,?,?,?,?)
         """, (family, credential, join, data["publicKey"], data["publicKeyTag"], data["roster"], version, now))
+        self._members(family, data.get("appSync", {}))
         return 201
 
     def _join(self, family, applicant, data, now):
@@ -161,7 +230,8 @@ class Registry:
         return 204, None
 
     def _update(self, family, version, data, now):
-        if (data.keys() != {"version", "roster", "decisions"}
+        if (data.keys() - {"appSync"} != {"version", "roster", "decisions"}
+                or not _valid_members(data.get("appSync", {}))
                 or type(data["version"]) is not int or data["version"] < 1
                 or not _opaque(data["roster"], MAX_ROSTER)
                 or not isinstance(data["decisions"], list) or len(data["decisions"]) > MAX_PENDING):
@@ -187,4 +257,5 @@ class Registry:
         self.db.executemany("""
             UPDATE family_joins SET reply=?, touched=? WHERE family=? AND id=?
         """, ((item["reply"], now, family, item["id"]) for item in data["decisions"]))
+        self._members(family, data.get("appSync", {}))
         return 204

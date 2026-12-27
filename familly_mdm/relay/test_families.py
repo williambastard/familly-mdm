@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import tempfile
@@ -76,7 +77,7 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.request("PUT", data=CREATE)[0], 409)
             self.assertEqual(self.request(auth=APPLICANT), (200, KEY))
             self.assertEqual(self.request(), (200, {
-                **KEY, "version": 1, "roster": CREATE["roster"], "pending": [],
+                **KEY, "version": 1, "roster": CREATE["roster"], "pending": [], "appSync": False,
             }))
             for invalid in [None, "Bearer " + GLOBAL, "Familly " + PARENT_TOKEN,
                             "FamillyParent " + JOIN_TOKEN, "FamillyJoin " + PARENT_TOKEN,
@@ -109,10 +110,55 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(self.request(path=JOIN, auth=APPLICANT), (200, {"reply": ACCEPT["reply"]}))
         self.assertEqual(self.request(path=other, auth=APPLICANT), (200, {"reply": "denied"}))
         self.assertEqual(self.request(), (200, {
-            **KEY, "version": 2, "roster": UPDATE["roster"], "pending": [],
+            **KEY, "version": 2, "roster": UPDATE["roster"], "pending": [], "appSync": False,
         }))
         self.assertEqual(self.request(auth=APPLICANT), (200, KEY))
         self.assertEqual(self.request("PUT", ROSTER, data={**batch, "version": 2})[0], 409)
+
+    def test_late_tablet_reads_only_its_group_after_restart_and_mailbox_expiry(self):
+        route = families.APPS_ROUTE
+        phone, tablet, other = ("FamillyApps " + c * 64 for c in "456")
+        def member(auth):
+            return hashlib.sha256(bytes.fromhex(auth.split()[1])).hexdigest()
+
+        self.create()
+        grants = {member(phone): {"group": FIRST, "grant": "phone"},
+                  member(other): {"group": SECOND, "grant": "other"}}
+        self.assertEqual(self.request("PUT", FAMILY + "/apps", data={
+            "version": 1, "appSync": grants})[0], 204)
+        self.assertEqual(self.request("PUT", route, phone, {"grant": "phone", "catalog": "private"})[0], 204)
+        self.assertEqual(self.request(path=route, auth=tablet)[0], 404)
+        self.assertEqual(self.request(path=route, auth=other)[1]["catalogs"], {})
+        self.assertEqual(self.request(path=route, auth=PARENT)[0], 401)
+        self.assertEqual(self.request(path=FAMILY, auth=phone)[0], 401)
+        self.assertEqual(self.request("PUT", route, other, {"grant": "phone", "catalog": "bad"})[0], 409)
+        self.stop()
+        self.start()
+        grants[member(tablet)] = {"group": FIRST, "grant": "tablet"}
+        grants[member(phone)]["grant"] = "renewed"
+        with patch.object(self.server.boxes.families, "clock",
+                          return_value=self.server.boxes.clock() + 8 * 86400):
+            self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "appSync": grants})[0], 204)
+            self.assertEqual(self.request(path=route, auth=tablet), (200, {
+                "grant": "tablet", "catalogs": {member(phone): "private"}}))
+            self.assertEqual(self.request("PUT", route, phone, {"grant": "phone", "catalog": "stale"})[0], 409)
+            self.assertEqual(self.request("PUT", FAMILY + "/apps", data={
+                "version": 1, "appSync": {}})[0], 409)
+            grants.pop(member(tablet))
+            grants[member(phone)]["group"] = SECOND
+            self.assertEqual(self.request("PUT", ROSTER, data={
+                **UPDATE, "version": 2, "appSync": grants})[0], 204)
+            self.assertEqual(self.request(path=route, auth=tablet)[0], 404)
+            self.assertEqual(self.request(path=route, auth=other)[1]["catalogs"], {})
+            self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "version": 3})[0], 204)
+            self.assertEqual(self.request(path=route, auth=phone)[0], 404)
+
+    def test_malformed_catalog_membership_does_not_change_the_roster(self):
+        self.create()
+        for invalid in [None, [], {"x": {}}, {"0"*64: {"group": FIRST, "grant": ""}},
+                        {f"{i:064x}": {"group": FIRST, "grant": "X"} for i in range(11)}]:
+            self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "appSync": invalid})[0], 400)
+        self.assertEqual(self.request()[1]["version"], 1)
 
     def test_enrollment_is_scoped_to_its_family(self):
         self.create()

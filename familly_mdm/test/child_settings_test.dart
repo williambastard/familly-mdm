@@ -12,7 +12,9 @@ const _time = {
   'numbers': ['0123456789'],
   'level': 2,
   'bonus': 9,
-  'repeat': true,
+  'questionsPerSeries': 14,
+  'seriesPerDay': 3,
+  'repeat': false,
 };
 const _settings = {'time': _time, 'protected': true};
 const _protection = 'Contrôler les installations';
@@ -122,6 +124,61 @@ void main() {
       });
     },
   );
+
+  testWidgets('Les deux limites sont validées avant tout envoi à l’enfant', (
+    tester,
+  ) async {
+    await start(tester, cached: true, iphone: false);
+    await tap(tester, 'Temps d’écran');
+    final questions = find.widgetWithText(TextFormField, 'Questions par série');
+    final series = find.widgetWithText(TextFormField, 'Séries bonus par jour');
+    await tester.enterText(questions, '0');
+    await tester.enterText(series, '1000');
+    await tap(tester, 'Enregistrer');
+    expect(find.text('De 1 à 999'), findsNWidgets(2));
+    expect(calls, isEmpty);
+    await tester.enterText(questions, '8');
+    await tester.enterText(series, '2');
+    await tap(tester, 'Enregistrer');
+    await tap(tester, 'Appliquer');
+    final update = calls.singleWhere((c) => c.method == 'setChildSettings');
+    expect(update.arguments, {
+      'channels': ['alice'],
+      'settings': {
+        ..._time,
+        'questionsPerSeries': 8,
+        'seriesPerDay': 2,
+        'protected': true,
+      },
+    });
+  });
+
+  testWidgets('Un ancien profil illimité peut recevoir un plafond quotidien', (
+    tester,
+  ) async {
+    await start(tester);
+    refresh = () async {
+      final time = Map<String, Object>.from(_time)
+        ..remove('questionsPerSeries')
+        ..remove('seriesPerDay')
+        ..['repeat'] = true;
+      child['settings'] = {'time': time, 'protected': true};
+    };
+    await tap(tester, 'Temps d’écran');
+    expect(find.text('20'), findsOneWidget);
+    expect(find.text('Séries bonus par jour'), findsNothing);
+    await tap(tester, 'Séries illimitées');
+    expect(find.text('Séries bonus par jour'), findsOneWidget);
+    await tap(tester, 'Enregistrer');
+    await tap(tester, 'Appliquer');
+    final update = calls.singleWhere((c) => c.method == 'setChildSettings');
+    expect(update.arguments['settings'], {
+      ..._time,
+      'questionsPerSeries': 20,
+      'seriesPerDay': 1,
+      'protected': true,
+    });
+  });
 
   testWidgets(
     'La protection inconnue est vérifiée avant confirmation et conserve les limites',

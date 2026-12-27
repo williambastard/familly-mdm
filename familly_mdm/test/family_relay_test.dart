@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:familly_mdm/family.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -52,6 +53,62 @@ void _expectNoParentAccess(FamilyAccount account) {
 }
 
 void main() {
+  test(
+    'La tablette ajoutée plus tard reçoit le catalogue du téléphone',
+    () async {
+      final port = await _startRelay();
+      final api = FamilyApi(
+        'https://relay.example',
+        FamilyApi.generateCode(),
+        transport: (uri, auth, body) => familyHttp(
+          uri.replace(scheme: 'http', host: '127.0.0.1', port: port),
+          auth,
+          body,
+        ),
+      );
+      final route = Uri.parse('http://127.0.0.1:$port/v1/families/apps');
+      String auth(int start) {
+        final secret = Hmac(
+          sha256,
+          List.generate(16, (i) => i + start),
+        ).convert(utf8.encode('familly/apps/v1/auth'));
+        return 'FamillyApps $secret';
+      }
+
+      final phone = _phone['channel']!;
+      final tablet = _tablet['channel']!;
+      var parent = await api.create('Parent', [
+        {..._phone, 'name': 'Téléphone'},
+        {..._tablet, 'platform': 'android', 'name': 'Tablette'},
+      ]);
+      parent = await api.edit(parent, (r) => r.editGroup(null, 'Lou', {phone}));
+      final group = parent.roster!.groups.keys.single;
+      final initial = await familyHttp(route, auth(0), null);
+      await familyHttp(route, auth(0), {
+        'grant': initial['grant'],
+        'catalog': 'opaque',
+      });
+      await expectLater(
+        familyHttp(route, auth(16), null),
+        throwsA(isA<FamilyError>().having((e) => e.status, 'HTTP', 404)),
+      );
+      parent = await api.edit(
+        parent,
+        (r) => r.editGroup(group, 'Lou', {phone, tablet}),
+      );
+      final joined = await familyHttp(route, auth(16), null);
+      expect((joined['catalogs'] as Map).values.single, 'opaque');
+      expect(joined['grant'], isNot(initial['grant']));
+      parent = await api.edit(
+        parent,
+        (r) => r.editGroup(null, 'Sam', {tablet}),
+      );
+      expect((await familyHttp(route, auth(16), null))['catalogs'], isEmpty);
+      expect((await familyHttp(route, auth(0), null))['catalogs'], isEmpty);
+      expect((await api.refresh(parent)).roster!.childOf(tablet), 'Sam');
+    },
+  );
+
   test(
     'Le même code permet aux deux parents de retrouver la famille restaurée',
     () async {

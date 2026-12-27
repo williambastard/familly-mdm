@@ -563,7 +563,7 @@ class _FamilyGroupState extends State<_FamilyGroup> {
           ),
           space,
           const Text(
-            'Un seul accord autorise une application de la boutique sur tous les appareils compatibles de cet enfant.',
+            'Les Android entièrement gérés de cet enfant installent automatiquement les applications Google Play compatibles des autres appareils du groupe. Les données restent sur chaque appareil.',
           ),
           if (widget.names.isEmpty) ...[
             space,

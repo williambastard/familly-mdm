@@ -134,7 +134,7 @@ class ExerciseStoreTest {
 
     @Test fun catalogChangeKeepsTheQuestionOnScreenAndTheFiveAnswerBonus() {
         val store = ExerciseStore(cache, bundled)
-        val rules = TimeRules(minutes = 1, bonusMinutes = 7)
+        val rules = TimeRules(minutes = 1, bonusMinutes = 7, questionsPerSeries = 5)
         val initial = TimeBudget(rules, renewAt = 1234567, used = 60_000, successes = 3)
         val displayed = checkNotNull(initial.turn(store.active.catalog))
         assertTrue(store.update(server(2)))

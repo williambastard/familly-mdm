@@ -32,8 +32,9 @@ internal class ArchiveEndpoint(
         toASCIIString().trimEnd('/') + "/v1/$channel/apks/$slot"
     }
 
-    fun connect(path: String, authorization: String) =
-        (URI(root + path).toURL().openConnection() as HttpsURLConnection).apply {
+    fun connect(path: String, authorization: String,
+                open: (java.net.URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection }) =
+        open(URI(root + path).toURL()).apply {
             instanceFollowRedirects = false
             useCaches = false
             connectTimeout = 10_000
@@ -104,12 +105,25 @@ internal class ArchiveReceipts(
         files().filterNot { it.name.startsWith("remove:") }.forEach { Files.deleteIfExists(it.toPath()) }
     }
 
+    fun queueAll(removed: Long) {
+        files().filterNot { it.name.startsWith("remove:") }.forEach { enqueue(it, removed) }
+    }
+
+    fun retire(id: String, removed: Long) {
+        files().filter { !it.name.startsWith("remove:") && it.name.endsWith(":$id")
+        }.forEach { enqueue(it, removed) }
+    }
+
+    private fun enqueue(file: File, removed: Long) {
+        val pending = File(directory, "remove:${file.name.substringAfter(':')}:$removed")
+        Files.move(file.toPath(), pending.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+
     fun queue(name: String, removed: Long): Set<String> {
         val ids = mutableSetOf<String>()
         for (file in active(name)) {
             val suffix = file.name.substringAfter(':')
-            val pending = File(directory, "remove:$suffix:$removed")
-            Files.move(file.toPath(), pending.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            enqueue(file, removed)
             ids.add(suffix.substringAfter(':'))
         }
         return ids

@@ -231,6 +231,7 @@ internal class RemoteApprovals(private val context: Context) {
         if (channel == "local") {
             invitations.clear()
             ArchiveSync.clear(context)
+            AppSync.state(context).edit().clear().commit()
             ChildAlerts.clear(context)
             ChildNotices(context).clear()
         }
@@ -529,13 +530,15 @@ internal class RemoteApprovals(private val context: Context) {
         val updates = policy.automaticUpdates
         val state = mutableMapOf<String, Any>("protected" to policy.enabled,
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
-            "time" to ScreenTime.snapshot(context, true))
+            "time" to (ScreenTime.snapshot(context, true) - "profiles"))
         if (policy.canFactoryReset) {
             state["resetNonce"] = prefs.getString("localResetNonce", null) ?: FamilyLink.newResetNonce().also {
                 check(prefs.edit().putString("localResetNonce", it).commit())
             }
         }
-        val report = link.deviceState(state)
+        // Preserve the time settings report even for a very large local roster.
+        val withProfiles = link.deviceState(state + ("profiles" to ScreenTime.profileReport(context)))
+        val report = if (withProfiles.length <= 8192) withProfiles else link.deviceState(state)
         relay.put(link.channel, "requests", "00000000000000000000000000000002", report, link.relayCredential)
         lastUpdatesReport = updates
     }
@@ -573,10 +576,17 @@ internal class RemoteApprovals(private val context: Context) {
             val familyPolicy = FamilyPolicy(context)
             if (familyPolicy.owner) {
                 for (token in answers) {
+                    val edit = runCatching { link.readChildProfiles(token) }.getOrNull() ?: continue
+                    ScreenTime.setProfiles(context, edit.getValue("revision") as String,
+                        edit.getValue("children") as List<*>)
+                }
+                for (token in answers) {
                     if (!token.startsWith("F1.${link.channel}.")) continue
                     val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue
                     val previous = appRules.getLong("version", 0L)
                     if (policy.first >= previous) {
+                        check(AppSync.state(context).edit()
+                            .putStringSet("blocked", policy.second.filterValues { it }.keys).commit())
                         familyPolicy.applySyncedApps(policy.second)
                         if (policy.first > previous) appRules.edit().putLong("version", policy.first).commit()
                     }
@@ -585,14 +595,7 @@ internal class RemoteApprovals(private val context: Context) {
                     val (version, settings) = runCatching { link.readDeviceSettings(token) }.getOrNull() ?: continue
                     val previous = appRules.getLong("deviceVersion", 0L)
                     if (version <= previous) continue
-                    val rules = TimeRules(
-                        minutes = settings["minutes"] as Int,
-                        numbers = settings["numbers"] as List<String>,
-                        level = settings["level"] as Int,
-                        bonusMinutes = settings["bonus"] as Int,
-                        repeatBonus = settings["repeat"] as Boolean,
-                    )
-                    ScreenTime.configure(context, rules)
+                    ScreenTime.configure(context, TimeRules.fromSettings(settings))
                     familyPolicy.setProtection(settings["protected"] as Boolean)
                     ScreenTimeService.refresh(context)
                     appRules.edit().putLong("deviceVersion", version).commit()
@@ -625,6 +628,7 @@ internal class RemoteApprovals(private val context: Context) {
             // Confirm settings even if the application inventory exceeds the relay limit.
             reportSettings(link, familyPolicy)
             val inventory = familyPolicy.apps()
+            AppSync.refresh(context)
             relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
         }
     }
@@ -816,20 +820,21 @@ internal class RemoteApprovals(private val context: Context) {
         check(appRules.edit().putLong("version:$channel", version).putString(key, rules.toString()).commit())
     }
 
+    fun setChildProfiles(channel: String, profiles: Map<String, Any>) {
+        check(relay.configured) { "Configurez le relais familial." }
+        val link = peer(channel)
+        val report = JSONObject(appRules.getString("device-state:$channel", "{}")!!).optJSONObject("profiles")
+        check(report != null && report.getString("revision") == profiles["revision"]) {
+            "Synchronisez les profils de cet appareil."
+        }
+        relay.put(channel, "answers", ChildProfiles.SLOT, link.childProfiles(profiles), link.relayCredential)
+    }
+
     fun setChildSettings(channels: List<String>, settings: Map<String, Any>) {
         require(channels.isNotEmpty() && channels.size <= 10 && channels.all { it in channels() })
-        val minutes = settings["minutes"] as? Int ?: error("Durée de temps d’écran invalide.")
-        val level = settings["level"] as? Int ?: error("Niveau invalide.")
-        val bonus = settings["bonus"] as? Int ?: error("Bonus invalide.")
-        val numbers = settings["numbers"] as? List<*> ?: error("Numéros invalides.")
-        val normalized = mapOf(
-            "protected" to (settings["protected"] as? Boolean ?: false),
-            "minutes" to minutes,
-            "numbers" to numbers.map { it as? String ?: error("Numéro invalide.") },
-            "level" to level, "bonus" to bonus,
-            "repeat" to (settings["repeat"] as? Boolean ?: false),
-        )
-        require(minutes in 1..1440 && level in 0..5 && bonus in 0..1440 && numbers.size <= 20)
+        val rules = TimeRules.fromSettings(settings)
+        require(rules.numbers.size <= 20)
+        val normalized = rules.settings() + ("protected" to requireNotNull(settings["protected"] as? Boolean))
         for (channel in channels.distinct()) {
             val version = maxOf(System.currentTimeMillis(), appRules.getLong("profile-version:$channel", 0L) + 1L)
             check(appRules.edit().putLong("profile-version:$channel", version)

@@ -112,6 +112,54 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertTrue(try inbox.syncPolicies(channel: channel, answers: [policy]).retryPolicy)
   }
 
+  func testExerciseLimitsSurviveReportsStorageAndCommands() throws {
+    let key = Data(0...15)
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    func time() throws -> [String: Any] {
+      let settings = try XCTUnwrap(inbox.children.first?["settings"] as? [String: Any])
+      return try XCTUnwrap(settings["time"] as? [String: Any])
+    }
+    let old: [String: Any] = ["minutes": 45, "numbers": [], "level": 1, "bonus": 10, "repeat": false]
+    func report(_ values: [String: Any]) throws -> String {
+      try ParentInbox.seal(["time": values, "protected": true], channel: channel,
+        key: key, purpose: "device-state")
+    }
+    try inbox.receiveDeviceState(report(old))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    XCTAssertEqual(try time()["questionsPerSeries"] as? Int, 20)
+    XCTAssertEqual(try time()["seriesPerDay"] as? Int, 1)
+    var values = old
+    values["questionsPerSeries"] = 12
+    values["seriesPerDay"] = 3
+    XCTAssertTrue(try inbox.receiveDeviceState(report(values)))
+    XCTAssertEqual(try time()["questionsPerSeries"] as? Int, 12)
+    XCTAssertEqual(try time()["seriesPerDay"] as? Int, 3)
+    values["protected"] = true
+    values["seriesPerDay"] = 2
+    try inbox.setDeviceSettings(channels: [channel], values: values)
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    let command = try XCTUnwrap(inbox.deviceSettingsCommand(channel: channel))
+    let body = try ParentInbox.open(command.message, channel: channel, key: key, purpose: "device-settings")
+    let sent = try XCTUnwrap(body["settings"] as? [String: Any])
+    XCTAssertEqual(sent["questionsPerSeries"] as? Int, 12)
+    XCTAssertEqual(sent["seriesPerDay"] as? Int, 2)
+    XCTAssertEqual(sent["repeat"] as? Bool, false)
+    for field in ["seriesPerDay", "questionsPerSeries"] {
+      for invalid in [0, -1, 1000, true, "20", 1.5] as [Any] {
+        var bad = values
+        bad[field] = invalid
+        XCTAssertThrowsError(try inbox.setDeviceSettings(channels: [channel], values: bad))
+        XCTAssertThrowsError(try inbox.receiveDeviceState(report(bad)))
+      }
+    }
+    values.removeValue(forKey: "seriesPerDay")
+    values["repeat"] = true
+    try inbox.setDeviceSettings(channels: [channel], values: values)
+    XCTAssertEqual(try time()["repeat"] as? Bool, true)
+    XCTAssertNil(try time()["seriesPerDay"])
+  }
+
   func testFactoryResetRequiresAnExplicitCapabilityAndMatchingPhone() throws {
     let key = Data(0...15)
     let nonce = String(repeating: "1f", count: 16)

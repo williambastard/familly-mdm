@@ -255,8 +255,12 @@ class AppRequest extends StatelessWidget {
                       ),
                     ),
                 ] else if (unidentified)
-                  const Text(
-                    'Application non identifiée. Choisis sa fiche dans Familly → Demander sur Google Play.',
+                  Text(
+                    status != 'pending'
+                        ? 'Application non identifiée.'
+                        : decide != null
+                        ? 'Google Play n’a pas identifié l’application. Pour pouvoir l’autoriser, demandez à l’enfant de partager sa fiche avec Familly MDM.'
+                        : 'Ton parent a besoin de la fiche. Dans le Play Store, touche Partager puis Familly MDM.',
                   )
                 else if (play) ...[
                   if (status == 'pending')

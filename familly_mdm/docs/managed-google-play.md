@@ -1,6 +1,6 @@
 # Autoriser une application sur Managed Google Play
 
-Dans Familly, l’enfant ouvre **Demander sur Google Play**, choisit une fiche et touche **Demander à mon parent**. L’accord donné dans Familly Parent rend cette application disponible avec la [règle `AVAILABLE`](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies#InstallType) sur chaque Android inscrit de l’enfant. Après synchronisation, l’enfant ouvre la fiche et touche **Installer** sur chaque appareil souhaité. Google Play assure le téléchargement.
+Dans le Play Store, l’enfant ouvre la fiche de l’application, touche **Partager → Familly MDM** et confirme avec **Demander**. Il peut aussi coller le lien de la fiche dans Familly. L’accord donné dans Familly Parent rend cette application disponible avec la [règle `AVAILABLE`](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies#InstallType) sur chaque Android inscrit de l’enfant. Après synchronisation, l’enfant ouvre la fiche et touche **Installer** sur chaque appareil souhaité. Google Play assure le téléchargement.
 
 **Mettez le relais à jour en premier.** Les accords manuels utilisent la version 2 du protocole pour qu’un ancien relais ne puisse pas forcer une installation. Mettez à jour les applications des parents et des enfants. Les règles préexistantes qui bloquent ou imposent déjà une application restent inchangées. L’administrateur doit examiner les éventuels conflits dans la règle concernée.
 

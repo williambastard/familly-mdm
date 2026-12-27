@@ -170,6 +170,10 @@ void main() {
         await tap(tester, 'Autoriser');
         expect(find.textContaining('Téléphone · Tablette'), findsOneWidget);
         expect(
+          find.textContaining('appareils ajoutés plus tard'),
+          findsOneWidget,
+        );
+        expect(
           find.textContaining('Sauvegarder sur le serveur familial'),
           findsNothing,
         );

@@ -112,6 +112,7 @@ class ScreenTimeService : Service() {
     private var canShowMessages = false
     private var locked: Boolean? = null
     private var accessBlocked: Boolean? = null
+    private var needsProfile: Boolean? = null
     private var lastFilter: Boolean? = null
     private val wake = Runnable { update() }
     // Account visibility is limited. Ignore account details and always reconcile on
@@ -127,13 +128,15 @@ class ScreenTimeService : Service() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val action = intent.action
+            val ending = action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_SHUTDOWN
+            if (ending) ScreenTime.endProfile(context)
             val google = configuration?.googleSetup == true
             if (closeStoreOnSignal(action, google)) {
                 if (google) clearConfiguration() else updateStores(close = true)
             } else if (action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_POWER_CONNECTED) {
                 updateStores()
             }
-            update(pause = action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_SHUTDOWN)
+            update(pause = ending)
         }
     }
 
@@ -146,7 +149,9 @@ class ScreenTimeService : Service() {
                 else {
                     if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
                     installations.closeApprovedPlay(onlyPackage = name)
+                    installations.refreshProfileApps()
                 }
+                AppSync.refresh(applicationContext)
                 MainActivity.foreground?.requestsChanged()
             }.onFailure {
                 runCatching { installations.closeApprovedPlay() }
@@ -243,6 +248,7 @@ class ScreenTimeService : Service() {
 
     override fun onDestroy() {
         endConfiguration()
+        ScreenTime.sample(this, close = true)
         running = null
         runCatching { installations.closeApprovedPlay() }
         updateStores(close = true)
@@ -275,7 +281,7 @@ class ScreenTimeService : Service() {
             canShowMessages = ready
             val filter = b.locked && TimeoutCalls.hasFilter(this)
             val transition = b.locked != locked || b.access.blocked != accessBlocked || filter != lastFilter ||
-                wasConfiguring != configuring
+                b.needsProfile != needsProfile || wasConfiguring != configuring
             if (transition || warning.isNotEmpty()) {
                 val oldWarning = warning
                 // A policy rejected by one manufacturer must not disable the other protections.
@@ -292,6 +298,9 @@ class ScreenTimeService : Service() {
                 applyPolicy("appels") { TimeoutCalls.enforce(this, b.locked) }
                 applyPolicy("superpositions") { restriction(UserManager.DISALLOW_CREATE_WINDOWS, kiosk) }
                 applyPolicy("verrouillage") { configureKiosk(kiosk) }
+                if (b.needsProfile || needsProfile != false) {
+                    applyPolicy("applications") { installations.refreshProfileApps() }
+                }
                 if (wasConfiguring != configuring) {
                     applyPolicy("notification") {
                         getSystemService(NotificationManager::class.java).notify(7102, notification(remaining))
@@ -300,12 +309,14 @@ class ScreenTimeService : Service() {
                 }
                 warning = if (failures.isEmpty()) "" else "Restrictions refusées par Android • ${failures.joinToString()}."
                 locked = b.locked
+                needsProfile = b.needsProfile
                 accessBlocked = b.access.blocked
                 lastFilter = filter
                 if (transition || warning != oldWarning) MainActivity.foreground?.timeChanged()
             }
 
-            if (kiosk && interactive && activities.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
+            // On a shared device bring Familly back behind the Android keyguard before the next wake.
+            if (kiosk && (interactive || b.needsProfile) && activities.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED) {
                 val current = MainActivity.foreground
                 if (current != null) {
                     if (policy.isLockTaskPermitted(packageName)) current.startLockTask()
@@ -319,7 +330,7 @@ class ScreenTimeService : Service() {
             if (!pause && getSystemService(android.os.PowerManager::class.java).isInteractive) {
                 val deadline = when {
                     remaining > 0 -> remaining
-                    b.access.blocked -> 2_000L
+                    b.access.blocked || b.needsProfile -> 2_000L
                     b.locked -> b.renewAt - System.currentTimeMillis()
                     b.runningSince >= 0 -> min(b.remaining, b.renewAt - System.currentTimeMillis())
                     else -> 1_000L

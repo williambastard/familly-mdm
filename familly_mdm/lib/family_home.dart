@@ -540,7 +540,8 @@ extension _FamilyManagement on _FamilyHomeState {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
               child: Text(
-                'Vérifiez le numéro ${join.verifier} sur l’appareil enfant.',
+                'Vérifiez le numéro ${join.verifier} sur l’appareil enfant.'
+                "${join.device?['platform'] == 'android' ? '\n\nLes Android entièrement gérés du groupe partageront leurs applications Google Play via le relais chiffré, y compris celles déjà installées.' : ''}",
               ),
             ),
             for (final g in groups.entries)

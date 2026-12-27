@@ -5,6 +5,7 @@ import 'package:familly_mdm/play_listing.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:webview_flutter/webview_flutter.dart' show WebViewWidget;
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 const _channel = MethodChannel('org.familly.mdm/control');
@@ -143,8 +144,8 @@ Future<List<MethodCall>> _start(
     if (call.method == 'state') return state;
     calls.add(call);
     switch (call.method) {
-      case 'consumePlayPicker':
-        state['choosePlay'] = false;
+      case 'consumePlayShare':
+        state['playShare'] = '';
         return null;
       case 'requestPlay':
         state['requests'] = [_play];
@@ -161,6 +162,7 @@ Future<List<MethodCall>> _start(
       case 'requestPushPermission':
         return true;
       case 'sync':
+      case 'browsePlay':
       case 'openApprovedPlay':
       case 'openPlay':
       case 'playClicks':
@@ -202,40 +204,80 @@ void main() {
     }
   });
 
-  for (final fromStore in [true, false]) {
+  testWidgets('Un clic Play déjà enregistré ne relance ni fiche ni demande', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {
+      'directPlay': true,
+      'requests': [
+        _play,
+        {..._play, 'id': 'tentative', 'packageName': ''},
+      ],
+    });
+    expect(find.textContaining('Touche « Installer »'), findsOneWidget);
+    expect(find.byType(WebViewWidget), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(calls, isEmpty);
+    await _tap(tester, 'Demander sur Google Play');
+    expect(calls.single.method, 'browsePlay');
+    expect(find.byType(WebViewWidget), findsNothing);
+  });
+
+  for (final accept in [false, true]) {
     testWidgets(
-      'Choisir sur Google Play sans partager de lien (clic natif = $fromStore)',
+      'Une fiche partagée propose une seule confirmation (accord = $accept)',
       (tester) async {
-        final calls = await _start(tester, {'choosePlay': fromStore});
-        if (!fromStore) {
-          await _tap(tester, 'Demander sur Google Play');
+        final calls = await _start(tester, {'playShare': _package});
+        expect(calls.single.method, 'consumePlayShare');
+        expect(calls.single.arguments, {'packageName': _package});
+        expect(find.textContaining(_package), findsOneWidget);
+        expect(find.byType(WebViewWidget), findsNothing);
+        calls.clear();
+        await _tap(tester, accept ? 'Demander à mon parent' : 'Annuler');
+        if (accept) {
+          expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+          expect(calls.first.arguments, {'packageName': _package});
         } else {
-          expect(calls.single.method, 'consumePlayPicker');
-          calls.clear();
+          expect(calls, isEmpty);
         }
-        expect(find.textContaining('Colle'), findsNothing);
-        expect(find.text('Demander à mon parent'), findsNothing);
-        await tester.enterText(find.byType(TextField), 'Dessin');
-        await tester.testTextInput.receiveAction(TextInputAction.search);
-        await tester.pumpAndSettle();
-        expect(Uri.parse(_browser.url!).queryParameters['q'], 'Dessin');
-        _browser.visit(_link);
-        await tester.pumpAndSettle();
-        expect(find.text(_package), findsOneWidget);
-        expect(calls, isEmpty);
-        _browser.url = '${_link}2';
-        await _tap(tester, 'Demander à mon parent');
-        expect(calls, isEmpty);
-        _browser.visit(_link);
-        await tester.pumpAndSettle();
-        await _tap(tester, 'Demander à mon parent');
-        expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-        expect(calls.first.arguments, {'packageName': _package});
-        expect(find.text('Transmettre la demande'), findsNothing);
-        expect(find.text('Autoriser'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
       },
     );
   }
+
+  testWidgets('Un partage ne déclenche aucune demande dans l’espace parent', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'admin': true, 'playShare': _package});
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('Le lien collé doit être une fiche Play précise', (tester) async {
+    final calls = await _start(tester, {});
+    await tester.scrollUntilVisible(
+      find.text('J’ai déjà le lien Google Play'),
+      180,
+    );
+    for (final link in ['https://example.org/details?id=$_package', _link]) {
+      await _tap(tester, 'J’ai déjà le lien Google Play');
+      await tester.enterText(find.byType(TextField), link);
+      await _tap(tester, 'Demander à mon parent');
+      if (link != _link) {
+        expect(calls, isEmpty);
+        expect(
+          find.textContaining('Ce lien ne correspond pas'),
+          findsOneWidget,
+        );
+        // The temporary error message covers the link button on small screens.
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+    }
+    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+    expect(calls.first.arguments, {'packageName': _package});
+    expect(find.byType(WebViewWidget), findsNothing);
+  });
 
   testWidgets('Un accord Play retiré exige une nouvelle demande', (
     tester,
@@ -379,10 +421,13 @@ void main() {
       'owner': false,
       'guarded': false,
     });
-    await _tap(tester, 'Demander sur Google Play');
-    _browser.visit(_link);
-    await tester.pumpAndSettle();
-    await _tap(tester, 'Demander à mon parent');
+    await tester.scrollUntilVisible(
+      find.text('J’ai déjà le lien Google Play'),
+      180,
+    );
+    await _tap(tester, 'J’ai déjà le lien Google Play');
+    await tester.enterText(find.byType(TextField), _link);
+    await _tap(tester, 'Continuer');
     expect(calls, isEmpty);
     await _tap(tester, 'Demander');
     expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
@@ -453,6 +498,7 @@ void main() {
       expect(calls.map((c) => c.method), ['unlock', 'sync']);
       expect(find.text('Empreintes SHA-256'), findsNothing);
       await _tap(tester, 'Vérifier la fiche dans Google Play');
+      expect(_browser.url, startsWith(_link));
       expect(find.text('Fiche Google Play de test'), findsOneWidget);
       expect(find.text('Package · $_package'), findsOneWidget);
       expect(calls.map((c) => c.method), ['unlock', 'sync']);

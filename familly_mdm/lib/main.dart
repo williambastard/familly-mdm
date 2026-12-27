@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'child_messages.dart';
+import 'child_profiles.dart';
 import 'components.dart';
 import 'device_access.dart';
 import 'factory_reset.dart';
@@ -36,12 +37,19 @@ typedef _ChildSettings = ({RowData time, bool protected});
 
 _ChildSettings? _childSettings(RowData child) {
   // Both edits send the full profile. Never fill gaps from another device or defaults.
+  bool validCount(RowData time, String key) {
+    final value = time[key];
+    return !time.containsKey(key) || (value is int && value >= 1 && value <= 999);
+  }
+
   if (child['settings']
       case {'protected': final bool protected, 'time': final RowData time}
       when time['minutes'] is int &&
           time['numbers'] is List &&
           time['level'] is int &&
           time['bonus'] is int &&
+          validCount(time, 'questionsPerSeries') &&
+          validCount(time, 'seriesPerDay') &&
           time['repeat'] is bool) {
     return (time: time, protected: protected);
   }
@@ -133,6 +141,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     return owner && configured && value?.isNotEmpty == true ? value : null;
   }
 
+  bool get needsProfile => !admin && time?['needsProfile'] == true;
   bool get timedOut => !admin && time?['locked'] == true;
   bool get online =>
       !timedOut &&
@@ -170,13 +179,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       if (call.method != 'timeChanged' || state == null) return;
       final before = timedOut;
+      final wasWaiting = needsProfile;
       setState(() {
         state = {...state!, 'time': call.arguments};
         if (timedOut && !before) unlocking = false;
       });
       // The inbox is also available on the locked screen. Keep a message
       // readable if the daily allowance runs out while it is open.
-      if (timedOut && !before && !showingNotices) {
+      if (needsProfile && !wasWaiting || timedOut && !before && !showingNotices) {
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
     });
@@ -553,12 +563,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
-      if (result['choosePlay'] == true &&
-          !choosingPlay &&
-          childHome &&
-          !timedOut) {
+      if (result['playShare'] case final String name
+          when name.isNotEmpty && childHome && canRequestPlay && !timedOut) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && state?['choosePlay'] == true) unawaited(requestPlay());
+          if (active(started) && state?['playShare'] == name) {
+            unawaited(requestPlay(shared: name));
+          }
         });
       }
       if (admin && (opening || policyChanged || session == null)) {
@@ -687,6 +697,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'startScreenShare' && result == false) {
         notify('Partage annulé.');
       }
+      if (method == 'setProfiles') notify('Profils enregistrés.');
+      if (method == 'setChildProfiles') {
+        notify('Profils envoyés. La liste sera actualisée après confirmation de l’appareil.');
+      }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
       if (method == 'uninstallChildApp') {
         notify('Commande de désinstallation envoyée.');
@@ -728,6 +742,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'autoUpdates',
         'protection',
         'setTime',
+        'setProfiles',
         'suspend',
         'setChildApp',
         'uninstallChildApp',
@@ -887,6 +902,74 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> manageProfiles([RowData? device]) async {
+    if (!admin || busy) return;
+    final started = epoch;
+    bool current() => active(started) && admin && parent == (device != null);
+    final id = device?['channel'] as String?;
+    RowData? profiles;
+    List<RowData> inventory;
+    int minutes;
+    if (device == null) {
+      await execute('apps');
+      if (!current() || time == null || apps == null) return;
+      profiles = time!['profiles'] as RowData?;
+      inventory = apps!;
+      minutes = time!['minutes'] as int;
+    } else {
+      if (!online) return notify('Configurez le relais familial sur les deux appareils.');
+      try {
+        await syncChannel(id!, current);
+      } on PlatformException catch (error) {
+        if (current()) notify(error.message ?? 'Synchronisation impossible.');
+        return;
+      }
+      if (!current() || !online) return;
+      final child = children.where((d) => d['channel'] == id).firstOrNull;
+      if (child == null) return;
+      profiles = (child['settings'] as RowData?)?['profiles'] as RowData?;
+      inventory = rows(child['apps']);
+      minutes = _childSettings(child)?.time['minutes'] as int? ?? 30;
+    }
+    if (profiles == null) {
+      notify('Profils indisponibles. Vérifiez la mise à jour et la synchronisation de l’Android géré.');
+      return;
+    }
+    final revision = profiles['revision'] as String;
+    if (!mounted) return;
+    final updated = await showDialog<List<RowData>>(
+      context: context,
+      builder: (_) => ProfileEditor(
+        profiles: profiles!,
+        apps: inventory,
+        minutes: minutes,
+        device: device?['name'] as String?,
+      ),
+    );
+    if (updated == null || !current()) return;
+    if (id == null) {
+      await execute('setProfiles', {'revision': revision, 'children': updated});
+    } else if (online && children.any((d) => d['channel'] == id)) {
+      await execute('setChildProfiles', {
+        'channel': id,
+        'profiles': remoteProfiles(revision, updated),
+      });
+    }
+  }
+
+  Widget get profilesOption => option(
+    'Profils enfants',
+    Icons.group_outlined,
+    manageProfiles,
+    'Codes, temps et applications pour chaque enfant.',
+  );
+
+  Widget get closeProfile => OutlinedButton.icon(
+    onPressed: busy ? null : () => execute('closeProfile'),
+    icon: const Icon(Icons.lock_outline_rounded),
+    label: const Text('Fermer mon profil'),
+  );
+
   Future<void> configureTime() async {
     final values = await showDialog<Map<String, Object?>>(
       context: context,
@@ -943,12 +1026,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final managed =
         batch.where(managedPlayRequest).length + managedPeers.length;
     final store = appStore ? 'l’App Store' : 'Google Play';
+    final syncApps = play && managed < targets.length &&
+        roster?.assignments[item['channel']] != null;
+    final install = syncApps
+        ? 'Après la première installation dans Google Play, les autres Android entièrement gérés de cet enfant installeront automatiquement l’application si elle est compatible. Cela inclut les appareils ajoutés plus tard.'
+        : 'L’enfant devra ouvrir la fiche et confirmer l’installation dans $store${grouped ? ' sur chaque appareil' : ''}.';
     final action = approve ? 'Autoriser' : 'Refuser';
     final choice = await prompt(
       Prompt(
         approve ? 'Autoriser cette application ?' : 'Refuser la demande ?',
         "$devices${item['label']}\n${item['packageName']}\n\n"
-        "${approve ? 'L’enfant devra ouvrir la fiche et confirmer l’installation dans $store${grouped ? ' sur chaque appareil' : ''}.' : 'La demande sera clôturée sans installation.'}"
+        "${approve ? install : 'La demande sera clôturée sans installation.'}"
         "${approve && managed > 0 ? '\n\nSur les appareils inscrits, le relais transmettra l’identifiant de l’application à Google.' : ''}"
         "${approve && play && managed < targets.length ? '\n\nSur les Android gérés par Familly, les boutiques pourront installer des applications pendant cinq minutes au maximum à l’ouverture de la fiche.' : ''}",
         const [],
@@ -1318,6 +1406,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'level': time['level'],
         'bonus': time['bonus'],
         'repeat': time['repeat'],
+        if (time.containsKey('questionsPerSeries'))
+          'questionsPerSeries': time['questionsPerSeries'],
+        if (time.containsKey('seriesPerDay'))
+          'seriesPerDay': time['seriesPerDay'],
         'protected': active,
       },
     });
@@ -1411,25 +1503,54 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   bool choosingPlay = false;
 
-  Future<void> requestPlay() async {
+  Future<void> requestPlay({String? shared}) async {
     if (choosingPlay || !childHome || !canRequestPlay || timedOut) return;
     choosingPlay = true;
     final started = epoch;
     try {
-      if (state?['choosePlay'] == true) {
-        await channel.invokeMethod<void>('consumePlayPicker');
-        if (!mounted || !active(started) || !childHome || timedOut) return;
+      final String? name;
+      if (shared != null) {
+        name = shared;
+        await channel.invokeMethod<void>('consumePlayShare', {
+          'packageName': shared,
+        });
+        if (!active(started) || !childHome || !canRequestPlay || timedOut) {
+          return;
+        }
+        if (!managedPlay &&
+            await prompt(
+                  Prompt(
+                    'Demander cette application ?',
+                    'Fiche Google Play partagée\n$shared',
+                    const [],
+                    action: 'Demander à mon parent',
+                  ),
+                ) ==
+                null) {
+          return;
+        }
+      } else {
+        final values = await prompt(
+          Prompt(
+            'Lien Google Play',
+            'Dans le Play Store, touche Partager puis Copier le lien.',
+            const ['Lien de la fiche'],
+            allowPaste: true,
+            action: managedPlay ? 'Continuer' : 'Demander à mon parent',
+          ),
+        );
+        if (values == null || !active(started)) return;
+        name = playPackage(values.first.trim());
+        if (name == null) {
+          notify('Ce lien ne correspond pas à une fiche Google Play.');
+          return;
+        }
       }
-      final name = await Navigator.of(
-        context,
-      ).push<String>(MaterialPageRoute(builder: (_) => const PlayPickerPage()));
-      if (name != null &&
-          active(started) &&
-          childHome &&
-          canRequestPlay &&
-          !timedOut) {
+      if (active(started) && childHome && canRequestPlay && !timedOut) {
         await submitPlay(name);
       }
+    } on PlatformException catch (error) {
+      if (active(started)) notify(error.message ?? 'Fiche indisponible.');
     } finally {
       choosingPlay = false;
     }
@@ -1447,7 +1568,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           action: 'Demander',
         ),
       );
-      if (result == null || !active(started) || !childHome || !managedPlay) {
+      if (result == null ||
+          !active(started) ||
+          !childHome ||
+          !managedPlay ||
+          timedOut ||
+          !canRequestPlay) {
         return;
       }
     }
@@ -1462,8 +1588,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         await prompt(
               const Prompt(
                 'Demandes depuis le Play Store',
-                'Avec votre accord, le service d’accessibilité de Familly lit uniquement les libellés des clics dans le Play Store. '
-                    'Quand l’enfant touche « Installer », Familly envoie au parent l’identifiant de l’application si Google Play le fournit. Sinon, l’enfant choisit la fiche dans Familly.\n\n'
+                'Avec votre accord, le service d’accessibilité de Familly lit uniquement les libellés et les liens des clics dans le Play Store. '
+                    'Quand l’enfant touche « Installer », vous recevez sa demande. Si Google Play ne fournit pas l’identifiant, vous recevez une alerte. L’enfant peut alors partager la fiche avec Familly MDM pour que vous puissiez donner votre accord.\n\n'
                     'Pour activer ce raccourci, autorisez « Familly MDM · Demandes Play Store » dans Accessibilité. Vous pouvez le désactiver à tout moment.',
                 [],
                 action: 'Accepter et continuer',
@@ -1724,6 +1850,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Future<void> showNotices({bool history = false}) async {
     if (!mounted ||
         !childHome ||
+        needsProfile ||
         showingNotices ||
         busy ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -1789,7 +1916,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         );
 
   List<Widget> get dashboard {
-    final locked = admin && !parent && time?['locked'] == true;
+    final locked = admin && !parent && time?['locked'] == true &&
+        (time?['needsProfile'] != true || time?['accessBlocked'] == true);
     final waiting = requests
         .where((r) => requestStatus(r) == 'pending')
         .toList();
@@ -1851,7 +1979,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         BannerPanel('Protection incomplète', warning, warning: true),
         space,
       ],
-      if (time != null) RemainingTime(time!, paused: admin, guarded: guarded),
+      if (admin && time?['needsProfile'] == true)
+        profilesOption
+      else if (time != null)
+        RemainingTime(time!, paused: admin, guarded: guarded),
+      if (childHome && time?['profileName'] != null) ...[closeProfile, space],
       if (ready.isNotEmpty) ...[
         const SectionTitle('Applications autorisées'),
         for (final item in ready)
@@ -1960,8 +2092,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             title: 'Demander sur Google Play',
             icon: Icons.shop_rounded,
             color: KidTileColor.lagoon,
-            onTap: requestPlay,
-            detail: 'Choisis une appli et demande l’accord de ton parent.',
+            onTap: () => execute('browsePlay'),
+            detail: state?['directPlay'] == true
+                ? 'Touche « Installer » dans le Play Store pour prévenir ton parent.'
+                : 'Sur la fiche, touche Partager puis Familly MDM.',
           ),
         if (ios)
           KidTile(
@@ -2014,6 +2148,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       for (final batch in batches) pendingCard(batch),
+      if (childHome && canRequestPlay)
+        TextButton.icon(
+          onPressed: requestPlay,
+          icon: const Icon(Icons.link_rounded),
+          label: const Text('J’ai déjà le lien Google Play'),
+        ),
       if (history.isNotEmpty) const SectionTitle('Historique'),
       for (final item in history)
         AppRequest(
@@ -2175,6 +2315,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     icon: const Icon(Icons.tune_rounded, color: forest),
                   ),
                 ),
+                if (child['managedPlay'] != true)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Profils enfants'),
+                    subtitle: Text(switch ((child['settings'] as RowData?)?['profiles']) {
+                      {'error': final String error} => 'Modification refusée. $error',
+                      {'children': final List profiles} when profiles.isNotEmpty =>
+                        rows(profiles).map((c) => c['name']).join(' · '),
+                      _ => 'Codes, temps et applications par enfant',
+                    }),
+                    trailing: const Icon(Icons.group_outlined, color: forest),
+                    onTap: () => manageProfiles(child),
+                  ),
                 if (_childSettings(child) case final settings?)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -2356,6 +2509,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           'Ce téléphone est actuellement en mode Enfant.',
         ),
       if (time != null) ...[
+        profilesOption,
         androidSettings,
         option(
           'Temps d’écran',
@@ -2622,15 +2776,20 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (admin && setupPending) return familyPanels;
     if (timedOut) {
       return [
+        if (time?['profileName'] != null) ...[closeProfile, space],
         TimeOut(
           time!,
+          unlock: needsProfile ? ProfileUnlock(
+            key: ValueKey(epoch),
+            onUnlock: busy ? null : (pin) => execute('unlockProfile', {'pin': pin}),
+          ) : null,
           onAnswer: busy
               ? null
               : (id, answer) => execute('answerExercise', {'id': id, ...answer}),
           onCall: (number) => phone('call', number),
           onEmergency: () => phone('emergency'),
         ),
-        if (notices.isNotEmpty) noticeHistory,
+        if (!needsProfile && notices.isNotEmpty) noticeHistory,
       ];
     }
     if (!admin || tab == 0) return dashboard;
@@ -2662,6 +2821,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     // ModalRoute also rebuilds this page when an unrelated form closes.
     // Wait for that form and any active native operation before presenting a batch.
     if (childHome &&
+        !needsProfile &&
         !busy &&
         !showingNotices &&
         ModalRoute.isCurrentOf(context) == true &&
@@ -2699,7 +2859,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     const FamilyShield(),
                   const SizedBox(width: 8),
                   Text(
-                    childHome ? 'Mon espace' : appName,
+                    childHome ? (time?['profileName'] as String? ?? 'Mon espace') : appName,
                     style: const TextStyle(
                       fontWeight: FontWeight.w900,
                       letterSpacing: -.6,

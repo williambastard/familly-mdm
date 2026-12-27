@@ -20,17 +20,23 @@ struct ParentInbox: Codable {
     var rules: [String: Bool] = [:]
     var platform: String?
     var managedTarget: String?
+    var profiles: Profiles?
     var reportedSettings: DeviceSettings?
     var desiredSettings: DeviceSettings?
     var settingsVersion: Int64 = 0
     var access: DeviceAccess?
     var updates: AutomaticUpdates?
     var resetNonce: String?
+    var settingsRow: [String: Any] {
+      var row = (desiredSettings ?? reportedSettings)?.row ?? [:]
+      if platform != "ios" && managedTarget == nil { row["profiles"] = profiles?.row }
+      return row
+    }
     var canFactoryReset: Bool { platform != "ios" && managedTarget == nil && resetNonce != nil }
 
     private enum CodingKeys: String, CodingKey {
       case name, key, items, apps, uninstall, policyVersion, rules
-      case platform, managedTarget, reportedSettings, desiredSettings, settingsVersion, access, updates, resetNonce
+      case platform, managedTarget, profiles, reportedSettings, desiredSettings, settingsVersion, access, updates, resetNonce
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
          uninstall: [String] = [], policyVersion: Int64 = 0, rules: [String: Bool] = [:],
@@ -52,12 +58,37 @@ struct ParentInbox: Codable {
       rules = try values.decodeIfPresent([String: Bool].self, forKey: .rules) ?? [:]
       managedTarget = try values.decodeIfPresent(String.self, forKey: .managedTarget)
       platform = try values.decodeIfPresent(String.self, forKey: .platform)
+      profiles = try values.decodeIfPresent(Profiles.self, forKey: .profiles)
       reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
       settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
       access = try values.decodeIfPresent(DeviceAccess.self, forKey: .access)
       updates = try values.decodeIfPresent(AutomaticUpdates.self, forKey: .updates)
       resetNonce = try values.decodeIfPresent(String.self, forKey: .resetNonce)
+    }
+  }
+
+  // Decode only the public fields of a roster. Codes are never saved in the parent inbox.
+  private struct Profiles: Codable, Equatable {
+    struct Child: Codable, Equatable {
+      let id, name: String
+      let minutes: Int?
+      let allowed: [Int]
+    }
+    let revision: String
+    let packages: [String]
+    let children: [Child]
+    let error: String?
+
+    var row: [String: Any] {
+      var result: [String: Any] = ["revision": revision, "packages": packages]
+      result["children"] = children.map { child -> [String: Any] in
+        var item: [String: Any] = ["id": child.id, "name": child.name, "allowed": child.allowed]
+        item["minutes"] = child.minutes
+        return item
+      }
+      result["error"] = error
+      return result
     }
   }
 
@@ -79,33 +110,54 @@ struct ParentInbox: Codable {
     let level: Int
     let bonus: Int
     let repeatBonus: Bool
+    // Optional so that previously saved phones remain decodable.
+    let questionsPerSeries: Int?
+    let seriesPerDay: Int?
     let protected: Bool
     let filter: Bool
 
-    var command: [String: Any] {
-      ["minutes": minutes, "numbers": numbers, "level": level, "bonus": bonus,
-       "repeat": repeatBonus, "protected": protected]
-    }
-    var row: [String: Any] {
-      ["protected": protected, "time": ["minutes": minutes, "numbers": numbers,
-        "level": level, "bonus": bonus, "repeat": repeatBonus, "filter": filter]]
+    private var time: [String: Any] {
+      var values: [String: Any] = ["minutes": minutes, "numbers": numbers, "level": level,
+        "bonus": bonus, "repeat": repeatBonus, "questionsPerSeries": questionsPerSeries ?? 20]
+      if !repeatBonus { values["seriesPerDay"] = seriesPerDay ?? 1 }
+      return values
     }
 
-    init(minutes: Int, numbers: [String], level: Int, bonus: Int, repeatBonus: Bool,
-         protected: Bool, filter: Bool = false) throws {
-      guard (1...1440).contains(minutes), (0...5).contains(level), (0...1440).contains(bonus),
-        numbers.count <= 20 else { throw ParentError("Réglages de temps d’écran invalides.") }
+    var command: [String: Any] {
+      var values = time
+      values["protected"] = protected
+      return values
+    }
+    var row: [String: Any] {
+      var values = time
+      values["filter"] = filter
+      return ["protected": protected, "time": values]
+    }
+
+    init(time: [String: Any], protected: Bool, filter: Bool = false) throws {
+      guard let minutes = time["minutes"] as? Int, let numbers = time["numbers"] as? [String],
+        let level = time["level"] as? Int, let bonus = time["bonus"] as? Int,
+        let repeatBonus = time["repeat"] as? Bool, (1...1440).contains(minutes),
+        (0...5).contains(level), (0...1440).contains(bonus), numbers.count <= 20
+      else { throw ParentError("Réglages de temps d’écran invalides.") }
+      func count(_ key: String) throws -> Int? {
+        guard let value = time[key] else { return nil }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+          let count = value as? Int, (1...999).contains(count)
+        else { throw ParentError("Choisissez entre 1 et 999 questions ou séries.") }
+        return count
+      }
       self.minutes = minutes; self.numbers = numbers; self.level = level; self.bonus = bonus
-      self.repeatBonus = repeatBonus; self.protected = protected; self.filter = filter
+      questionsPerSeries = try count("questionsPerSeries")
+      seriesPerDay = try count("seriesPerDay")
+      self.repeatBonus = seriesPerDay == nil && repeatBonus
+      self.protected = protected; self.filter = filter
     }
 
     init(command: [String: Any]) throws {
-      guard let minutes = command["minutes"] as? Int, let numbers = command["numbers"] as? [String],
-        let level = command["level"] as? Int, let bonus = command["bonus"] as? Int,
-        let repeatBonus = command["repeat"] as? Bool, let protected = command["protected"] as? Bool
+      guard let protected = command["protected"] as? Bool
       else { throw ParentError("Réglages incomplets.") }
-      try self.init(minutes: minutes, numbers: numbers, level: level, bonus: bonus,
-        repeatBonus: repeatBonus, protected: protected)
+      try self.init(time: command, protected: protected)
     }
   }
 
@@ -214,7 +266,7 @@ struct ParentInbox: Codable {
         "canFactoryReset": $0.value.canFactoryReset,
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
         "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
-        "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
+        "settings": $0.value.settingsRow] }
   }
 
   static func pairCode(key: Data, channel: String) -> String {
@@ -350,12 +402,9 @@ struct ParentInbox: Codable {
       phones[channel] = phone
       return true
     }
-    guard let time = body["time"] as? [String: Any], let minutes = time["minutes"] as? Int,
-      let numbers = time["numbers"] as? [String], let level = time["level"] as? Int,
-      let bonus = time["bonus"] as? Int, let repeatBonus = time["repeat"] as? Bool,
+    guard let time = body["time"] as? [String: Any],
       let protected = body["protected"] as? Bool else { throw Self.invalid }
-    let settings = try DeviceSettings(minutes: minutes, numbers: numbers, level: level,
-      bonus: bonus, repeatBonus: repeatBonus, protected: protected, filter: time["filter"] as? Bool ?? false)
+    let settings = try DeviceSettings(time: time, protected: protected, filter: time["filter"] as? Bool ?? false)
     let previous = phone.updates
     if let version = body["autoUpdatesVersion"] as? Int64,
       (1...8_640_000_000_000_000).contains(version), version >= (previous?.version ?? 0),
@@ -365,13 +414,35 @@ struct ParentInbox: Codable {
     let nonce = (body["resetNonce"] as? String).flatMap {
       $0.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) == nil ? nil : $0
     }
-    let changed = phone.reportedSettings != settings || previous != phone.updates ||
+    var profiles: Profiles?
+    if let roster = body["profiles"] as? [String: Any] {
+      let data = try JSONSerialization.data(withJSONObject: roster)
+      let parsed = try JSONDecoder().decode(Profiles.self, from: data)
+      guard parsed.children.count <= 10,
+        parsed.children.allSatisfy({ $0.allowed.allSatisfy(parsed.packages.indices.contains) })
+      else { throw Self.invalid }
+      profiles = parsed
+    }
+    let changed = phone.profiles != profiles || phone.reportedSettings != settings || previous != phone.updates ||
       phone.managedTarget != nil || phone.resetNonce != nonce
     phone.resetNonce = nonce
     phone.managedTarget = nil
+    phone.profiles = profiles
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
+  }
+
+  func profilesCommand(channel: String, values: [String: Any]) throws -> (id: String, message: String) {
+    guard let phone = phones[channel], phone.platform != "ios", phone.managedTarget == nil,
+      let profiles = phone.profiles, values["revision"] as? String == profiles.revision,
+      let children = values["children"] as? [[String: Any]], children.count <= 10,
+      values["packages"] is [String] else { throw ParentError("Synchronisez les profils de cet appareil.") }
+    let message = try Self.seal(values, channel: channel, key: phone.key, purpose: "child-profiles")
+    guard message.utf8.count <= 8192 else {
+      throw ParentError("Liste trop longue. Modifiez les profils sur l’appareil.")
+    }
+    return ("ad000000000000000000000000000001", message)
   }
 
   func deviceStateRequest(channel: String) throws -> (id: String, message: String) {
