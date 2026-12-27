@@ -77,10 +77,14 @@ class FamilyPolicy(private val context: Context) {
 
     internal fun setAutomaticUpdates(rule: AutomaticUpdates) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
-        if (rule.version <= automaticUpdates.version) return@synchronized
+        val previous = automaticUpdates
+        if (rule.version <= previous.version) return@synchronized
         if (!rule.allowed && !ScreenTimeService.googleSetup) closeStoreUpdates()
-        check(settings.edit().putLong("autoUpdatesVersion", rule.version)
-            .putBoolean("autoUpdates", rule.allowed).putBoolean("aptoide", rule.aptoide).commit())
+        val edit = settings.edit().putLong("autoUpdatesVersion", rule.version)
+            .putBoolean("autoUpdates", rule.allowed).putBoolean("aptoide", rule.aptoide)
+        if (previous.aptoide != rule.aptoide) AptoideStore.recordChoice(edit, rule)
+        check(edit.commit())
+        if (previous.aptoide != rule.aptoide) AptoideStore(context.applicationContext).schedule()
     }
 
     internal fun refreshStoreUpdates() = synchronized(FamilyPolicy::class.java) {
@@ -205,6 +209,7 @@ class FamilyPolicy(private val context: Context) {
                 restoreGoogleSupervision()
                 for (name in photoPackages + systemPhotoPackages(pm)) restoreEssentialApp(name)
             }
+            AptoideStore(context.applicationContext).schedule()
         }
     }
 
@@ -296,6 +301,7 @@ class FamilyPolicy(private val context: Context) {
         closeStoreUpdates()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
+        AptoideStore(context.applicationContext).schedule()
     }
 
     // Called with the ID and package of the same freshly revalidated approval.

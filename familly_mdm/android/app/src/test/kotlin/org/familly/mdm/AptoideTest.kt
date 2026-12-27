@@ -36,6 +36,20 @@ class AptoideTest {
             assertThrows(IllegalArgumentException::class.java) { Aptoide.release(JSONObject(example).put(field, JSONObject())) }
     }
 
+    @Test fun onlyTheDedicatedStoreRequestAcceptsTheOfficialPackage() {
+        val store = JSONObject(example).put("package", Aptoide.STORE)
+        val file = store.getJSONObject("file").put("vercode", 13014)
+        val item = Aptoide.release(store, store = true)
+        assertEquals("cm.aptoide.pt", item.name)
+        assertEquals(13014L, item.code)
+        assertThrows(IllegalArgumentException::class.java) { Aptoide.release(store) }
+        assertThrows(IllegalArgumentException::class.java) { Aptoide.release(JSONObject(example), store = true) }
+        file.put("vercode", 13013)
+        assertThrows(IllegalArgumentException::class.java) { Aptoide.release(store, store = true) }
+        file.put("vercode", 13015).put("path", "https://example.com/apps/store.apk")
+        assertThrows(IllegalArgumentException::class.java) { Aptoide.release(store, store = true) }
+    }
+
     @Test fun sharingOnlyPrefillsTheSearch() {
         assertEquals("dessin", Aptoide.sharedSearch("Dessin https://dessin.fr.aptoide.com/app"))
         assertNull(Aptoide.sharedSearch("https://dessin.fr.aptoide.com.bad.site/app"))

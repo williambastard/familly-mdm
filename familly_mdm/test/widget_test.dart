@@ -139,6 +139,9 @@ class _Phone {
           'failed': false,
           'availableVersion': availableVersion,
         };
+      case 'installAptoide':
+        expect(state['admin'], isTrue);
+        state['aptoideStatus'] = 'pending';
       case 'refreshCatalog':
         state['catalog'] = {
           ..._catalog,
@@ -253,6 +256,7 @@ void main() {
       'password': _password,
       'parent': false,
       'cleanup': true,
+      'aptoide': true,
     });
     expect(find.text('Signaler les tentatives Google Play'), findsNothing);
     expect(find.text('Applications'), findsWidgets);
@@ -273,7 +277,43 @@ void main() {
     await _tap(tester, 'Nettoyer ce téléphone');
     await _create(tester);
     expect(phone.actions.single.arguments['cleanup'], isFalse);
+    expect(phone.actions.single.arguments['aptoide'], isTrue);
   });
+
+  testWidgets('Un parent peut refuser Aptoide et conserver le nettoyage', (
+    tester,
+  ) async {
+    final phone = _Phone(configured: false);
+    await phone.start(tester);
+    expect(
+      find.textContaining('installera automatiquement la boutique Aptoide'),
+      findsOneWidget,
+    );
+    await _tap(tester, 'Utiliser Aptoide');
+    await _create(tester);
+    expect(phone.actions.single.arguments['cleanup'], isTrue);
+    expect(phone.actions.single.arguments['aptoide'], isFalse);
+  });
+
+  testWidgets(
+    'Le parent peut installer la boutique pour un catalogue déjà actif',
+    (tester) async {
+      final phone = _Phone();
+      phone.state.addAll({'aptoide': true, 'aptoideStatus': 'missing'});
+      await phone.start(tester);
+      expect(find.text('Installer Aptoide'), findsNothing);
+      await _unlock(tester);
+      await _tap(tester, 'Réglages');
+      await tester.scrollUntilVisible(find.text('Installer Aptoide'), 180);
+      await _tap(tester, 'Installer Aptoide');
+      expect(phone.actions.last.method, 'installAptoide');
+      expect(find.text('Installer Aptoide'), findsNothing);
+      expect(
+        find.textContaining('Installation automatique de la boutique'),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('Les réglages signalent les restrictions Android manquantes', (
     tester,
@@ -775,6 +815,7 @@ void main() {
       expect(find.text('À qui est ce téléphone ?'), findsNothing);
       expect(find.text('Enfant'), findsNothing);
       expect(find.text('Nettoyer ce téléphone'), findsNothing);
+      expect(find.text('Utiliser Aptoide'), findsNothing);
       await _create(tester);
       expect(phone.actions.single.arguments, {
         'password': _password,
@@ -992,6 +1033,7 @@ void main() {
     expect(find.text('À qui est ce téléphone ?'), findsOneWidget);
     expect(find.text('Enfant'), findsOneWidget);
     expect(find.text('Nettoyer ce téléphone'), findsNothing);
+    expect(find.text('Utiliser Aptoide'), findsNothing);
     await _tap(tester, 'Parent');
     await _create(tester);
     expect(phone.actions.single.method, 'create');

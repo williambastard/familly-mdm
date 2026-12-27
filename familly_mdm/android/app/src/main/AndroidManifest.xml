@@ -81,6 +81,9 @@
             </intent-filter>
         </activity>
         <receiver android:name=".ArchiveResultReceiver" android:exported="false"/>
+        <service android:name=".AptoideStoreJob" android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true"/>
+        <receiver android:name=".AptoideStoreResult" android:exported="false"/>
         <receiver android:name=".InstallResultReceiver" android:exported="false"/>
         <receiver android:name=".PlayInstallGateReceiver" android:exported="false">
             <intent-filter>

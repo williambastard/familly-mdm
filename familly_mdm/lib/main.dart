@@ -1636,13 +1636,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   Widget aptoideSwitch(RowData? phone) {
     final remote = phone != null;
     final enabled = (phone ?? state)?['aptoide'] == true;
+    final status = remote || !enabled ? null : state?['aptoideStatus'];
     return SwitchListTile(
       title: const Text('Activer Aptoide'),
       value: enabled,
       subtitle: Text(
         remote && phone['autoUpdatesPending'] == true
             ? 'Synchronisation du catalogue en cours.'
-            : 'Le catalogue prépare le fichier sur l’appareil. Votre accord déclenche l’installation sur les Android compatibles de cet enfant.',
+            : switch (status) {
+                'pending' => 'Installation automatique de la boutique en attente ou en cours.',
+                'unprotected' => 'Réactivez le contrôle des installations pour installer la boutique.',
+                'installed' => 'Boutique installée. Les demandes dans Familly restent soumises à votre accord.',
+                'failed' => 'Installation impossible. Vérifiez la connexion et l’espace libre.',
+                'missing' => 'Le catalogue est actif. La boutique est absente.',
+                _ => 'Installe la boutique sur cet Android. Chaque demande nécessite votre accord.',
+              },
       ),
       onChanged: remote && !online
           ? null
@@ -2649,7 +2657,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 execute('autoUpdates', {'allowed': allowed}),
           ),
         ),
-      if (owner && !managedPlay) Panel(child: aptoideSwitch(null)),
+      if (owner && !managedPlay) ...[
+        Panel(child: aptoideSwitch(null)),
+        if (guarded &&
+            state?['aptoide'] == true &&
+            const {'failed', 'missing'}.contains(state?['aptoideStatus']))
+          OutlinedButton.icon(
+            onPressed: () => execute('installAptoide'),
+            icon: const Icon(Icons.download_rounded),
+            label: const Text('Installer Aptoide'),
+          ),
+      ],
     ],
     if (canCheckUpdates)
       AppUpdatePanel(
@@ -2804,19 +2822,30 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   state?['deviceUnlockAvailable'] == true
               ? () => execute('unlockDevice')
               : null,
-          onSubmit: (password, parent, cleanup, {required createFamily}) {
-            final args = <String, Object?>{
-              'password': password,
-              if (!configured) 'parent': parent,
-              if (!configured && owner) 'cleanup': cleanup,
-              if (!configured && owner && supportsFamily) 'deferFinish': true,
-            };
-            if (!configured && supportsFamily) {
-              setupFamily(creation: args, create: createFamily);
-            } else {
-              execute(configured ? 'unlock' : 'create', args);
-            }
-          },
+          onSubmit:
+              (
+                password,
+                parent,
+                cleanup, {
+                required createFamily,
+                required aptoide,
+              }) {
+                final args = <String, Object?>{
+                  'password': password,
+                  if (!configured) 'parent': parent,
+                  if (!configured && owner) ...{
+                    'cleanup': cleanup,
+                    'aptoide': aptoide,
+                  },
+                  if (!configured && owner && supportsFamily)
+                    'deferFinish': true,
+                };
+                if (!configured && supportsFamily) {
+                  setupFamily(creation: args, create: createFamily);
+                } else {
+                  execute(configured ? 'unlock' : 'create', args);
+                }
+              },
         ),
         if (login && !parent && !setupPending)
           TextButton(

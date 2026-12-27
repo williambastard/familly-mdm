@@ -89,12 +89,12 @@ internal class InitialCleanup(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    fun run() = synchronized(InitialCleanup::class.java) {
+    fun run(keepAptoide: Boolean) = synchronized(InitialCleanup::class.java) {
         if (results.contains(STARTED) || !dpm.isDeviceOwnerApp(context.packageName) ||
             !AdminAuth(context).configured) return@synchronized
 
         try {
-            val keep = essentialPackages()
+            val keep = if (keepAptoide) essentialPackages() + Aptoide.STORE else essentialPackages()
             val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val visible = pm.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName }.toSet()
             val plan = pm.getInstalledPackages(0).mapNotNull { pkg ->

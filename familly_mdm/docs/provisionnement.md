@@ -8,6 +8,8 @@ Familly MDM a besoin du rôle Android *Device Owner* pour administrer tout le t�
 
 **Attention à la création du compte.** Le nettoyage initial est activé par défaut sur un appareil entièrement géré. Il désinstalle les applications utilisateur non indispensables avec leurs données et masque certaines applications système. Le Play Store, les galeries et les appareils photo reconnus restent installés. Décochez **Nettoyer ce téléphone** avant de créer le compte pour conserver les applications. Consultez les [réglages du téléphone de l’enfant](../README.md#préparer-le-téléphone-de-lenfant).
 
+**Utiliser Aptoide** est également activé par défaut. Ce choix indépendant du nettoyage autorise l’installation automatique de la boutique sur l’Android enfant après création du compte. Décochez-le si vous ne la souhaitez pas. Chaque application demandée dans Familly nécessite ensuite une décision du parent. Voir [Demandes Aptoide](../README.md#demandes-aptoide-et-notifications).
+
 Avant de configurer l’enfant, créez la famille sur le premier téléphone parent et préparez le [code Famille](../README.md#code-famille-et-groupes-enfants). Le QR d’inscription Android installe le gestionnaire. Le code Famille sert ensuite à associer l’appareil au groupe de l’enfant.
 
 ## Utiliser un QR au premier démarrage

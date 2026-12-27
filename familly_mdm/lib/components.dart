@@ -330,6 +330,7 @@ class EntryForm extends StatefulWidget {
     bool parent,
     bool cleanup, {
     required bool createFamily,
+    required bool aptoide,
   })
   onSubmit;
   @override
@@ -345,6 +346,7 @@ class _EntryFormState extends State<EntryForm> {
       widget.parentOnly || (chooseRole && widget.parentChoice == true);
   bool get canCreateFamily => widget.familySetup && asParent;
   bool cleanup = true;
+  bool aptoide = true;
   bool obscure = true;
   String? error;
 
@@ -380,6 +382,7 @@ class _EntryFormState extends State<EntryForm> {
         asParent,
         cleanup,
         createFamily: createFamily,
+        aptoide: aptoide,
       );
     }
   }
@@ -452,6 +455,16 @@ class _EntryFormState extends State<EntryForm> {
             ),
             value: cleanup,
             onChanged: (v) => setState(() => cleanup = v),
+          ),
+        ),
+        Panel(
+          child: SwitchListTile(
+            title: const Text('Utiliser Aptoide'),
+            subtitle: const Text(
+              'Familly installera automatiquement la boutique Aptoide sur ce téléphone. Chaque application demandée par l’enfant nécessitera votre accord.',
+            ),
+            value: aptoide,
+            onChanged: (value) => setState(() => aptoide = value),
           ),
         ),
         const Text(

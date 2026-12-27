@@ -4,7 +4,7 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 
 **Sauvegardez vos données avant la création du compte sur un téléphone entièrement géré.** L’option **Nettoyer ce téléphone** est cochée par défaut. Elle désinstalle les applications utilisateur avec leurs données. Décochez-la avant de créer le compte si vous souhaitez les garder.
 
-**Essayez d’abord le projet sur un émulateur dédié.** Sur les Android entièrement gérés par Familly, le parent peut activer [le catalogue Aptoide](#demandes-aptoide-et-notifications). L’enfant choisit une application dans Familly. L’accord du parent lance son installation automatique sur les Android compatibles indiqués pour cet enfant.
+**Essayez d’abord le projet sur un émulateur dédié.** Sur un nouvel Android entièrement géré, **Utiliser Aptoide** est coché par défaut, indépendamment du nettoyage. En confirmant ce choix, le parent autorise Familly à [installer la boutique et activer son catalogue](#demandes-aptoide-et-notifications). L’enfant choisit une application dans Familly. L’accord du parent lance son installation automatique sur les Android compatibles indiqués pour cet enfant.
 
 ## Choisir le mode de gestion
 
@@ -234,7 +234,7 @@ flutter build apk --debug
 La commande de compilation produit `build/app/outputs/flutter-apk/app-debug.apk`.
 
 1. Installez Familly MDM et attribuez le rôle de propriétaire comme indiqué dans [le guide](docs/provisionnement.md#tester-après-installation-sur-un-émulateur). Utilisez uniquement un émulateur de test pour cette manipulation.
-2. Créez le compte administrateur. Dans **Réglages**, activez **Contrôler les installations** et **Activer Aptoide**. Verrouillez la session avec le cadenas.
+2. Laissez **Utiliser Aptoide** actif et créez le compte administrateur. Dans **Réglages**, vérifiez que le contrôle des installations est actif et que la boutique est installée. Verrouillez la session avec le cadenas.
 3. Touchez **Demander une application**. Recherchez une application gratuite que vous connaissez, vérifiez le paquet et la version, puis touchez **Demander**. Vérifiez que la demande apparaît en attente et que l’application est absente.
 4. Sur le même appareil, ouvrez **Espace parent**, saisissez le mot de passe et refusez la demande. Vérifiez son statut puis refaites une demande et autorisez-la. L’historique distingue le résultat de l’installation de la décision.
 5. Pour tester la distribution à distance, inscrivez deux Android entièrement gérés dans le même groupe enfant. Depuis l’un d’eux, demandez une autre application. Acceptez depuis l’application parent après avoir vérifié les deux noms et comparez la version installée sur chaque Android.
@@ -271,14 +271,18 @@ Sur l’iPhone, touchez **Demandes** pour relire la liste de tous les téléphon
 
 ## Demandes Aptoide et notifications
 
-1. **Sur le téléphone parent**, ouvrez **Téléphones**. Pour chaque Android depuis lequel l’enfant pourra demander des applications, activez **Contrôler les installations** et **Activer Aptoide**. Le catalogue est désactivé par défaut. Ce réglage existe aussi dans **Espace parent → Réglages** sur l’Android géré. Pour la validation à distance et la distribution aux autres appareils, associez les appareils au même [relais familial](relay/README.md#archives-android).
+1. **Lors de la configuration de l’Android enfant**, confirmez ou décochez **Utiliser Aptoide** avant de créer le compte. Si vous acceptez, Familly conserve la boutique lors du nettoyage ou l’installe automatiquement dès que le réseau et le contrôle des installations sont disponibles. Ce choix fonctionne aussi si vous désactivez **Nettoyer ce téléphone**. Pour la validation à distance et la distribution aux autres appareils, associez les appareils au même [relais familial](relay/README.md#archives-android).
 2. **Sur l’Android de l’enfant**, touchez **Demander une application**. Recherchez un nom ou un paquet dans le catalogue intégré. Le partage d’un lien Aptoide peut préremplir cette recherche. Vérifiez le nom du paquet et la version, puis touchez **Demander**. Gardez Familly ouvert pendant le téléchargement et la vérification.
 3. **Dans Demandes sur le téléphone parent**, vérifiez le paquet, la version et les appareils indiqués. Confirmez **Autoriser** uniquement si vous avez le droit de copier l’application sur ces appareils. Le téléphone demandeur lance l’installation dès réception de la décision. **Refuser** supprime le fichier préparé dès réception du refus.
 4. **Dans Historique**, vérifiez l’état de l’installation et de la sauvegarde sur chaque appareil. Un accord enregistré par le parent ne suffit pas à confirmer la réussite de l’installation sur Android. La connexion, la place disponible, le temps d’écran et la compatibilité peuvent retarder ou empêcher l’installation.
 
+**Après la configuration**, ouvrez **Téléphones → Activer Aptoide** dans l’application parent ou **Espace parent → Réglages** sur l’Android géré. L’activation déclenche l’installation sur cet Android uniquement. Une mise à jour de Familly conserve les choix antérieurs. Si le catalogue était déjà actif sans la boutique ou si le téléchargement a échoué, touchez **Installer Aptoide** dans les réglages parent de l’Android enfant. La désactivation arrête les nouvelles demandes via le catalogue et laisse la boutique déjà installée sur le téléphone.
+
+Familly vérifie le paquet `cm.aptoide.pt`, la version et [l’empreinte du certificat publié par Aptoide](https://aptoide.com/.well-known/assetlinks.json) avant de soumettre l’APK de la boutique à Android. L’état est visible dans **Espace parent → Réglages**. L’autorisation concerne uniquement la boutique. L’enfant continue de demander ses applications dans Familly et le blocage des sources inconnues reste actif.
+
 Familly interroge directement [Aptoide](https://en.aptoide.com/) en HTTPS. Aptoide reçoit les recherches et les téléchargements. Le catalogue retient les applications gratuites du magasin `apps` marquées `TRUSTED`, disponibles en un seul APK de 200 Mio maximum. Les lots AAB, les fichiers OBB, les APK fractionnés et certaines variantes matérielles sont exclus. Un résultat peut encore être écarté à la vérification de sa compatibilité. Le classement du catalogue et les contrôles du fichier ne garantissent pas la qualité de l’application.
 
-Le téléphone demandeur conserve le fichier en espace privé avant l’accord. Il vérifie le paquet, la version, le certificat annoncé et la compatibilité. La demande contient les métadonnées et les empreintes SHA-256 du fichier et du certificat. Seul l’accord sur cette demande peut lancer son installation. Le catalogue ne nécessite ni navigateur, ni installation de la boutique Aptoide, ni service d’accessibilité.
+Le téléphone demandeur conserve le fichier en espace privé avant l’accord. Il vérifie le paquet, la version, le certificat annoncé et la compatibilité. La demande contient les métadonnées et les empreintes SHA-256 du fichier et du certificat. Seul l’accord sur cette demande peut lancer son installation. Les demandes passent par le catalogue intégré, sans navigateur ni service d’accessibilité.
 
 ### Sauvegarde et réinstallation
 

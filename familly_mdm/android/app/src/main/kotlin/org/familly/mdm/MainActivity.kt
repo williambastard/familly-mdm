@@ -670,6 +670,8 @@ class MainActivity : FlutterActivity() {
             "pushStatus" to if (admin && parent) remote.push.status else "",
             "parentOnly" to BuildConfig.PARENT_ONLY,
             "aptoide" to (!parent && policy.owner && !managedPlay && policy.automaticUpdates.aptoide),
+            "aptoideStatus" to if (admin && policy.owner && policy.automaticUpdates.aptoide)
+                AptoideStore(applicationContext).status() else "",
             "aptoideShare" to if (!admin && policy.guarded && !managedPlay) sharedAptoide else "",
             "managedPlay" to managedPlay,
             "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
@@ -709,8 +711,11 @@ class MainActivity : FlutterActivity() {
                 auth.create(string("password")) { saveRole(asParent, deferred) }
                 ScreenTimeService.refresh(this)
                 ExerciseUpdates.refreshIfDue(this)
-                if (policy.owner && call.argument<Boolean>("cleanup") != false) {
-                    InitialCleanup(applicationContext).run()
+                if (policy.owner && !asParent && !BuildConfig.PARENT_ONLY) {
+                    // Only the explicit choice submitted with the new account authorizes the store.
+                    val aptoide = call.argument<Boolean>("aptoide") == true && !ManagedPlay.enabled(this)
+                    if (call.argument<Boolean>("cleanup") != false) InitialCleanup(applicationContext).run(aptoide)
+                    policy.setAutomaticUpdates(policy.automaticUpdates.withAptoide(aptoide))
                 }
                 return if (provisioning && !deferred) FinishProvisioning else Unit
             }
@@ -937,6 +942,7 @@ class MainActivity : FlutterActivity() {
                 }
                 installer.decide(id, bool("approve"))
             }
+            "installAptoide" -> AptoideStore(applicationContext).requestAgain()
             "aptoide" -> {
                 check(policy.owner && !ManagedPlay.enabled(this))
                 policy.setAutomaticUpdates(policy.automaticUpdates.withAptoide(bool("allowed")))

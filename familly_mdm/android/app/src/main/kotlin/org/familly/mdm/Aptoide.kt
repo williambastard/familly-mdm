@@ -19,6 +19,10 @@ internal data class AptoideRelease(
 }
 
 internal object Aptoide {
+    const val STORE = "cm.aptoide.pt"
+    // The current signing certificate published at https://aptoide.com/.well-known/assetlinks.json.
+    // The catalogue is not a source of trust for installation of the store itself.
+    const val STORE_SIGNER = "73534d45c1345a4783c7eff2cf6038551ab5fdf09673f32c68c3b0864baa80e4"
     val network = Executors.newSingleThreadExecutor()
     private val catalog = UpdateServer("https://ws75.aptoide.com")
     private val pool = UpdateServer("https://pool.apk.aptoide.com")
@@ -26,7 +30,7 @@ internal object Aptoide {
     private val path = Regex("/apps/[a-zA-Z0-9_+.-]+[.]apk")
     private val controls = Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]")
     private val excluded = photoPackages + GoogleSupervision.packages + setOf(GoogleSupervision.SERVICES, PlayStore.STORE,
-        "com.google.android.apps.work.clouddpc", "org.familly.mdm.parent", "cm.aptoide.pt")
+        "com.google.android.apps.work.clouddpc", "org.familly.mdm.parent")
     const val LIMIT = 200L * 1024 * 1024
 
     // A shared link only prefills a search. Never load a URL from a share intent.
@@ -50,12 +54,15 @@ internal object Aptoide {
         }
     }
 
-    fun release(data: JSONObject): AptoideRelease {
+    fun release(data: JSONObject, store: Boolean = false): AptoideRelease {
         val id = data.getLong("id")
         val name = data.getString("package")
+        require((name == STORE) == store)
         val file = data.getJSONObject("file")
         val size = file.getLong("filesize")
         val code = file.getLong("vercode")
+        // Reject rollback to an older store binary, even with a valid publisher signature.
+        if (store) require(code >= 13014)
         val link = URI(file.getString("path"))
         val cert = file.getJSONObject("signature").getString("sha1").replace(":", "").lowercase()
         require(id > 0 && code > 0 && size in 1..LIMIT && PlayStore.validPackage(name) && name !in excluded &&
@@ -68,6 +75,17 @@ internal object Aptoide {
         fun safe(value: String) = value.replace(controls, "").trim().take(80)
         return AptoideRelease(id, name, safe(data.getString("name")).ifBlank { name },
             safe(file.getString("vername")).ifBlank { code.toString() }, code, size, link.rawPath, cert)
+    }
+
+    fun downloadStore(context: Context, apk: File, allowed: () -> Boolean): ArchiveRelease {
+        val data = get("app/getMeta/package_name=$STORE/store_name=apps").getJSONObject("data")
+        val item = release(data, store = true)
+        check(context.cacheDir.usableSpace > 2 * item.size + 32L * 1024 * 1024)
+        check(allowed())
+        apk.outputStream().buffered().use { pool.get(item.path, item.size, it) }
+        check(allowed() && apk.length() == item.size)
+        // ArchiveInstaller verifies the actual APK against all three pinned fields before opening a session.
+        return ArchiveRelease(STORE, item.code, STORE_SIGNER, listOf(apk))
     }
 
     fun search(query: String): List<Map<String, Any>> {
