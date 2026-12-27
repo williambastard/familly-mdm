@@ -378,6 +378,8 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.request("PUT", parent, data={})[0], 405)
             self.assertEqual(self.request(path=parent + "/bad")[0], 404)
             initial = self.request(path=parent)[1]
+            self.assertEqual(initial["serverTime"], int(now * 1000))
+            self.assertGreaterEqual(initial["waitedMs"], 0)
             self.assertEqual(initial["budgets"][FIRST]["running"], [])
             waiting = threading.Event()
             wait = registry.time_changed.wait
@@ -422,7 +424,10 @@ class FamilyTest(unittest.TestCase):
             command = {"child": FIRST, "version": 1, "renewAt": tablet["renewAt"]}
             self.assertEqual(self.request("PUT", FAMILY + "/time-reset", data=command)[0], 204)
             self.assertNotEqual(self.request(path=child + "/" + watch, auth=devices[1])[1]["revision"], watch)
-            self.assertEqual(self.request(path=parent)[1], initial)
+            reset = self.request(path=parent)[1]
+            self.assertEqual(reset["revision"], initial["revision"])
+            self.assertEqual(reset["budgets"], initial["budgets"])
+            self.assertEqual(reset["serverTime"], int(clock.return_value * 1000))
             reserve(0)
             self.assertEqual(self.request("PUT", ROSTER, data=UPDATE)[0], 204)
             self.assertEqual(self.request(path=child, auth=devices[0])[0], 404)
@@ -436,6 +441,31 @@ class FamilyTest(unittest.TestCase):
             for key, child in zip(keys, [FIRST, FIRST, SECOND])}
         self.assertEqual(self.request("PUT", data={**CREATE, "appSync": grants})[0], 201)
         return ["FamillyApps " + key for key in keys]
+
+    def test_live_clock_wakes_at_punishment_end_without_a_write(self):
+        registry = self.server.boxes.families
+        now = families.datetime(2027, 1, 4, 12, tzinfo=families.ZONE).timestamp()
+        with patch.object(self.server.boxes, "clock", return_value=now) as clock, \
+                patch.object(registry, "clock", clock):
+            phone, _, _ = self.punishment_family()
+            self.assertEqual(self.request("PUT", FAMILY + "/punishment",
+                data={"child": FIRST, "version": 1, "minutes": 1})[0], 204)
+            path = FAMILY + "/time-live"
+            session = self.request(path=path)[1]["budgets"][FIRST]["punishment"]["id"]
+            self.assertEqual(self.request("PUT", families.TIME_ROUTE, phone,
+                {"answer": {"session": session, "index": 0, "correct": False}})[0], 200)
+            before = self.request(path=path)[1]
+            clock.return_value += 119.5
+            self.assertEqual(self.request(path=path)[1]["revision"], before["revision"])
+
+            def wait(delay):
+                self.assertLessEqual(delay, 1)
+                clock.return_value += delay
+
+            with patch.object(registry.time_changed, "wait", side_effect=wait):
+                after = self.request(path=path + "/" + before["revision"])[1]
+            self.assertNotEqual(before["revision"], after["revision"])
+            self.assertNotIn("punishment", after["budgets"][FIRST])
 
     def test_punishment_is_per_child_and_only_a_parent_can_start_or_cancel(self):
         phone, tablet, sibling = self.punishment_family()

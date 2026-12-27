@@ -463,6 +463,7 @@ class FamilyAccount {
     this.roster, [
     this.pending = const [],
     this.budgets = const {},
+    this.clock,
   ]);
   factory FamilyAccount.read(String json) {
     final data = jsonDecode(json) as FamilyJson;
@@ -479,6 +480,7 @@ class FamilyAccount {
   final List<FamilyJoin> pending;
   // Live relay balances are never written back with a roster edit.
   final Map<String, FamilyJson> budgets;
+  final FamilyClock? clock;
   String get server => _data['server'];
   String get name => _data['name'];
   String get code => _data['code'];
@@ -525,11 +527,27 @@ Map<String, FamilyJson> _readBudgets(Map data) {
   return budgets;
 }
 
+// Count from the relay's sample even if the parent's wall clock is wrong.
+// Only the network round trip contributes to latency, never the long poll.
+class FamilyClock {
+  FamilyClock(FamilyJson result, {int roundTripMs = 0})
+    : serverTime = result['serverTime'] as int? ?? DateTime.now().millisecondsSinceEpoch,
+      transit = result['serverTime'] == null
+          ? 0
+          : max(0, roundTripMs - max(0, result['waitedMs'] as int? ?? 0)) ~/ 2;
+
+  final int serverTime;
+  final int transit;
+  final _age = Stopwatch()..start();
+  int get elapsed => transit + _age.elapsedMilliseconds;
+}
+
 // Kept outside FamilyAccount so an update never replaces an account being
 // edited, writes the encrypted roster or restarts a countdown on a rebuild.
 class FamilyTime {
-  FamilyTime.read(FamilyJson result)
-    : revision = result['revision'] as String,
+  FamilyTime.read(FamilyJson result, {int roundTripMs = 0})
+    : clock = FamilyClock(result, roundTripMs: roundTripMs),
+      revision = result['revision'] as String,
       version = result['version'] as int,
       budgets = _readBudgets(result['budgets'] as Map) {
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(revision) ||
@@ -556,7 +574,7 @@ class FamilyTime {
   final String revision;
   final int version;
   final Map<String, FamilyJson> budgets;
-  final age = Stopwatch()..start();
+  final FamilyClock clock;
 }
 
 class FamilyJoin {
@@ -988,7 +1006,9 @@ class FamilyApi {
       return FamilyAccount._(result, null);
     }
     if (!current.parent || !current.approved) return current;
+    final request = Stopwatch()..start();
     final result = await _call(master: current._master);
+    final clock = FamilyClock(result, roundTripMs: request.elapsedMilliseconds);
     final version = result['version'] as int;
     if (version < (current.roster?.version ?? 0)) throw const FormatException();
     final roster = version == current.roster?.version
@@ -1025,6 +1045,7 @@ class FamilyApi {
       roster,
       pending,
       _readBudgets(result['budgets'] as Map? ?? {}),
+      clock,
     );
   }
 
@@ -1038,12 +1059,12 @@ class FamilyApi {
     if (revision != null && !RegExp(r'^[0-9a-f]{64}$').hasMatch(revision)) {
       throw const FormatException();
     }
-    return FamilyTime.read(
-      await _call(
-        master: current._master,
-        path: revision == null ? '/time-live' : '/time-live/$revision',
-      ),
+    final request = Stopwatch()..start();
+    final result = await _call(
+      master: current._master,
+      path: revision == null ? '/time-live' : '/time-live/$revision',
     );
+    return FamilyTime.read(result, roundTripMs: request.elapsedMilliseconds);
   }
 
   Future<void> setPunishment(
@@ -1134,7 +1155,7 @@ class FamilyApi {
     return FamilyAccount._(current._data, roster, current.pending, {
       ...current.budgets,
       child: {...balance, 'charged': 0}..remove('running'),
-    });
+    }, current.clock);
   }
 
   Future<FamilyAccount> edit(

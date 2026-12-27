@@ -667,7 +667,9 @@ extension _FamilyManagement on _FamilyHomeState {
         ],
         plan: r.plans[profile.key],
         balance: liveTime?.budgets[profile.key] ?? family?.budgets[profile.key],
-        age: liveTime?.age,
+        clock: liveTime?.budgets[profile.key] != null
+            ? liveTime!.clock
+            : family?.clock,
         disconnected: timeDisconnected,
         appCount: r.allowed[profile.key]?.length,
         onEdit: () => editProfile(profile.key),

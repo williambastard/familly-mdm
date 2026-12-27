@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' show max;
 
 import 'package:flutter/services.dart';
@@ -6,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'child_plan.dart';
 import 'components.dart';
+import 'countdown.dart';
 import 'family.dart';
 import 'punishment.dart';
 import 'requests.dart';
@@ -44,7 +44,7 @@ class FamilyChildCard extends StatelessWidget {
     required this.devices,
     required this.plan,
     required this.balance,
-    this.age,
+    this.clock,
     this.disconnected = false,
     required this.appCount,
     this.hasCode = false,
@@ -60,7 +60,7 @@ class FamilyChildCard extends StatelessWidget {
   final List<String> devices;
   final ChildPlan? plan;
   final FamilyJson? balance;
-  final Stopwatch? age;
+  final FamilyClock? clock;
   final bool disconnected;
   final int? appCount;
   final bool hasCode;
@@ -192,7 +192,7 @@ class FamilyChildCard extends StatelessWidget {
                           limit: limit,
                           balance: live,
                           accent: accent,
-                          age: age,
+                          clock: clock,
                           disconnected: disconnected,
                         )
                       else
@@ -253,7 +253,11 @@ class FamilyChildCard extends StatelessWidget {
                 ),
                 subtitle: punishment == null
                     ? const Text('Une question par minute choisie')
-                    : PunishmentStatus.parent(punishment, offline: disconnected),
+                    : PunishmentStatus.parent(
+                        punishment,
+                        offline: disconnected,
+                        clock: clock,
+                      ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onPunishment,
               ),
@@ -276,14 +280,14 @@ class _BalanceDisplay extends StatefulWidget {
     required this.limit,
     required this.balance,
     required this.accent,
-    required this.age,
+    required this.clock,
     required this.disconnected,
   });
 
   final int limit;
   final FamilyJson? balance;
   final Color accent;
-  final Stopwatch? age;
+  final FamilyClock? clock;
   final bool disconnected;
 
   @override
@@ -291,8 +295,7 @@ class _BalanceDisplay extends StatefulWidget {
 }
 
 class _BalanceDisplayState extends State<_BalanceDisplay> {
-  Timer? ticker;
-  int elapsed = 0;
+  final ticker = CountdownTicker();
   List<int> get running =>
       (widget.balance?['running'] as List?)?.cast<int>() ?? const [];
 
@@ -305,35 +308,37 @@ class _BalanceDisplayState extends State<_BalanceDisplay> {
   @override
   void didUpdateWidget(_BalanceDisplay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.balance != oldWidget.balance || widget.age != oldWidget.age) {
+    if (widget.balance != oldWidget.balance || widget.clock != oldWidget.clock) {
       restart();
     }
   }
 
   void restart() {
-    ticker?.cancel();
-    final start = widget.age?.elapsedMilliseconds ?? 0;
-    elapsed = start;
-    if (!running.any((ms) => ms > start)) return;
-    ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
-      setState(() {
-        elapsed = max(
-          start + timer.tick * 1000,
-          widget.age?.elapsedMilliseconds ?? 0,
-        );
-      });
-      if (!running.any((ms) => ms > elapsed)) timer.cancel();
-    });
+    ticker.start(
+      initial: widget.clock?.elapsed ?? 0,
+      nextDelay: (elapsed) {
+        final active = running.where((ms) => ms > elapsed);
+        if (active.isEmpty) return null;
+        final reserved = active.fold<int>(0, (sum, ms) => sum + ms - elapsed);
+        final used = (widget.balance!['charged'] as int) - reserved;
+        final count = active.length;
+        final untilSecond = (1000 - used % 1000 + count - 1) ~/ count;
+        final expiry = active.reduce((a, b) => a < b ? a : b) - elapsed;
+        return expiry < untilSecond ? expiry : untilSecond;
+      },
+      redraw: () => setState(() {}),
+    );
   }
 
   @override
   void dispose() {
-    ticker?.cancel();
+    ticker.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final elapsed = ticker.elapsed;
     final limit = widget.limit;
     final spent = widget.balance?['charged'] as int?;
     final active = running.where((ms) => ms > elapsed);

@@ -1,10 +1,11 @@
-import 'dart:async';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'countdown.dart';
+import 'family.dart' show FamilyClock;
 import 'requests.dart';
 
 class PunishmentDialog extends StatefulWidget {
@@ -133,9 +134,15 @@ String _clock(int ms) {
 /// question and releases all screens together when both conditions are met.
 class PunishmentStatus extends StatefulWidget {
   const PunishmentStatus(this.state, {super.key, required this.offline})
-    : parent = false;
-  const PunishmentStatus.parent(this.state, {super.key, required this.offline})
-    : parent = true;
+    : parent = false,
+      clock = null;
+  const PunishmentStatus.parent(
+    this.state, {
+    super.key,
+    required this.offline,
+    this.clock,
+  }) : parent = true;
+  final FamilyClock? clock;
   final RowData state;
   final bool offline;
   final bool parent;
@@ -145,8 +152,10 @@ class PunishmentStatus extends StatefulWidget {
 }
 
 class _PunishmentStatusState extends State<PunishmentStatus> {
-  late Timer timer;
-  int tick = 0;
+  static const period = 15 * 60000;
+  final ticker = CountdownTicker();
+  late int remaining;
+  late int sinceStart;
 
   @override
   void initState() {
@@ -155,24 +164,41 @@ class _PunishmentStatusState extends State<PunishmentStatus> {
   }
 
   void start() {
-    tick = 0;
-    timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      setState(() => tick = t.tick * 1000);
-    });
+    final state = widget.state;
+    if (widget.parent) {
+      final now = widget.clock?.serverTime ?? DateTime.now().millisecondsSinceEpoch;
+      remaining = (state['deadline'] as int) - now;
+      sinceStart = now - (state['started'] as int);
+    } else {
+      remaining = state['remaining'] as int;
+      sinceStart = state['elapsed'] as int;
+    }
+    final waiting = state['answered'] == state['total'];
+    ticker.start(
+      initial: widget.clock?.elapsed ?? sampleAge(state['sampledAt']),
+      nextDelay: (tick) {
+        final left = remaining - tick;
+        if (waiting && left <= 0) return null;
+        final untilPeriod = period - (sinceStart + tick) % period;
+        final next = left > 0 ? nextSecond(left) : untilPeriod;
+        if (waiting) return next;
+        return min(next, widget.parent ? untilPeriod : nextSecond(untilPeriod));
+      },
+      redraw: () => setState(() {}),
+    );
   }
 
   @override
   void didUpdateWidget(PunishmentStatus oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.state != oldWidget.state) {
-      timer.cancel();
+    if (widget.state != oldWidget.state || widget.clock != oldWidget.clock) {
       start();
     }
   }
 
   @override
   void dispose() {
-    timer.cancel();
+    ticker.cancel();
     super.dispose();
   }
 
@@ -183,26 +209,23 @@ class _PunishmentStatusState extends State<PunishmentStatus> {
     final answered = state['answered'] as int;
     final confirmed = state['total'] as int;
     final waiting = answered == confirmed;
+    final left = remaining - ticker.elapsed;
+    final elapsed = sinceStart + ticker.elapsed;
+    final total = waiting
+        ? confirmed
+        : max(confirmed, initial + elapsed ~/ period * 10);
     if (widget.parent) {
-      final ms =
-          (state['deadline'] as int) - DateTime.now().millisecondsSinceEpoch;
       final status = widget.offline
           ? 'En attente du relais'
-          : ms > 0
-          ? _clock(ms)
+          : left > 0
+          ? _clock(left)
           : waiting
           ? 'Vérification en cours'
           : 'Temps écoulé';
       return Text(
-        '$answered / $confirmed questions · $status\nArrêter la punition',
+        '$answered / $total questions · $status\nArrêter la punition',
       );
     }
-    final left = (state['remaining'] as int) - tick;
-    final elapsed = (state['elapsed'] as int) + tick;
-    const period = 15 * 60000;
-    final total = waiting
-        ? confirmed
-        : max(confirmed, initial + elapsed ~/ period * 10);
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

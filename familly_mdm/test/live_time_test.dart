@@ -208,7 +208,7 @@ void main() {
   testWidgets(
     'Deux écrans décomptent deux secondes puis chacun s’arrête à sa réserve',
     (tester) async {
-      final age = Stopwatch();
+      final clock = FamilyClock({});
       Future<void> show(FamilyJson balance) => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -219,7 +219,7 @@ void main() {
                   devices: const ['Tablette', 'Téléphone'],
                   plan: ChildPlan.standard(),
                   balance: balance,
-                  age: age,
+                  clock: clock,
                   appCount: null,
                   onEdit: () {},
                   onPlan: () {},

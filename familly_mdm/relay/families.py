@@ -334,7 +334,7 @@ class Registry:
         if family and auth[1] != "FamillyParent":
             return 403, None
         credential = _digest(auth[2] if family else auth[1])
-        deadline = monotonic() + LIVE_WAIT
+        started = monotonic()
         if not self.time_slots.acquire(blocking=False):
             return 429, None
         try:
@@ -351,11 +351,17 @@ class Registry:
                             return (409 if rows else 404), None
                         revision, _ = self._member_time(credential.hex(), rows[0], now)
                         result = {"revision": revision}
-                    delay = deadline - monotonic()
+                    elapsed = monotonic() - started
+                    delay = LIVE_WAIT - elapsed
                     if previous != result["revision"] or delay <= 0:
+                        if family:
+                            # Sample time and long-poll duration are transport metadata.
+                            # Including either in the revision would cause a busy loop.
+                            result.update(serverTime=int(now * 1000), waitedMs=int(elapsed * 1000))
                         return 200, result
-                    # Check and wait under the same lock as the SQLite writes.
-                    self.time_changed.wait(delay)
+                    # Midnight, a lease expiry and the end of a punishment can
+                    # change the revision without a write. Keep the socket open.
+                    self.time_changed.wait(min(delay, 1.0))
                 return 503, None
         finally:
             self.time_slots.release()
@@ -525,6 +531,7 @@ class Registry:
                         "minutes": limit, "charged": charged, "renewAt": renewal}
                     punishment = self._punishment(family, plan["id"], now)
                     if punishment:
+                        result["serverTime"] = int(now * 1000)
                         result["budgets"][plan["id"]]["punishment"] = punishment
                 result.update(roster=row[4], version=row[5], pending=[
                     {"id": key, "payload": payload}
