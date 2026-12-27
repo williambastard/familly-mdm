@@ -166,7 +166,8 @@ class _PunishmentStatusState extends State<PunishmentStatus> {
   void start() {
     final state = widget.state;
     if (widget.parent) {
-      final now = widget.clock?.serverTime ?? DateTime.now().millisecondsSinceEpoch;
+      final now =
+          widget.clock?.serverTime ?? DateTime.now().millisecondsSinceEpoch;
       remaining = (state['deadline'] as int) - now;
       sinceStart = now - (state['started'] as int);
     } else {

@@ -16,6 +16,21 @@ class ChildPlanTest {
     private val name = "org.test.game"
     private val example = SharedBalance(child, lease, 30_000, 120_000, 2, 200_000)
 
+    @Test fun peerTimeAdvancesDuringLocalPauseAndOnlyFromTheRelaysSample() {
+        val group = example.copy(remaining = 70_000, peers = listOf(20_000, 5_000))
+        val meter = SharedMeter(group)
+        meter.tick(1000, 1000, false)
+        meter.tick(3500, 3500, true)
+        assertEquals(90_000L, meter.balance!!.estimatedRemaining)
+        assertEquals(0L, meter.billed)
+        meter.tick(5500, 5500, true)
+        meter.accept(group, 0, 5500, transit = 250)
+        assertEquals(28_000L, meter.balance!!.credit)
+        assertEquals(listOf(19_750L, 4_750L), meter.balance!!.peers)
+        meter.tick(6500, 6500, false)
+        assertEquals(27_000L, meter.request().getLong("unused"))
+    }
+
     @Test fun simultaneousScreensReduceTheDisplayButCannotSpendEachOthersCredit() {
         val group = example.copy(remaining = 70_000, peers = listOf(20_000, 5_000))
         val meter = SharedMeter(group)

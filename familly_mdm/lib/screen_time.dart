@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' show min;
 
 import 'package:flutter/services.dart';
@@ -6,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'bonus_exercise.dart';
 import 'components.dart';
+import 'countdown.dart';
 import 'kid_art.dart';
 import 'punishment.dart';
 import 'requests.dart';
@@ -70,10 +70,8 @@ class LocalTimeLabel extends StatefulWidget {
 }
 
 class _LocalTimeLabelState extends State<LocalTimeLabel> {
-  Timer? ticker;
-  int get age =>
-      widget.now().millisecondsSinceEpoch -
-      (widget.sample['sampledAt'] as int);
+  final ticker = CountdownTicker();
+  int get age => ticker.elapsed;
   bool get recent => age >= -10000 && age < 60000;
 
   @override
@@ -85,28 +83,36 @@ class _LocalTimeLabelState extends State<LocalTimeLabel> {
   @override
   void didUpdateWidget(LocalTimeLabel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.sample['sampledAt'] != oldWidget.sample['sampledAt']) restart();
+    if (widget.sample['sampledAt'] != oldWidget.sample['sampledAt'] ||
+        widget.sample['counting'] != oldWidget.sample['counting'] ||
+        widget.sample['remaining'] != oldWidget.sample['remaining']) {
+      restart();
+    }
   }
 
   void restart() {
-    ticker?.cancel();
-    if (!recent) return;
-    if (widget.sample['counting'] == true) {
-      ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
-        if (!recent) timer.cancel();
-        setState(() {});
-      });
-    } else {
-      ticker = Timer(
-        Duration(milliseconds: 60000 - age),
-        () => setState(() {}),
-      );
-    }
+    final sample = widget.sample;
+    ticker.start(
+      initial:
+          widget.now().millisecondsSinceEpoch - (sample['sampledAt'] as int),
+      nextDelay: (age) {
+        if (age < -10000 || age >= 60000) return null;
+        final remaining = (sample['remaining'] as int) - age;
+        if (sample['counting'] != true || remaining <= 0) return 60000 - age;
+        if (age < 0) return -age;
+        var delay = min(nextSecond(remaining), 60000 - age);
+        if (sample['used'] case final int used) {
+          delay = min(delay, 1000 - (used + age) % 1000);
+        }
+        return delay;
+      },
+      redraw: () => setState(() {}),
+    );
   }
 
   @override
   void dispose() {
-    ticker?.cancel();
+    ticker.cancel();
     super.dispose();
   }
 
@@ -153,8 +159,7 @@ class RemainingTime extends StatefulWidget {
 }
 
 class _RemainingTimeState extends State<RemainingTime> {
-  final elapsed = Stopwatch();
-  Timer? ticker;
+  final ticker = CountdownTicker();
 
   @override
   void initState() {
@@ -171,31 +176,47 @@ class _RemainingTimeState extends State<RemainingTime> {
   }
 
   void restart() {
-    ticker?.cancel();
-    elapsed
-      ..stop()
-      ..reset();
-    if (widget.paused ||
-        widget.time['counting'] == false ||
-        widget.time['renewAt'] == 0) {
+    ticker.cancel();
+    final time = widget.time;
+    if (widget.paused || time['counting'] == false || time['renewAt'] == 0) {
       return;
     }
-    elapsed.start();
-    ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    ticker.start(
+      initial: sampleAge(time['sampledAt']),
+      nextDelay: (elapsed) {
+        final left = displayedTime(time, elapsed);
+        if (left <= 0) return null;
+        var delay = nextSecond(left);
+        if (time['peerCredits'] case final List peers when peers.isNotEmpty) {
+          // A peer may stop before the local cap is reached. Find the first
+          // change using the same bonus and cap calculation as the label.
+          final target = left - delay;
+          var low = 1;
+          while (low < delay) {
+            final mid = (low + delay) ~/ 2;
+            if (displayedTime(time, elapsed + mid) <= target) {
+              delay = mid;
+            } else {
+              low = mid + 1;
+            }
+          }
+        }
+        return delay;
+      },
+      redraw: () => setState(() {}),
+    );
   }
 
   @override
   void dispose() {
-    ticker?.cancel();
+    ticker.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final time = widget.time;
-    final ms = displayedTime(time, elapsed.elapsedMilliseconds);
+    final ms = displayedTime(time, ticker.elapsed);
     final seconds = ms > 0 ? (ms + 999) ~/ 1000 : 0;
     final bonus = time['earned'] as int;
     final bonusLabel = bonus % 60000 == 0

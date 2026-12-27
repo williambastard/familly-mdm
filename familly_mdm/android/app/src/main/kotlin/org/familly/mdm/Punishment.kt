@@ -38,6 +38,7 @@ internal data class Punishment(
 
     fun snapshot(now: Long) = mapOf(
         "id" to id, "minutes" to minutes, "answered" to answered, "correct" to correct, "total" to total,
+        "sampledAt" to now,
         "remaining" to (deadline - now).coerceAtLeast(0),
         "elapsed" to (now - started).coerceAtLeast(0),
     )

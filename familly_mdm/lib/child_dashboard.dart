@@ -308,7 +308,8 @@ class _BalanceDisplayState extends State<_BalanceDisplay> {
   @override
   void didUpdateWidget(_BalanceDisplay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.balance != oldWidget.balance || widget.clock != oldWidget.clock) {
+    if (widget.balance != oldWidget.balance ||
+        widget.clock != oldWidget.clock) {
       restart();
     }
   }
@@ -383,7 +384,9 @@ class _BalanceDisplayState extends State<_BalanceDisplay> {
             live || used == 0
                 ? usedTimeLabel(used)
                 : 'Temps débité · ${screenTimeLabel(used)}',
-            style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+            style: const TextStyle(
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
           ),
         Text(switch (active.length) {
           _ when spent == null => 'Limite commune aux Android gérés',

@@ -491,6 +491,40 @@ class FamilyAccount {
   bool get submitted => !_data.containsKey('payload');
   bool get denied => _data['denied'] == true;
   bool get approved => !waiting && !denied;
+  String? get reconnectChildId => _data['reconnectChildId'] as String?;
+
+  // Only an approved parent whose roster already contains this exact pairing
+  // can repair the invitation cached by the child. Keep both roles separate.
+  FamilyAccount? reconnectedChild(FamilyAccount child, Map local) {
+    if (!parent ||
+        !approved ||
+        child.parent ||
+        !child.approved ||
+        child.id != reconnectChildId ||
+        roster == null ||
+        !roster!.parents.containsKey(id)) {
+      return null;
+    }
+    final device = roster!.devices[local['channel']];
+    if (device == null ||
+        device['code'] != local['code'] ||
+        device['platform'] != local['platform']) {
+      return null;
+    }
+    return FamilyAccount._({
+      ...child._data,
+      'code': code,
+      'server': server,
+    }, null);
+  }
+
+  FamilyAccount finishReconnect() => FamilyAccount._(
+    {..._data}..remove('reconnectChildId'),
+    roster,
+    pending,
+    budgets,
+    clock,
+  );
   String get verifier => id.substring(0, 8).toUpperCase();
   String get _master => _data['master'];
   String save() => jsonEncode({
@@ -507,19 +541,26 @@ Map<String, FamilyJson> _readBudgets(Map data) {
   for (final budget in budgets.values) {
     final session = budget['punishment'];
     if (session == null) continue;
-    if (session case {
-      'id': final String id,
-      'minutes': final int minutes,
-      'started': final int started,
-      'deadline': final int deadline,
-      'answered': final int answered,
-      'correct': final int correct,
-      'total': final int total,
-    } when _idPattern.hasMatch(id) &&
-        minutes >= 1 && minutes <= 1440 &&
-        started > 0 && deadline >= started &&
-        correct >= 0 && correct <= answered && answered <= total &&
-        total >= minutes && (total - minutes) % 10 == 0) {
+    if (session
+        case {
+          'id': final String id,
+          'minutes': final int minutes,
+          'started': final int started,
+          'deadline': final int deadline,
+          'answered': final int answered,
+          'correct': final int correct,
+          'total': final int total,
+        }
+        when _idPattern.hasMatch(id) &&
+            minutes >= 1 &&
+            minutes <= 1440 &&
+            started > 0 &&
+            deadline >= started &&
+            correct >= 0 &&
+            correct <= answered &&
+            answered <= total &&
+            total >= minutes &&
+            (total - minutes) % 10 == 0) {
       continue;
     }
     throw const FormatException('Progression de punition invalide.');
@@ -531,7 +572,8 @@ Map<String, FamilyJson> _readBudgets(Map data) {
 // Only the network round trip contributes to latency, never the long poll.
 class FamilyClock {
   FamilyClock(FamilyJson result, {int roundTripMs = 0})
-    : serverTime = result['serverTime'] as int? ?? DateTime.now().millisecondsSinceEpoch,
+    : serverTime =
+          result['serverTime'] as int? ?? DateTime.now().millisecondsSinceEpoch,
       transit = result['serverTime'] == null
           ? 0
           : max(0, roundTripMs - max(0, result['waitedMs'] as int? ?? 0)) ~/ 2;
@@ -540,6 +582,14 @@ class FamilyClock {
   final int transit;
   final _age = Stopwatch()..start();
   int get elapsed => transit + _age.elapsedMilliseconds;
+
+  // A slow first connection can bias a sample. A more precise heartbeat
+  // can correct it even if no device has changed its activity.
+  bool improves(FamilyClock previous) {
+    final drift =
+        (serverTime + elapsed) - (previous.serverTime + previous.elapsed);
+    return transit <= previous.transit && drift.abs() >= 250;
+  }
 }
 
 // Kept outside FamilyAccount so an update never replaces an account being
@@ -918,6 +968,7 @@ class FamilyApi {
     String publicKey,
     String name, {
     Map? child,
+    String? reconnectChildId,
   }) async {
     if (familyName(name) != name) throw const FormatException();
     final seed = _bytes(32);
@@ -936,6 +987,8 @@ class FamilyApi {
       'name': name,
       'parent': child == null,
       'id': id,
+      if (child == null && reconnectChildId != null)
+        'reconnectChildId': reconnectChildId,
       'seed': _encoded(seed),
       'publicKey': publicKey,
       'payload': _encoded([...pub, ...envelope]),

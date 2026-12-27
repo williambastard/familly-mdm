@@ -18,6 +18,7 @@ Future<FamilySetupInput?> familySetupDialog(
   required String server,
   required int existingChildren,
   bool create = false,
+  String? reconnectName,
   String? previousName,
   Future<bool> Function()? requestCamera,
   required Future<String?> Function(FamilySetupInput) prepare,
@@ -27,6 +28,7 @@ Future<FamilySetupInput?> familySetupDialog(
   builder: (_) => _FamilySetup(
     parent: parent,
     create: create,
+    reconnectName: reconnectName,
     server: server,
     existingChildren: existingChildren,
     previousName: previousName,
@@ -55,6 +57,7 @@ class _FamilySetup extends StatefulWidget {
   const _FamilySetup({
     required this.parent,
     required this.create,
+    required this.reconnectName,
     required this.server,
     required this.existingChildren,
     required this.previousName,
@@ -64,6 +67,7 @@ class _FamilySetup extends StatefulWidget {
 
   final bool parent;
   final bool create;
+  final String? reconnectName;
   final String server;
   final int existingChildren;
   final String? previousName;
@@ -75,7 +79,9 @@ class _FamilySetup extends StatefulWidget {
 }
 
 class _FamilySetupState extends State<_FamilySetup> {
-  late final name = TextEditingController(text: widget.previousName);
+  late final name = TextEditingController(
+    text: widget.reconnectName ?? widget.previousName,
+  );
   final code = TextEditingController();
   late final server = TextEditingController(
     text: widget.server.isEmpty ? defaultFamilyServer : widget.server,
@@ -193,14 +199,25 @@ class _FamilySetupState extends State<_FamilySetup> {
     final dialog = AlertDialog(
       scrollable: true,
       insetPadding: const EdgeInsets.all(16),
-      title: Text(create ? 'Nouveau code Famille' : 'Rejoindre une famille'),
+      title: Text(
+        widget.reconnectName != null
+            ? 'Retrouver ma famille'
+            : create
+            ? 'Nouveau code Famille'
+            : 'Rejoindre une famille',
+      ),
       content: SizedBox(
         width: 400,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              create
+              widget.reconnectName != null
+                  ? 'Le relais ne reconnaît plus le code enregistré sur cet appareil. '
+                        'Sur le téléphone parent, ouvrez Téléphones → Code Famille. '
+                        'Scannez le QR et faites valider cet accès parent. '
+                        'Si la famille connaît déjà cet appareil, son code Famille sera actualisé sans modifier les profils.'
+                  : create
                   ? 'Nommez ce téléphone. Vous pouvez choisir le code Famille ou laisser le champ vide pour en générer un.'
                   : widget.parent
                   ? 'Scannez ou saisissez le code d’un autre parent. Ce parent devra valider votre accès.'
@@ -405,7 +422,7 @@ class _FamilySetupState extends State<_FamilySetup> {
               ),
               space,
             ],
-            if (widget.parent)
+            if (widget.parent && widget.reconnectName == null)
               OutlinedButton.icon(
                 onPressed: switchMode,
                 icon: Icon(create ? Icons.login : Icons.add),

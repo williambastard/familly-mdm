@@ -85,13 +85,50 @@ extension _FamilyManagement on _FamilyHomeState {
     }
     familySetState(() => busy = true);
     try {
-      final api = _api(child);
-      final invitation = await api.verifyInvitation();
+      var api = _api(child);
+      String invitation;
+      final suggested = 'Parent · ${child.name}';
+      var name = suggested.length <= 40 ? suggested : child.name;
+      String? reconnectChildId;
+      try {
+        invitation = await api.verifyInvitation();
+      } on FamilyError catch (error) {
+        if (error.status != 404) rethrow;
+        if (!mounted || !active(started)) return;
+        familySetState(() => busy = false);
+        late String verified;
+        final input = await familySetupDialog(
+          context,
+          parent: true,
+          reconnectName: name,
+          existingChildren: 0,
+          server: child.server,
+          requestCamera: requestCamera,
+          prepare: (input) async {
+            try {
+              api = FamilyApi(
+                input.server,
+                input.code,
+                transport: widget.familyTransport,
+              );
+              verified = await api.verifyInvitation();
+              return null;
+            } catch (issue) {
+              return _familyMessage(issue);
+            }
+          },
+        );
+        if (input == null || !active(started) || family != null) return;
+        familySetState(() => busy = true);
+        invitation = verified;
+        name = input.name;
+        reconnectChildId = child.id;
+      }
       if (!active(started)) return;
-      final name = 'Parent · ${child.name}';
       final account = await api.prepare(
         invitation,
-        name.length <= 40 ? name : child.name,
+        name,
+        reconnectChildId: reconnectChildId,
       );
       await _saveFamily(account, started, first: true);
       if (active(started)) await refreshFamily(manual: true);
@@ -166,7 +203,9 @@ extension _FamilyManagement on _FamilyHomeState {
               await refreshFamily();
             }
             retry = const Duration(seconds: 2);
-          } else if (next.revision != liveTime?.revision || timeDisconnected) {
+          } else if (next.revision != liveTime?.revision ||
+              timeDisconnected ||
+              next.clock.improves(liveTime!.clock)) {
             familySetState(() {
               liveTime = next;
               timeDisconnected = false;
@@ -207,6 +246,31 @@ extension _FamilyManagement on _FamilyHomeState {
   Future<List<RowData>> _familyDevices() async =>
       rows(await channel.invokeMethod<Object?>('familyDevices'));
 
+  // A new parent may be approved after a restart. Read the actual child
+  // account and pairing again, never trust the name shown in the dialog.
+  Future<void> _reconnectChild(FamilyAccount account, int started) async {
+    final saved = await _FamilyHomeState._device.invokeMethod<String>(
+      'familyRead',
+    );
+    if (saved == null || saved.isEmpty || !active(started)) return;
+    final local = rows(
+      await _FamilyHomeState._device.invokeMethod<Object?>('familyDevices', {
+        'existingOnly': true,
+      }),
+    );
+    if (!active(started) || local.length != 1) return;
+    final child = account.reconnectedChild(
+      FamilyAccount.read(saved),
+      local.single,
+    );
+    if (child == null) return;
+    await _FamilyHomeState._device.invokeMethod<void>('familyWrite', {
+      'json': child.save(),
+      'server': child.server,
+    });
+    if (active(started)) childMembership = child;
+  }
+
   // Only the active unlocked session may import devices or persist new keys.
   Future<void> _saveFamily(
     FamilyAccount? next,
@@ -235,6 +299,11 @@ extension _FamilyManagement on _FamilyHomeState {
       }
     }
     if (!active(started)) return;
+    if (familyConsole && next?.reconnectChildId != null && updated != null) {
+      await _reconnectChild(next!, started);
+      if (!active(started)) return;
+      next = next.finishReconnect();
+    }
     if (first || previous?.save() != next?.save()) {
       await channel.invokeMethod<void>('familyWrite', {
         'json': next?.save() ?? '',

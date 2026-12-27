@@ -878,7 +878,12 @@ class MainActivity : FlutterActivity() {
                 }
                 return if (provisioning) FinishProvisioning else Unit
             }
-            "familyDevices" -> return remote.familyDevices(parent)
+            "familyDevices" -> {
+                if (!parent && call.argument<Boolean>("existingOnly") == true && !remote.linked) {
+                    return emptyList<Map<String, String>>()
+                }
+                return remote.familyDevices(parent)
+            }
             "familyWrite" -> {
                 val json = string("json")
                 val server = call.argument<String>("server")

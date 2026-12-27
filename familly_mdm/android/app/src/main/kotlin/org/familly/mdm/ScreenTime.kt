@@ -281,15 +281,15 @@ internal object ScreenTime {
 
     @Synchronized
     fun snapshot(context: Context, admin: Boolean): Map<String, Any> {
+        val sampledAt = System.currentTimeMillis()
         val b = sample(context)
         return buildMap {
             putAll(b.rules.settings(includeNumbers = admin || b.locked))
             put("remaining", b.displayRemaining)
-            if (!admin) put("counting", b.counting)
-            if (admin && b.shared == null && !b.needsProfile) {
-                put("used", b.used)
-                put("sampledAt", System.currentTimeMillis())
+            if (!admin || b.shared == null && !b.needsProfile) {
+                put("sampledAt", sampledAt)
                 put("counting", b.counting)
+                if (admin) put("used", b.used)
             }
             if (b.shared != null) {
                 put("shared", true)

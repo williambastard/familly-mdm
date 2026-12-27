@@ -4,6 +4,7 @@ import 'package:familly_mdm/child_dashboard.dart';
 import 'package:familly_mdm/child_plan.dart';
 import 'package:familly_mdm/family.dart';
 import 'package:familly_mdm/main.dart';
+import 'package:familly_mdm/punishment.dart';
 import 'package:familly_mdm/screen_time.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,82 @@ FamilyJson _balance(int charged, List<int> running) => {
 };
 
 void main() {
+  test(
+    'Une mesure plus précise corrige le retard de la première connexion',
+    () {
+      const instant = 1800000000000;
+      final slow = FamilyClock({'serverTime': instant}, roundTripMs: 1800);
+      final fast = FamilyClock({
+        'serverTime': instant,
+        'waitedMs': 6000,
+      }, roundTripMs: 6080);
+      expect(fast.improves(slow), isTrue);
+      expect(slow.improves(fast), isFalse);
+      expect(fast.improves(fast), isFalse);
+    },
+  );
+
+  testWidgets(
+    'La punition suit le relais même si le parent a une autre heure',
+    (tester) async {
+      const now = 1800000000000;
+      final clock = FamilyClock({
+        'serverTime': now,
+        'waitedMs': 6000,
+      }, roundTripMs: 6500);
+      expect(clock.transit, 250);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PunishmentStatus.parent(
+            {
+              'started': now - 899400,
+              'deadline': now + 30600,
+              'minutes': 15,
+              'answered': 2,
+              'total': 15,
+            },
+            offline: false,
+            clock: clock,
+          ),
+        ),
+      );
+      expect(
+        find.textContaining('2 / 15 questions · 00 min 31 s'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        find.textContaining('2 / 25 questions · 00 min 30 s'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 30));
+      expect(find.textContaining('Temps écoulé'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Le relevé local passe à la seconde suivante en cours de seconde',
+    (tester) async {
+      const now = 1800000000000;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LocalTimeLabel({
+            'sampledAt': now - 750,
+            'remaining': 60000,
+            'used': 0,
+            'counting': true,
+          }, now: () => DateTime.fromMillisecondsSinceEpoch(now)),
+        ),
+      );
+      expect(find.text('En direct · 1 min 00 s'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('En direct · 0 min 59 s'), findsOneWidget);
+      expect(find.text('Temps utilisé · 0 min 01 s'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('Un parent lance puis arrête la punition du profil sélectionné', (
     tester,
   ) async {
@@ -237,7 +314,9 @@ void main() {
       expect(find.text('29 min 15 s sur 30 min'), findsOneWidget);
       expect(find.text('Temps utilisé · 0 min 45 s'), findsOneWidget);
       expect(find.text('En direct · 2 appareils actifs'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('29 min 14 s sur 30 min'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('29 min 13 s sur 30 min'), findsOneWidget);
       expect(find.text('Temps utilisé · 0 min 47 s'), findsOneWidget);
       await show(running);

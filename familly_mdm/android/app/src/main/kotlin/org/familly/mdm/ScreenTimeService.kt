@@ -388,8 +388,12 @@ class ScreenTimeService : Service() {
 
             // SCREEN_ON may precede the dismissal of a non-secure keyguard.
             if (!pause && getSystemService(android.os.PowerManager::class.java).isInteractive) {
+                val finalWait = b.punishment?.takeIf { it.waiting }?.let {
+                    it.deadline - System.currentTimeMillis()
+                }
                 val deadline = when {
                     remaining > 0 -> remaining
+                    finalWait != null && finalWait > 0 -> finalWait
                     b.access.blocked || b.needsProfile -> 2_000L
                     b.locked && b.renewAt == 0L -> 2_000L
                     b.locked -> b.renewAt - System.currentTimeMillis()
@@ -397,6 +401,7 @@ class ScreenTimeService : Service() {
                     else -> 1_000L
                 }
                 val checkIn = when {
+                    b.punishment != null -> 1_000L
                     b.locked -> 2_000L
                     b.shared != null -> 5_000L
                     else -> 20_000L

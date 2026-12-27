@@ -30,10 +30,10 @@ internal data class SharedBalance(
 
     fun renewed(now: Long) = if (renewal > now) this else SharedBalance(id, punishment = punishment)
 
-    fun spend(ms: Long): SharedBalance {
+    fun spend(ms: Long, peerElapsed: Long = ms): SharedBalance {
         val spent = ms.coerceIn(0L, credit)
         return copy(credit = credit - spent, remaining = remaining - spent,
-            peers = peers.map { (it - ms.coerceAtLeast(0)).coerceAtLeast(0) })
+            peers = peers.map { (it - peerElapsed.coerceAtLeast(0)).coerceAtLeast(0) })
     }
 }
 
@@ -41,6 +41,7 @@ internal data class SharedBalance(
  * and active punishment survive a restart, never spendable credit. */
 internal class SharedMeter(var balance: SharedBalance?) {
     private var since = -1L
+    private var peersSince = -1L
     var billed = 0L
         private set
     var active = false
@@ -57,12 +58,16 @@ internal class SharedMeter(var balance: SharedBalance?) {
     fun settle(now: Long, elapsed: Long) {
         val prior = balance
         if (prior != null) {
+            // Peers keep spending their own credit while this screen is
+            // paused, using a local bonus or waiting for the kiosk to close.
             val next = if (prior.renewal <= now) prior.renewed(now)
-                else if (since < 0) prior else prior.spend(elapsed - since)
+                else prior.spend(if (since < 0) 0 else elapsed - since,
+                    if (peersSince < 0) 0 else elapsed - peersSince)
             if (prior.lease == next.lease) billed += prior.credit - next.credit
             balance = next
         }
         if (since >= 0) since = elapsed
+        peersSince = elapsed
     }
 
     fun request(): JSONObject {
@@ -72,11 +77,12 @@ internal class SharedMeter(var balance: SharedBalance?) {
         return JSONObject().put("active", active).put("lease", b?.lease.orEmpty()).put("unused", b?.credit ?: 0L)
     }
 
-    fun accept(next: SharedBalance?, started: Long, elapsed: Long) {
+    fun accept(next: SharedBalance?, started: Long, elapsed: Long, transit: Long = 0L) {
         // Keep billing during the round trip, even if the screen turned off
         // while the request was in flight.
-        balance = if (balance?.id == next?.id && balance?.renewal == next?.renewal)
-            next?.spend(billed - started) else next
+        val own = if (balance?.id == next?.id && balance?.renewal == next?.renewal) billed - started else 0L
+        balance = next?.spend(own, transit)
+        peersSince = elapsed
         if (since >= 0) since = elapsed
     }
 }
@@ -106,7 +112,9 @@ internal class SharedTime(private val app: Context, private val profile: String?
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
         // A long poll must never delay a pause, a renewal or a lock.
-        private val listener = Executors.newSingleThreadExecutor()
+        // The device directory and the active profile each keep a long poll
+        // open. Queuing one behind the other delayed time changes by 6 s.
+        private val listener = Executors.newFixedThreadPool(2)
     }
 
     fun clear() {
@@ -121,14 +129,14 @@ internal class SharedTime(private val app: Context, private val profile: String?
 
     // Keep an active lock through a restart, even if a local bonus remains.
     // Only an authenticated exchange for this child can clear the lock.
-    private fun readPunishment(response: JSONObject, child: String): Punishment? {
+    private fun readPunishment(response: JSONObject, child: String, receivedAt: Long): Punishment? {
         val key = "punishment:$child"
         if (!response.has("punishment")) {
             if (prefs.contains(key)) check(prefs.edit().remove(key).commit())
             return null
         }
         val data = response.getJSONObject("punishment")
-        val state = Punishment.read(data, System.currentTimeMillis() - response.integer("serverTime"))
+        val state = Punishment.read(data, receivedAt - response.integer("serverTime"))
         val previous = meter.balance?.punishment
         if (previous?.id != state.id || previous.answered != state.answered || previous.total != state.total) {
             val local = data.put("started", state.started).put("deadline", state.deadline)
@@ -149,13 +157,15 @@ internal class SharedTime(private val app: Context, private val profile: String?
                 check(meter.balance?.id == child && state.id == answer.getString("session") &&
                     state.answered == answer.getInt("index"))
             }
+            val sent = SystemClock.elapsedRealtime()
             val response = remote.relay.sharedTime(link, server, JSONObject().put("answer", answer), profile)
+            val sampledAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - sent) / 2
             synchronized(ScreenTime) {
                 check(remote.linked && remote.local().channel == link.channel && remote.relay.configured &&
                     remote.relay.server == server && response.getString("id") == child)
                 val balance = checkNotNull(meter.balance)
                 check(balance.id == child && balance.punishment?.id == answer.getString("session"))
-                val next = readPunishment(response, child)
+                val next = readPunishment(response, child, sampledAt)
                 meter.balance = balance.copy(punishment = next)
                 offline = false
                 next == null
@@ -231,7 +241,9 @@ internal class SharedTime(private val app: Context, private val profile: String?
             if (!remote.linked || !remote.relay.configured) return
             val link = remote.local()
             val server = remote.relay.server
+            val sent = SystemClock.elapsedRealtime()
             val response = remote.relay.sharedTime(link, server, request, profile)
+            val sampled = sent + (SystemClock.elapsedRealtime() - sent) / 2
             val group = if (response.optInt("assigned", 1) == 0) null
                 else AppCatalogs(link, response.put("catalogs", JSONObject()), profile)
             // Losing an individual grant never opens a local allowance. The
@@ -263,8 +275,10 @@ internal class SharedTime(private val app: Context, private val profile: String?
                 }
                 notify = enabled || next != null || applyApps || directoryChanged
                 meter.settle(System.currentTimeMillis(), elapsed)
-                val updated = next?.copy(punishment = readPunishment(response, next.id))
-                meter.accept(updated, billed, elapsed)
+                val transit = elapsed - sampled
+                val updated = next?.copy(punishment = readPunishment(response, next.id,
+                    System.currentTimeMillis() - transit))
+                meter.accept(updated, billed, elapsed, transit)
                 watch = response.optString("watch").takeIf { group != null && it.isNotEmpty() }
                     ?.let { Watch(remote.relay, link, server, it) }
                 offline = false

@@ -47,6 +47,8 @@ Toute personne pouvant déverrouiller ce téléphone pourra alors ouvrir l’esp
 
 **Ma famille** ouvre les mêmes onglets **Demandes**, **Téléphones** et **Réglages** que sur le téléphone parent. **Cet appareil** donne accès aux commandes locales, même sans réseau. Le passage entre les deux conserve la supervision et les demandes de l’enfant. La session sur son appareil se verrouille après deux minutes ou en quittant l’application. Les notifications parentales en arrière-plan et le déverrouillage par le code ou la biométrie du téléphone restent réservés au téléphone personnel du parent.
 
+Si **Accéder à la famille de cet appareil** ne retrouve plus le code mémorisé et que le parent voit toujours l’appareil, utilisez **Retrouver ma famille**. Scannez le QR actuel du parent dans **Téléphones → Code Famille**, vérifiez l’adresse du relais dans **Options avancées**, puis faites valider la demande par ce parent. L’application met à jour le code mémorisé par l’enfant uniquement si la famille validée contient déjà la même clé d’association. Les profils et la clé de l’appareil sont conservés. Sur une ancienne version, **Ma famille → Rejoindre une famille** permet de demander l’accès parent directement.
+
 Pour supprimer les données parentales de cet appareil tout en gardant la supervision, ouvrez **Ma famille → Réglages → Retirer cet accès parent**. Cette action efface la copie locale. Les autres téléphones conservent leurs accès.
 
 Dans **Téléphones → Maintenance de l’appareil**, chaque parent peut consulter la version d’un Android entièrement géré et compatible, actualiser les exercices et effacer l’historique terminé sur cet Android. Les versions prenant en charge les mises à jour signées permettent aussi de les vérifier et, si la protection est active, de demander leur installation. L’Android doit recevoir la commande dans les quinze minutes. Les autorisations système, le compte Google et l’accessibilité se règlent directement sur l’Android.
@@ -253,7 +255,7 @@ Mettez à jour le relais, les Android gérés et l’application parent. Sur l�
 - Dans **Demandes → Mes enfants**, le solde partagé s’actualise chaque seconde. Deux appareils actifs consomment deux secondes par seconde. La fiche inclut la part encore inutilisée des réservations. Le relais signale les démarrages, les pauses et les changements du planning. En cas de coupure, l’estimation s’arrête à la fin de chaque réservation. Sur un ancien relais, la fiche conserve son actualisation périodique.
 - Pour un Android sans planning partagé, ouvrez **Téléphones → Temps d’écran**. La fiche indique le temps restant sur l’appareil, bonus compris. L’Android envoie un relevé chiffré au démarrage et à la pause du compteur. Après une minute sans nouvelle mesure, le parent cesse d’afficher un décompte en direct.
 
-Le délai de transmission dépend du réseau et de la mise en veille des appareils. Les limites restent appliquées sur l’Android de l’enfant.
+Le temps partagé et le mode punition suivent l’heure du relais. Les écrans recalculent la durée à chaque changement de seconde et se recalent à la réception des mesures. Les ajouts de questions, les réponses et la fin de la punition restent validés par le relais. Une connexion lente ou la mise en veille peuvent retarder une mise à jour. Les limites restent appliquées sur l’Android de l’enfant.
 
 ### Réinitialiser le compteur
 
