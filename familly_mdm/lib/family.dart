@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as hash;
 import 'package:cryptography/cryptography.dart';
 
+import 'child_plan.dart';
+
 typedef FamilyJson = Map<String, dynamic>;
 typedef FamilyTransport = Future<Map<String, dynamic>> Function(
   Uri uri,
@@ -124,6 +126,9 @@ class FamilyRoster {
   final Map<String, String> groups;
   final Map<String, Map<String, String>> devices;
   final Map<String, String> assignments;
+  final Map<String, ChildPlan> plans = {};
+  // Absent means unrestricted. An empty set blocks every manageable app.
+  final Map<String, Set<String>> allowed = {};
   final Map<String, String> _appEpochs = {};
 
   factory FamilyRoster.read(int version, FamilyJson json) {
@@ -140,6 +145,16 @@ class FamilyRoster {
     );
     for (final item in json['devices'] as List) {
       roster.addDevice(item);
+    }
+    for (final entry in (json['plans'] as FamilyJson? ?? {}).entries) {
+      if (!roster.groups.containsKey(entry.key)) throw const FormatException();
+      roster.plans[entry.key] = ChildPlan.read(entry.value);
+    }
+    for (final entry in (json['allowed'] as FamilyJson? ?? {}).entries) {
+      if (!roster.groups.containsKey(entry.key)) throw const FormatException();
+      roster.allowed[entry.key] = Set<String>.unmodifiable(
+        (entry.value as List).cast<String>(),
+      );
     }
     if (json.containsKey('appEpochs')) {
       roster._appEpochs.addAll(Map<String, String>.from(json['appEpochs']));
@@ -166,15 +181,22 @@ class FamilyRoster {
     'groups': groups,
     'devices': devices.values.toList(),
     'assignments': assignments,
+    if (plans.isNotEmpty) 'plans': plans.map((k, v) => MapEntry(k, v.toJson())),
+    if (allowed.isNotEmpty)
+      'allowed': allowed.map((k, v) => MapEntry(k, v.toList()..sort())),
     if (_appEpochs.isNotEmpty) 'appEpochs': _appEpochs,
   };
-  FamilyRoster edited() => FamilyRoster._(
-    version + 1,
-    {...parents},
-    {...groups},
-    {...devices},
-    {...assignments},
-  ).._appEpochs.addAll(_appEpochs);
+  FamilyRoster edited() =>
+      FamilyRoster._(
+          version + 1,
+          {...parents},
+          {...groups},
+          {...devices},
+          {...assignments},
+        )
+        .._appEpochs.addAll(_appEpochs)
+        ..plans.addAll(plans)
+        ..allowed.addAll(allowed);
 
   // Adding a tablet preserves the phone's encrypted catalog. A departure
   // rotates the key before any remaining device can publish a new catalog.
@@ -216,6 +238,7 @@ class FamilyRoster {
     }
     final key = id ?? _id();
     groups[key] = name;
+    if (id == null) plans[key] = ChildPlan.standard();
     assignments.removeWhere((_, group) => group == key);
     for (final channel in channels) {
       assignments[channel] = key;
@@ -225,6 +248,8 @@ class FamilyRoster {
 
   void removeGroup(String id) {
     groups.remove(id);
+    plans.remove(id);
+    allowed.remove(id);
     assignments.removeWhere((_, group) => group == id);
   }
 
@@ -238,7 +263,12 @@ class FamilyRoster {
 // Persist only through the unlocked, encrypted native store. The shared code
 // grants enrollment access only. The master key is exclusive to approved parents.
 class FamilyAccount {
-  FamilyAccount._(this._data, this.roster, [this.pending = const []]);
+  FamilyAccount._(
+    this._data,
+    this.roster, [
+    this.pending = const [],
+    this.budgets = const {},
+  ]);
   factory FamilyAccount.read(String json) {
     final data = jsonDecode(json) as FamilyJson;
     final roster = data.remove('roster');
@@ -252,6 +282,8 @@ class FamilyAccount {
   final FamilyJson _data;
   final FamilyRoster? roster;
   final List<FamilyJoin> pending;
+  // Live relay balances are never written back with a roster edit.
+  final Map<String, FamilyJson> budgets;
   String get server => _data['server'];
   String get name => _data['name'];
   String get code => _data['code'];
@@ -403,8 +435,14 @@ class FamilyApi {
       if (error.status != 400 ||
           body == null ||
           !body.containsKey('appSync') ||
-          path == '/apps')
+          path == '/apps') {
         rethrow;
+      }
+      if ((body['appSync'] as Map).values.any((item) => item['time'] != null)) {
+        throw const FamilyError(
+          'Le relais a refusé le planning. Vérifiez sa version et la taille de la famille.',
+        );
+      }
       return transport(uri, auth, {...body}..remove('appSync'));
     }
   }
@@ -415,7 +453,11 @@ class FamilyApi {
       _context('roster/${roster.version}'),
       roster.toJson(),
     );
-    return _encoded(sealed);
+    final encoded = _encoded(sealed);
+    if (encoded.length > 65536) {
+      throw const FamilyError('La liste de la famille est trop longue.');
+    }
+    return encoded;
   }
 
   // Only an approved parent can derive the group key. A device receives
@@ -442,18 +484,28 @@ class FamilyApi {
         master,
         'apps/$group/$epoch',
       )).extractBytes();
+      final plan = roster.plans[group];
       for (final member in keys.entries) {
         result[member.key] = {
           'group': _digest(secret).substring(0, 32),
+          if (plan != null) 'time': {'id': group, ...plan.toJson()},
           'grant': _encoded(
             await _seal(member.value, 'familly/apps/v1/${member.key}', {
               'family': _family,
               'version': roster.version,
               'key': _encoded(secret),
               'members': keys.keys.toList(),
+              if (plan != null) 'budget': group,
+              if (roster.allowed[group] case final apps?)
+                'allowed': apps.toList()..sort(),
             }),
           ),
         };
+        if ((result[member.key]['grant'] as String).length > 16384) {
+          throw const FamilyError(
+            'Trop d’applications sélectionnées pour cet enfant.',
+          );
+        }
       }
     }
     return result;
@@ -474,6 +526,8 @@ class FamilyApi {
     // parents must request access to the new family with its new code.
     if (previousRoster != null) {
       roster.groups.addAll(previousRoster.groups);
+      roster.plans.addAll(previousRoster.plans);
+      roster.allowed.addAll(previousRoster.allowed);
       for (final channel in roster.devices.keys) {
         final group = previousRoster.assignments[channel];
         if (group != null) roster.assignments[channel] = group;
@@ -656,7 +710,12 @@ class FamilyApi {
         pending.add(await _parseJoin(keys, item));
       }
     }
-    return FamilyAccount._(current._data, roster, pending);
+    return FamilyAccount._(
+      current._data,
+      roster,
+      pending,
+      Map<String, FamilyJson>.from(result['budgets'] as Map? ?? {}),
+    );
   }
 
   Future<FamilyAccount> edit(

@@ -7,6 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'child_dashboard.dart';
+import 'child_plan.dart';
 import 'child_messages.dart';
 import 'child_profiles.dart';
 import 'components.dart';
@@ -18,6 +20,7 @@ import 'family_requests.dart';
 import 'kid_art.dart';
 import 'pairing.dart';
 import 'play_listing.dart';
+import 'remote_install.dart';
 import 'requests.dart';
 import 'screen_share.dart';
 import 'screen_time.dart';
@@ -702,6 +705,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         notify('Profils envoyés. La liste sera actualisée après confirmation de l’appareil.');
       }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'installChildApp') {
+        notify('Commande envoyée. Vérifiez la liste des applications après synchronisation.');
+      }
       if (method == 'uninstallChildApp') {
         notify('Commande de désinstallation envoyée.');
       }
@@ -917,7 +923,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       inventory = apps!;
       minutes = time!['minutes'] as int;
     } else {
-      if (!online) return notify('Configurez le relais familial sur les deux appareils.');
+      if (!online) {
+        return notify('Configurez le relais familial sur les deux appareils.');
+      }
       try {
         await syncChannel(id!, current);
       } on PlatformException catch (error) {
@@ -2043,6 +2051,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         status,
         space,
       ],
+      if (parent && admin && roster != null && !familyMissing) ...[
+        const SectionTitle('Mes enfants'),
+        ...childCards(roster!),
+      ],
       if (parent && admin && managedChildren.isNotEmpty)
         AccessActions(devices: managedChildren, onChange: manageAccess),
       if (admin && family != null && (family!.waiting || family!.denied))
@@ -2304,6 +2316,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Temps d’écran'),
                   subtitle: Text(switch (_childSettings(child)) {
+                    _ when roster?.plans[roster?.assignments[child['channel']]] != null =>
+                      'Planning commun de ${roster!.childOf(child['channel'] as String)} · Appels et réglages locaux',
                     final settings? =>
                       '${settings.time['minutes']} min par jour',
                     null => 'Toucher pour charger les réglages',
@@ -2315,7 +2329,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     icon: const Icon(Icons.tune_rounded, color: forest),
                   ),
                 ),
-                if (child['managedPlay'] != true)
+                if (child['managedPlay'] != true &&
+                    (child['settings'] as RowData?)?['profiles'] != null)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Profils enfants'),
@@ -2366,39 +2381,31 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ],
                 const Divider(),
                 const SizedBox(height: 8),
-                Text(
-                  'Applications installées',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (child['apps'] is! List || (child['apps'] as List).isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'Liste en attente. Synchronisez le téléphone de l’enfant.',
-                    ),
-                  ),
-                for (final app in rows(child['apps']))
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(app['label'] as String),
-                    subtitle: Text(app['packageName'] as String),
-                    leading: Switch(
-                      value: app['blocked'] != true,
-                      onChanged: (allowed) => execute('setChildApp', {
-                        'channel': child['channel'],
-                        'packageName': app['packageName'],
-                        'blocked': !allowed,
-                      }),
-                    ),
-                    trailing: IconButton(
-                      tooltip: 'Désinstaller à distance',
-                      onPressed: () => uninstallChildApp(child, app),
-                      icon: const Icon(
-                        Icons.delete_outline_rounded,
-                        color: Colors.red,
+                Row(
+                  children: [
+                    Expanded(child: Text(
+                      'Applications installées',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    )),
+                    if (child['managedPlay'] != true)
+                      IconButton(
+                        tooltip: 'Installer à distance',
+                        icon: const Icon(Icons.install_mobile_rounded, color: indigo),
+                        onPressed: () => installFor([child], roster?.assignments[child['channel']]),
                       ),
-                    ),
-                  ),
+                  ],
+                ),
+                DeviceApps(
+                  key: ValueKey(('apps',child['channel'])),
+                  apps: rows(child['apps']),
+                  allowed: roster?.allowed[roster?.assignments[child['channel']]],
+                  onBlock: (app, blocked) => execute('setChildApp', {
+                    'channel': child['channel'],
+                    'packageName': app['packageName'],
+                    'blocked': blocked,
+                  }),
+                  onUninstall: (app) => uninstallChildApp(child, app),
+                ),
               ],
             ],
           ),
@@ -2429,7 +2436,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       const Text(
-        'Coupez l’accès à une application sans supprimer ses données. Les applications système, la supervision Google, la galerie et l’appareil photo sont exclus.',
+        'Coupez l’accès à une application sans supprimer ses données. Les composants essentiels, la supervision Google, la galerie et l’appareil photo restent accessibles.',
       ),
       space,
       if (apps == null)
@@ -2802,7 +2809,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     // A section heading already includes its own space above the title.
     final top = content.firstOrNull is SectionTitle ? 0.0 : 12.0;
     return ListView(
-      key: ValueKey((tab, admin, login, timedOut)),
+      key: ValueKey((tab, admin, login, timedOut, needsProfile)),
       padding: EdgeInsets.fromLTRB(gutter, top, gutter, 32),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: content,

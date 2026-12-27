@@ -14,6 +14,11 @@ internal fun syncablePackage(name: String) = FamilyLink.validManagedPackage(name
     name != "org.familly.mdm.parent" && name != GoogleSupervision.SERVICES &&
     name !in GoogleSupervision.packages && name !in photoPackages
 
+// The two policies may arrive in different orders. Keep the more restrictive
+// decision until both the catalog grant and the device policy allow the app.
+internal fun syncPermitted(name: String, grant: Set<String>?, device: Set<String>?, blocked: Set<String>) =
+    grant?.contains(name) != false && device?.contains(name) != false && name !in blocked
+
 private val digestPattern = Regex("[0-9a-f]{64}")
 private val random = SecureRandom()
 
@@ -37,12 +42,20 @@ internal class AppCatalogs(link: FamilyLink, response: JSONObject) {
     private val key: ByteArray
     val family: String
     val version: Long
+    val budget: String?
+    val allowed: Set<String>?
     val scope: String
     val entries: Map<String, List<CatalogApp>>
 
     init {
-        require(grant.length in 1..8192)
+        require(grant.length in 1..16384)
         val data = open(grant, link.appSecret("grant"), member)
+        budget = if (data.has("budget")) data.get("budget") as String else null
+        allowed = if (!data.has("allowed")) null else data.getJSONArray("allowed").let { apps ->
+            List(apps.length()) { apps.get(it) as String }.toSet().also { names ->
+                require(names.all(PlayStore::validPackage))
+            }
+        }
         family = data.get("family") as String
         version = data.integer("version")
         key = Base64.getUrlDecoder().decode(data.get("key") as String)

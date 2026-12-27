@@ -236,7 +236,9 @@ internal class RemoteApprovals(private val context: Context) {
             ChildNotices(context).clear()
         }
         if (channel == "local" && ScreenTime.managed(context)) {
+            ScreenTime.forgetShared(context)
             ScreenTime.updateAccess(context, DeviceAccess())
+            FamilyPolicy(context).refreshProfileApps()
         }
         if (channel != "local") {
             requestTags.remove(channel)
@@ -248,7 +250,7 @@ internal class RemoteApprovals(private val context: Context) {
         val apps = runCatching { org.json.JSONArray(appRules.getString("inventory:$channel", "[]")!!) }
             .getOrNull()?.let { rows -> (0 until rows.length()).map { i ->
                 val row = rows.getJSONObject(i)
-                mapOf("packageName" to row.getString("packageName"), "label" to row.getString("label"), "blocked" to row.getBoolean("blocked"))
+                mapOf("packageName" to row.getString("packageName"), "label" to row.getString("label"), "blocked" to row.getBoolean("blocked"), "system" to row.optBoolean("system"))
             } } ?: emptyList()
         val settings = runCatching { JSONObject(appRules.getString("device-state:$channel", "{}")!!).toMap() }
             .getOrDefault(emptyMap())
@@ -619,17 +621,35 @@ internal class RemoteApprovals(private val context: Context) {
         for (command in answers) {
             val (id, packageName) = runCatching { link.readUninstallCommand(command) }.getOrNull() ?: continue
             if (handledUninstalls.getBoolean(id, false)) continue
-            if (familyPolicy.owner && familyPolicy.apps().any { it["packageName"] == packageName }) {
+            if (familyPolicy.owner && familyPolicy.apps().any { it["packageName"] == packageName && it["system"] != true }) {
                 familyPolicy.uninstallApp(packageName)
             }
             handledUninstalls.edit().putBoolean(id, true).apply()
         }
         if (familyPolicy.owner) {
+            val state = AppSync.state(context)
+            val commands = answers.mapNotNull { runCatching { link.readInstallCommand(it) }.getOrNull() }
+            for (command in commands.sortedByDescending { it.issued }) {
+                val key = "install:${command.name}"
+                if (state.getLong(key, 0) >= command.issued) continue
+                // Consume before running. A retained message cannot undo a later uninstall.
+                check(state.edit().putLong(key, command.issued).commit())
+                if (command.url == null) {
+                    PlayDecisions(context).approveGroup(command.listing())
+                } else {
+                    AppSync.install(context, command, link, relay.server)
+                }
+            }
             // Confirm settings even if the application inventory exceeds the relay limit.
             reportSettings(link, familyPolicy)
             val inventory = familyPolicy.apps()
             AppSync.refresh(context)
-            relay.put(link.channel, "requests", "00000000000000000000000000000001", link.appInventory(inventory), link.relayCredential)
+            val pages = link.inventoryPages(inventory)
+            for (index in pages.indices.reversed()) {
+                val slot = if (index == 0) "00000000000000000000000000000001" else
+                    "ba" + index.toString(16).padStart(30, '0')
+                relay.put(link.channel, "requests", slot, pages[index], link.relayCredential)
+            }
         }
     }
 
@@ -681,8 +701,7 @@ internal class RemoteApprovals(private val context: Context) {
                     if (managedError == null) managedError = e
                 }
             }
-            for (token in requests) {
-                val inventory = runCatching { link.readAppInventory(token) }.getOrNull() ?: continue
+            runCatching { link.readInventory(requests) }.getOrNull()?.let { inventory ->
                 appRules.edit().putString("inventory:$channel", JSONObject().put("apps", org.json.JSONArray(inventory.map { JSONObject(it) })).getJSONArray("apps").toString()).apply()
             }
             for (token in requests) {
@@ -842,10 +861,19 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
 
+    fun installChildApp(channel: String, packageName: String, url: String?, digest: String?) {
+        check(relay.configured && channel in channels() && !prefs.getBoolean("ios:$channel", false) &&
+            !prefs.contains("managedTarget:$channel")) { "Android entièrement géré requis." }
+        val link = peer(channel)
+        val command = RemoteInstall(java.util.UUID.randomUUID().toString(), packageName,
+            System.currentTimeMillis(), url, digest)
+        relay.put(channel, "answers", command.slot, link.installCommand(command), link.relayCredential)
+    }
+
     fun uninstallChildApp(channel: String, packageName: String) {
         require(channel in channels() && PlayStore.validPackage(packageName))
         val apps = children().first { it["channel"] == channel }["apps"] as List<*>
-        require(apps.any { (it as? Map<*, *>)?.get("packageName") == packageName }) {
+        require(apps.any { it is Map<*, *> && it["packageName"] == packageName && it["system"] != true }) {
             "Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone."
         }
         val id = java.util.UUID.randomUUID().toString().replace("-", "")

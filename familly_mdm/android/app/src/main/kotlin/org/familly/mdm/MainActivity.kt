@@ -856,6 +856,8 @@ class MainActivity : FlutterActivity() {
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
                     bool("blocked"), auth::requireUnlocked,
                 )
+                "installChildApp" -> remote.installChildApp(string("channel"), string("packageName"),
+                    call.argument<String>("url"), call.argument<String>("sha256"))
                 "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
                 "setChildProfiles" -> remote.setChildProfiles(string("channel"),
                     requireNotNull(call.argument<Map<String, Any>>("profiles")))

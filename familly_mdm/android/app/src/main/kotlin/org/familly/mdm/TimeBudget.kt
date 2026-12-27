@@ -92,6 +92,7 @@ internal data class TimeBudget(
     val access: DeviceAccess = DeviceAccess(),
     val needsProfile: Boolean = false,
     val profileId: String? = null,
+    val shared: SharedBalance? = null,
 ) {
     // The draw index also advances on skipped readings and across repeated bonuses.
     // Only submitted answers count towards the length of this questionnaire.
@@ -108,9 +109,13 @@ internal data class TimeBudget(
     }
 
     private val baseRemaining get() = (MINUTES.toMillis(rules.minutes.toLong()) - (used - bonusUsed)).coerceAtLeast(0)
-    val remaining get() = baseRemaining + earned - bonusUsed
+    // A group reservation can cap an individual allowance, never replace it.
+    private val personalRemaining get() = baseRemaining + earned - bonusUsed
+    private fun capped(value: Long) = if (profileId == null) value else minOf(value, personalRemaining)
+    val remaining get() = shared?.let { capped(it.credit) } ?: personalRemaining
+    val displayRemaining get() = shared?.let { capped(it.remaining) } ?: personalRemaining
     val locked get() = needsProfile || access.blocked || remaining == 0L
-    val canEarn get() = !needsProfile && !access.blocked && remaining == 0L && rules.bonusMinutes > 0 &&
+    val canEarn get() = shared == null && !needsProfile && !access.blocked && remaining == 0L && rules.bonusMinutes > 0 &&
         (rules.seriesPerDay == null || completedSeries < rules.seriesPerDay)
     private val exerciseKey get() = "${profileId.orEmpty()}/$renewAt/${rules.level}/$index"
 

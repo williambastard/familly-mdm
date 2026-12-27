@@ -33,6 +33,13 @@ internal class PlayRequests(private val directory: File) {
 
     // A group catalog may precede this device. A pending request, refusal or
     // uninstall on this device still takes priority, even after history cleanup.
+    fun mayInstall(name: String, issued: Long): Boolean = synchronized(indexLock) {
+        val state = load()
+        val latest = state.rows.firstOrNull { it["packageName"] == name }
+        issued > state.withdrawals.optLong("through:$name", -1L) &&
+            (latest == null || latest["status"] in terminal && (latest["createdAt"] as Long) < issued)
+    }
+
     fun allowsSync(name: String): Boolean = synchronized(indexLock) {
         val state = load()
         val row = state.rows.firstOrNull { it["packageName"] == name }

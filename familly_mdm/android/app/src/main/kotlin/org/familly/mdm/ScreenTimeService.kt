@@ -331,11 +331,16 @@ class ScreenTimeService : Service() {
                 val deadline = when {
                     remaining > 0 -> remaining
                     b.access.blocked || b.needsProfile -> 2_000L
+                    b.locked && b.renewAt == 0L -> 2_000L
                     b.locked -> b.renewAt - System.currentTimeMillis()
                     b.runningSince >= 0 -> min(b.remaining, b.renewAt - System.currentTimeMillis())
                     else -> 1_000L
                 }
-                val checkIn = if (b.locked) 2_000L else 20_000L
+                val checkIn = when {
+                    b.locked -> 2_000L
+                    b.shared != null -> 5_000L
+                    else -> 20_000L
+                }
                 handler.postDelayed(wake, deadline.coerceIn(1L, checkIn))
             }
         } catch (e: RuntimeException) {

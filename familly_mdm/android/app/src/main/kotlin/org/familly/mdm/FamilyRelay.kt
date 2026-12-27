@@ -88,6 +88,15 @@ class FamilyRelay internal constructor(
         exchange("${route(channel, direction)}/$id", message, auth)
     }
 
+    internal fun sharedTime(link: FamilyLink, server: String, request: org.json.JSONObject): org.json.JSONObject {
+        val auth = link.appSecret("auth").updateHex()
+        return exchange("/v1/families/time", "PUT", request.toString().toByteArray(), "application/json",
+            5000, server, auth, prepare = { it.setRequestProperty("Authorization", "FamillyApps $auth") }) { connection, status ->
+            if (status != 200) throw RelayError("Compteur indisponible.")
+            parseUpdateObject(readBody(connection, 20000, 6_000_000_000L))
+        }
+    }
+
     internal fun appCatalogs(link: FamilyLink, server: String, publish: ByteArray? = null): AppCatalogs? {
         require(publish == null || publish.size <= 262144)
         val auth = link.appSecret("auth").updateHex()

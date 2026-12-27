@@ -26,6 +26,30 @@ final class ParentInboxTests: XCTestCase {
   private let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
   private let token = androidRequestFixture
 
+  func testRemoteInstallAndPagedInventory() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Tablette", code: code)
+    let key = Data(0...15)
+    let digest = String(repeating: "a", count: 64)
+    let command = try inbox.installCommand(channel: channel, packageName: "org.test.art",
+      url: "https://example.org/art.apk", digest: digest)
+    let payload = try ParentInbox.open(command.1, channel: channel, key: key, purpose: "install")
+    XCTAssertEqual(payload["sha256"] as? String, digest)
+    XCTAssertThrowsError(try inbox.installCommand(channel: channel, packageName: "org.test.art",
+      url: "https://example.org/art.apk", digest: nil))
+    func page(_ part: Int) throws -> String {
+      let app: [String: Any] = ["packageName": "org.test.art\(part)", "label": "Test",
+        "blocked": false, "system": part == 1]
+      return try ParentInbox.seal(["part": part, "parts": 2, "batch": "sample", "apps": [app]],
+        channel: channel, key: key, purpose: part == 0 ? "app-inventory" : "app-inventory-part")
+    }
+    let head = try page(0)
+    XCTAssertThrowsError(try inbox.receiveInventory(head))
+    XCTAssertTrue(try inbox.receiveInventory(head, messages: [try page(1)]))
+    XCTAssertEqual((inbox.children.first?["apps"] as? [[String: Any]])?.count, 2)
+    XCTAssertThrowsError(try inbox.uninstallCommand(channel: channel, packageName: "org.test.art1"))
+  }
+
   func testProfileCommandTargetsOneRevisionAndNeverPersistsCodes() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "Tablette", code: code)

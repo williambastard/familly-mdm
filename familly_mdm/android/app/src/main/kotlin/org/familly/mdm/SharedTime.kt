@@ -1,0 +1,174 @@
+package org.familly.mdm
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+internal data class SharedBalance(
+    val id: String,
+    val lease: String = "",
+    val credit: Long = 0,
+    val remaining: Long = 0,
+    val minutes: Int = 0,
+    val renewal: Long = 0,
+) {
+    init {
+        require(id.matches(Regex("[0-9a-f]{32}")))
+        require(lease.isEmpty() || lease.matches(Regex("[0-9a-f]{32}")))
+        require(minutes in 0..1440 && remaining in 0..minutes * 60_000L && credit in 0..minOf(remaining, 30_000L))
+    }
+
+    fun spend(ms: Long): SharedBalance {
+        val spent = ms.coerceIn(0L, credit)
+        return copy(credit = credit - spent, remaining = remaining - spent)
+    }
+}
+
+/** Reservations are already charged on the relay. They never survive a process
+ * restart. Only the fact that a plan is required survives, preventing a second
+ * local allowance on reboot or while the network is down. */
+internal class SharedMeter(var balance: SharedBalance?) {
+    private var since = -1L
+    var billed = 0L
+        private set
+    var active = false
+        private set
+
+    fun tick(now: Long, elapsed: Long, running: Boolean) {
+        val prior = balance
+        if (prior != null) {
+            val next = if (prior.renewal <= now) SharedBalance(prior.id)
+                else if (since < 0) prior else prior.spend(elapsed - since)
+            if (prior.lease == next.lease) billed += prior.credit - next.credit
+            balance = next
+        }
+        active = running
+        since = if (running) elapsed else -1
+    }
+
+    fun request(): JSONObject {
+        val b = balance
+        // Never spend seconds being handed back, even on a fast screen-on.
+        if (!active && b != null) balance = b.copy(credit = 0)
+        return JSONObject().put("active", active).put("lease", b?.lease.orEmpty()).put("unused", b?.credit ?: 0L)
+    }
+
+    fun accept(next: SharedBalance?, started: Long, elapsed: Long) {
+        // Keep billing during the round trip, even if the screen turned off
+        // while the request was in flight.
+        balance = if (balance?.id == next?.id && balance?.renewal == next?.renewal)
+            next?.spend(billed - started) else next
+        since = if (active) elapsed else -1
+    }
+}
+
+internal class SharedTime(private val app: Context) {
+    private val prefs = app.getSharedPreferences("shared_time", Context.MODE_PRIVATE)
+    private val meter = SharedMeter(prefs.getString("budget", null)?.let { SharedBalance(it) })
+    private var pending = false
+    private var due = 0L
+    private var generation = 0L
+    private var offline = true
+    val enabled get() = meter.balance != null
+    val hasCredit get() = (meter.balance?.credit ?: 0L) > 0L
+    val waiting get() = enabled && offline && meter.balance?.credit == 0L
+    @Volatile var allowed: Set<String>? = prefs.getStringSet("allowed", null)
+        private set
+
+    companion object {
+        private val worker = Executors.newSingleThreadExecutor()
+    }
+
+    fun clear() {
+        generation++
+        check(prefs.edit().clear().commit())
+        allowed = null
+        meter.balance = null
+        due = 0
+    }
+
+    // Called under ScreenTime's monitor. The network never holds it.
+    fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean): TimeBudget {
+        val running = active && !local.needsProfile && !local.access.blocked &&
+            (local.profileId == null || local.remaining > 0)
+        val changed = running != meter.active
+        meter.tick(now, elapsed, running)
+        if (!pending && (elapsed >= due || changed)) {
+            pending = true
+            val epoch = generation
+            val billed = meter.billed
+            val request = meter.request()
+            worker.execute { exchange(request, billed, epoch) }
+        }
+        val b = meter.balance ?: return local
+        if (local.profileId != null) return local.copy(
+            shared = b, renewAt = if (local.remaining <= b.remaining) local.renewAt else b.renewal,
+            runningSince = if (running && hasCredit) elapsed else -1,
+        )
+        return local.copy(shared = b, renewAt = b.renewal, earned = 0, bonusUsed = 0,
+            runningSince = if (running && b.credit > 0) elapsed else -1)
+    }
+
+    private fun exchange(request: JSONObject, billed: Long, epoch: Long) {
+        var notify = false
+        var applyApps = false
+        try {
+            val remote = RemoteApprovals(app)
+            if (!remote.linked || !remote.relay.configured) return
+            val link = remote.local()
+            val server = remote.relay.server
+            val response = remote.relay.sharedTime(link, server, request)
+            val group = if (response.optInt("assigned", 1) == 0) null
+                else AppCatalogs(link, response.put("catalogs", JSONObject()))
+            val next = group?.budget?.let { id ->
+                require(response.getString("id") == id)
+                SharedBalance(id, response.getString("lease"), response.integer("credit"),
+                    response.integer("remaining"), response.getInt("minutes"), response.integer("renewAt"))
+            }
+            synchronized(ScreenTime) {
+                if (epoch != generation || !remote.linked || remote.local().channel != link.channel ||
+                    !remote.relay.configured || remote.relay.server != server) return
+                val elapsed = SystemClock.elapsedRealtime()
+                if (group != null) {
+                    val key = "version:${group.family}"
+                    require(group.version >= prefs.getLong(key, 0))
+                    if (group.version != prefs.getLong(key, 0)) prefs.edit().putLong(key, group.version).apply()
+                }
+                applyApps = allowed != group?.allowed
+                if (applyApps || next?.id != meter.balance?.id) {
+                    check(prefs.edit().putString("budget", next?.id).putStringSet("allowed", group?.allowed).commit())
+                    allowed = group?.allowed
+                }
+                notify = enabled || next != null || applyApps
+                meter.tick(System.currentTimeMillis(), elapsed, meter.active)
+                meter.accept(next, billed, elapsed)
+                offline = false
+            }
+        } catch (_: Exception) {
+            synchronized(ScreenTime) {
+                notify = enabled && !offline
+                offline = true
+            }
+        } finally {
+            synchronized(ScreenTime) {
+                pending = false
+                val changed = meter.active != request.getBoolean("active")
+                due = SystemClock.elapsedRealtime() + when {
+                    changed -> 0L
+                    !enabled -> 20_000L
+                    offline -> 4_000L
+                    else -> 10_000L
+                }
+                if (changed) notify = true
+            }
+            if (applyApps) runCatching { FamilyPolicy(app).refreshProfileApps() }
+            if (notify) Handler(Looper.getMainLooper()).post {
+                ScreenTimeService.accessChanged(app)
+                MainActivity.foreground?.timeChanged()
+            }
+        }
+    }
+}

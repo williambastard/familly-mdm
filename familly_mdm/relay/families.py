@@ -4,10 +4,17 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 
 ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps)|/joins/([0-9a-f]{32}))?")
 APPS_ROUTE = "/v1/families/apps"
+TIME_ROUTE = "/v1/families/time"
+ZONE = ZoneInfo("Europe/Paris")
+RESERVE_MS = 30_000
+MAX_GRANT = 16384
 APPS_AUTH = re.compile(r"FamillyApps ([0-9a-f]{64})")
 AUTHORIZATION = re.compile(r"(FamillyParent|FamillyJoin) ([0-9a-f]{64})")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}")
@@ -52,13 +59,48 @@ def _digest(token):
     return hashlib.sha256(bytes.fromhex(token)).digest()
 
 
+def _valid_schedule(plan):
+    if not isinstance(plan, dict) or not _matches(IDENTIFIER, plan.get("id")):
+        return False
+    fields = {"id", "school", "holiday", "mode"}
+    if plan.get("mode") == "dates":
+        fields.update({"from", "until"})
+        try:
+            if date.fromisoformat(plan.get("from")) > date.fromisoformat(plan.get("until")):
+                return False
+        except (ValueError, TypeError):
+            return False
+    elif plan.get("mode") not in ("school", "holiday"):
+        return False
+    return plan.keys() == fields and all(
+        isinstance(plan[key], list) and len(plan[key]) == 7 and
+        all(type(n) is int and 0 <= n <= 1440 for n in plan[key])
+        for key in ("school", "holiday"))
+
+
 def _valid_members(entries):
-    return isinstance(entries, dict) and len(entries) <= 10 and all(
+    if not isinstance(entries, dict) or len(entries) > 10 or not all(
         _matches(HEX_TOKEN, member) and isinstance(entry, dict)
-        and entry.keys() == {"group", "grant"} and _matches(IDENTIFIER, entry["group"])
-        and _opaque(entry["grant"], MAX_ENVELOPE)
+        and entry.keys() - {"time"} == {"group", "grant"} and _matches(IDENTIFIER, entry["group"])
+        and _opaque(entry["grant"], MAX_GRANT)
+        and ("time" not in entry or _valid_schedule(entry["time"]))
         for member, entry in entries.items()
-    )
+    ):
+        return False
+    plans = {}
+    for item in entries.values():
+        plan = item.get("time")
+        if plans.setdefault(item["group"], plan) != plan:
+            return False
+    return True
+
+
+def _today(plan, now):
+    day = datetime.fromtimestamp(now, ZONE).date()
+    holiday = plan["mode"] == "holiday" or (plan["mode"] == "dates" and
+        date.fromisoformat(plan["from"]) <= day <= date.fromisoformat(plan["until"]))
+    renewal = datetime.combine(day + timedelta(days=1), time.min, ZONE)
+    return day.isoformat(), plan["holiday" if holiday else "school"][day.weekday()], int(renewal.timestamp()) * 1000
 
 
 class Registry:
@@ -85,6 +127,19 @@ class Registry:
                 PRIMARY KEY(family, member)
             );
             CREATE INDEX IF NOT EXISTS app_member ON app_members(member);
+            CREATE TABLE IF NOT EXISTS time_plans (
+                family TEXT REFERENCES families(id) ON DELETE CASCADE,
+                member TEXT, plan TEXT NOT NULL, PRIMARY KEY(family,member)
+            );
+            CREATE TABLE IF NOT EXISTS time_spent (
+                family TEXT REFERENCES families(id) ON DELETE CASCADE,
+                child TEXT, day TEXT, charged INTEGER NOT NULL, PRIMARY KEY(family,child,day)
+            );
+            CREATE TABLE IF NOT EXISTS time_leases (
+                family TEXT REFERENCES families(id) ON DELETE CASCADE,
+                member TEXT, child TEXT, day TEXT, token TEXT, credit INTEGER NOT NULL,
+                PRIMARY KEY(family,member)
+            );
         """)
 
     def _members(self, family, entries):
@@ -97,6 +152,58 @@ class Registry:
             INSERT INTO app_members(family,member,cohort,grant,catalog) VALUES(?,?,?,?,?)
         """, ((family, member, item["group"], item["grant"], old.get((member, item["group"])))
               for member, item in entries.items()))
+        self.db.execute("DELETE FROM time_plans WHERE family=?", (family,))
+        self.db.executemany("INSERT INTO time_plans VALUES(?,?,?)",
+            ((family, member, json.dumps(item["time"])) for member, item in entries.items() if "time" in item))
+
+    def _balance(self, family, plan, now):
+        day, minutes, renewal = _today(plan, now)
+        row = self.db.execute("SELECT charged FROM time_spent WHERE family=? AND child=? AND day=?",
+                              (family, plan["id"], day)).fetchone()
+        return day, minutes, renewal, row[0] if row else 0
+
+    def screen_time(self, auth, data):
+        # A device can return only the unused part of its last reservation.
+        # Charge before replying, so simultaneous use, a crash or a lost
+        # connection can never grant the same seconds to two screens.
+        if data is None:
+            return 405, None
+        if (data.keys() != {"active", "lease", "unused"} or type(data["active"]) is not bool
+                or type(data["unused"]) is not int or not 0 <= data["unused"] <= RESERVE_MS
+                or (data["lease"] != "" and not _matches(IDENTIFIER, data["lease"]))):
+            return 400, None
+        member = _digest(auth[1]).hex()
+        with self.lock, self.db:
+            now = self.clock()
+            rows = self.db.execute("""
+                SELECT a.family,a.grant,p.plan FROM app_members a JOIN families f ON a.family=f.id
+                LEFT JOIN time_plans p ON p.member=a.member AND p.family=a.family
+                WHERE a.member=? AND f.touched>? LIMIT 2
+            """, (member, now - FAMILY_TTL)).fetchall()
+            if len(rows) > 1:
+                return 409, None
+            if not rows:
+                return 200, {"assigned": 0}
+            family, grant, raw = rows[0]
+            if not raw:
+                return 200, {"grant": grant}
+            plan = json.loads(raw)
+            child = plan["id"]
+            day, minutes, renewal, charged = self._balance(family, plan, now)
+            previous = self.db.execute("""
+                SELECT credit FROM time_leases WHERE family=? AND member=? AND child=? AND day=? AND token=?
+            """, (family, member, child, day, data["lease"])).fetchone()
+            if previous:
+                charged -= min(previous[0], data["unused"])
+            remaining = max(0, minutes * 60_000 - charged)
+            credit = min(remaining, RESERVE_MS, renewal - int(now * 1000)) if data["active"] else 0
+            token = secrets.token_hex(16)
+            self.db.execute("INSERT OR REPLACE INTO time_spent VALUES(?,?,?,?)",
+                            (family, child, day, charged + credit))
+            self.db.execute("INSERT OR REPLACE INTO time_leases VALUES(?,?,?,?,?,?)",
+                            (family, member, child, day, token, credit))
+            return 200, {"grant": grant, "id": child, "lease": token, "credit": credit,
+                         "remaining": remaining, "minutes": minutes, "renewAt": renewal}
 
     def apps(self, auth, data):
         member = _digest(auth[1]).hex()
@@ -111,7 +218,7 @@ class Registry:
                 return 409, None
             family, group, grant = rows[0]
             if data is not None:
-                if (data.keys() != {"grant", "catalog"} or not _opaque(data["grant"], MAX_ENVELOPE)
+                if (data.keys() != {"grant", "catalog"} or not _opaque(data["grant"], MAX_GRANT)
                         or not _opaque(data["catalog"], MAX_CATALOG)):
                     return 400, None
                 if not hmac.compare_digest(data["grant"], grant):
@@ -128,6 +235,9 @@ class Registry:
         # Caller holds the mailbox lock and the SQLite transaction.
         self.db.execute("DELETE FROM family_joins WHERE touched<=?", (now - JOIN_TTL,))
         self.db.execute("DELETE FROM families WHERE touched<=?", (now - FAMILY_TTL,))
+        cutoff = datetime.fromtimestamp(now, ZONE).date().isoformat()
+        self.db.execute("DELETE FROM time_spent WHERE day<?", (cutoff,))
+        self.db.execute("DELETE FROM time_leases WHERE day<?", (cutoff,))
 
     def handle(self, route, auth, data):
         """Return (status, JSON object or None). A GET always has data=None."""
@@ -172,6 +282,11 @@ class Registry:
                 self.db.execute("UPDATE families SET touched=? WHERE id=?", (now, family))
                 result["appSync"] = bool(self.db.execute(
                     "SELECT 1 FROM app_members WHERE family=? LIMIT 1", (family,)).fetchone())
+                for raw, in self.db.execute("SELECT DISTINCT plan FROM time_plans WHERE family=?", (family,)):
+                    plan = json.loads(raw)
+                    _, limit, renewal, charged = self._balance(family, plan, now)
+                    result.setdefault("budgets", {})[plan["id"]] = {
+                        "minutes": limit, "charged": charged, "renewAt": renewal}
                 result.update(roster=row[4], version=row[5], pending=[
                     {"id": key, "payload": payload}
                     for key, payload in self.db.execute("""

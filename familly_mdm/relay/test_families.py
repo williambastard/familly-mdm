@@ -242,3 +242,48 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.request("PUT", second, APPLICANT, SUBMIT)[0], 204)
             fake_time.return_value = now + families.FAMILY_TTL
             self.assertEqual(self.request()[0], 404)
+
+    def test_shared_time(self):
+        members = ["11" * 32, "22" * 32, "33" * 32]
+        plan = {"id": FIRST, "school": [1] * 7, "holiday": [2] * 7, "mode": "school"}
+        grants = {hashlib.sha256(bytes.fromhex(key)).hexdigest(): {
+            "group": FIRST, "grant": "sealed", "time": plan} for key in members}
+        self.assertEqual(self.request("PUT", data={**CREATE, "appSync": grants})[0], 201)
+
+        def spend(key, active=True, lease="", unused=0):
+            return self.request("PUT", families.TIME_ROUTE, "FamillyApps " + key, {
+                "active": active, "lease": lease, "unused": unused})[1]
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            receipts = list(pool.map(spend, members))
+        self.assertEqual(sorted(r["credit"] for r in receipts), [0, 30000, 30000])
+        phone = next(i for i, r in enumerate(receipts) if r["credit"])
+        self.assertEqual(self.request()[1]["budgets"][FIRST]["charged"], 60000)
+        self.stop()
+        self.start()
+        self.assertEqual(spend(members[phone], False, receipts[phone]["lease"], 15000)["remaining"], 15000)
+        self.assertEqual(spend(members[phone], False, receipts[phone]["lease"], 15000)["remaining"], 15000)
+        self.assertEqual(spend(members[(phone+1)%3])["credit"], 15000)
+        # Replacing a catalog key or changing a plan never resets today's time.
+        for item in grants.values():
+            item["group"] = SECOND
+        plan["mode"] = "holiday"
+        self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "appSync": grants})[0], 204)
+        self.assertEqual(spend(members[phone])["remaining"], 60000)
+        self.assertEqual(spend("55"*32), {"assigned": 0})
+        self.assertEqual(self.request("PUT", families.TIME_ROUTE, PARENT, {})[0], 401)
+        self.assertEqual(self.request("PUT", families.TIME_ROUTE, "FamillyApps "+members[0], {
+            "active": True, "lease": "", "unused": -1})[0], 400)
+
+    def test_calendar_and_schedule_validation(self):
+        plan = {"id": FIRST, "school": list(range(7)), "holiday": list(range(10,17)),
+                "mode": "dates", "from": "2026-03-29", "until": "2026-03-29"}
+        self.assertTrue(families._valid_schedule(plan))
+        for bad in [{"school": [1]*6}, {"holiday": [True]*7}, {"school":[1441]*7},
+                    {"from":"2026-03-31"}, {"mode": "other"}]:
+            self.assertFalse(families._valid_schedule({**plan, **bad}))
+        start = families.datetime(2026, 3, 29, tzinfo=families.ZONE).timestamp()
+        day, limit, renewal = families._today(plan, start)
+        self.assertEqual((day, limit), ("2026-03-29", 16))
+        self.assertEqual(renewal / 1000 - start, 23 * 3600)
+        self.assertEqual(families._today(plan, renewal / 1000)[1], 0)

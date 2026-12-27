@@ -151,20 +151,56 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         return body.getLong("version") to rules
     }
 
-    fun appInventory(apps: List<Map<String, Any>>): String = seal("app-inventory", JSONObject()
-        .put("apps", JSONArray(apps.take(50).map { JSONObject().put("packageName", it["packageName"])
-            .put("label", (it["label"] as? String).orEmpty().take(60)).put("blocked", it["blocked"]) })))
+    // Send page zero last in the legacy slot. Only merge pages belonging to
+    // this snapshot, never a partial list from an interrupted publication.
+    fun inventoryPages(apps: List<Map<String, Any>>): List<String> {
+        val batch = newResetNonce()
+        val pages = mutableListOf(JSONArray())
+        var bytes = 0
+        for (app in apps) {
+            val name = app["packageName"] as String
+            val row = JSONObject().put("packageName", name)
+                .put("label", (app["label"] as? String).orEmpty().ifBlank { name }.take(60))
+                .put("blocked", app["blocked"])
+            if (app["system"] == true) row.put("system", true)
+            val size = row.toString().toByteArray().size + 1
+            if (bytes + size > 5800 || pages.last().length() >= 50) {
+                pages.add(JSONArray())
+                bytes = 0
+            }
+            pages.last().put(row)
+            bytes += size
+        }
+        require(pages.size <= 20) { "Inventaire trop volumineux." }
+        return pages.mapIndexed { index, rows ->
+            seal(if (index == 0) "app-inventory" else "app-inventory-part", JSONObject()
+                .put("apps", rows).put("batch", batch).put("part", index).put("parts", pages.size))
+        }
+    }
 
-    fun readAppInventory(token: String): List<Map<String, Any>> {
-        val rows = open("app-inventory", token).getJSONArray("apps")
-        require(rows.length() <= 50)
-        return (0 until rows.length()).map { index ->
-            val row = rows.getJSONObject(index)
-            val name = row.getString("packageName")
-            require(PlayStore.validPackage(name) && name != "org.familly.mdm")
-            val label = row.getString("label").take(60)
-            mapOf("packageName" to name, "label" to label,
-                "blocked" to row.getBoolean("blocked"))
+    fun readInventory(messages: List<String>): List<Map<String, Any>>? {
+        val head = messages.firstNotNullOfOrNull { runCatching { open("app-inventory", it) }.getOrNull() }
+            ?: return null
+        val count = head.optInt("parts", 1)
+        require(count in 1..20)
+        val pages = mutableMapOf(0 to head)
+        if (count > 1) for (message in messages) {
+            val part = runCatching { open("app-inventory-part", message) }.getOrNull() ?: continue
+            if (part.getString("batch") != head.getString("batch")) continue
+            val index = part.getInt("part")
+            require(index in 1 until count && pages.put(index, part) == null)
+        }
+        if (pages.size != count) return null
+        return (0 until count).flatMap { page ->
+            val rows = pages.getValue(page).getJSONArray("apps")
+            require(rows.length() <= 50)
+            List(rows.length()) { index ->
+                val row = rows.getJSONObject(index)
+                val name = row.getString("packageName")
+                require(PlayStore.validPackage(name))
+                mapOf("packageName" to name, "label" to row.getString("label").take(60),
+                    "blocked" to row.getBoolean("blocked"), "system" to row.optBoolean("system"))
+            }
         }
     }
 
@@ -240,6 +276,15 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             if (key == "numbers") (0 until numbers.length()).map { numbers.getString(it) } else time.get(key)
         }
         return TimeRules.fromSettings(values).settings()
+    }
+
+    fun installCommand(command: RemoteInstall): String = seal("install", command.json())
+
+    fun readInstallCommand(token: String, now: Long = System.currentTimeMillis()): RemoteInstall {
+        val body = open("install", token)
+        return RemoteInstall(body.getString("id"), body.getString("packageName"), issuedAt(body, now),
+            if (body.has("url")) body.get("url") as String else null,
+            if (body.has("sha256")) body.get("sha256") as String else null)
     }
 
     fun uninstallCommand(id: String, packageName: String, now: Long = System.currentTimeMillis()): String =

@@ -10,6 +10,14 @@ Pour [une demande Google Play](../README.md#demandes-google-play-et-notification
 
 Lors d’un partage d’écran consenti sur le téléphone de l’enfant, le relais garde uniquement la dernière image chiffrée de chaque canal en mémoire vive. Elle expire après cinq secondes, même si le parent la consulte plusieurs fois. Le relais supprime aussi les images expirées quand aucun téléphone ne le contacte. Le partage ne crée ni enregistrement SQLite ni notification, même si le relais dispose d’un volume persistant.
 
+## Compteur familial
+
+Le parent enregistre les deux semaines types et la période active en même temps que les associations. Le relais reçoit les limites en minutes, les dates de vacances éventuelles et un identifiant aléatoire par enfant pour arbitrer le temps partagé. Les prénoms, les noms des équipements, la sélection d’applications et les commandes d’installation restent chiffrés. Une installation directe contacte le serveur HTTPS de l’éditeur depuis l’Android.
+
+Les appareils utilisent la même authentification individuelle que les catalogues pour `PUT /v1/families/time`. Le serveur détermine l’enfant à partir de l’association autorisée par le parent. SQLite débite les réservations de 30 secondes dans la même transaction que le retour de la part inutilisée de la précédente. Seul le dernier jeton de cet appareil pour cet enfant et ce jour permet une restitution. Le relais conserve le total courant et la dernière réservation de chaque appareil. Il purge les journées passées lors du nettoyage. Le changement de clé du catalogue n’efface pas le temps consommé. Les parents voient le solde via la lecture authentifiée de la famille.
+
+Déployez le relais avec sa base SQLite persistante et ses données de fuseaux horaires avant les clients. Utilisez des clients à jour pour modifier le registre. Sauvegardez la base, car la copie chiffrée des parents contient les plannings mais pas la consommation en cours.
+
 ## Essai local
 
 Depuis le dossier `relay/`, avec Python 3.13, lancez les tests puis démarrez le serveur. Les tests simulent les appels aux services de notification.

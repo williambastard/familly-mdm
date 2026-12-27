@@ -460,6 +460,113 @@ extension _FamilyManagement on _FamilyHomeState {
     );
   }
 
+  List<RowData> devicesFor(String id) => [
+    for (final device in children)
+      if (roster?.assignments[device['channel']] == id &&
+          device['platform'] != 'ios' &&
+          device['managedPlay'] != true)
+        device,
+  ];
+
+  List<Widget> childCards(FamilyRoster r) => [
+    if (r.groups.isEmpty) ...[
+      const Text(
+        'Créez un enfant, puis associez ses appareils et choisissez ses applications.',
+      ),
+      space,
+    ],
+    for (final group in r.groups.entries)
+      FamilyChildCard(
+        name: group.value,
+        devices: [
+          for (final entry in r.names.entries)
+            if (r.assignments[entry.key] == group.key) entry.value,
+        ],
+        plan: r.plans[group.key],
+        balance: family?.budgets[group.key],
+        appCount: r.allowed[group.key]?.length,
+        onEdit: () => editGroup(group.key),
+        onRemove: () => deleteGroup(group.key),
+        onPlan: () => editChildPlan(group.key),
+        onApps: () => editChildApps(group.key),
+        onInstall: devicesFor(group.key).isEmpty
+            ? null
+            : () => installFor(devicesFor(group.key), group.key),
+      ),
+    OutlinedButton.icon(
+      onPressed: () => editGroup(),
+      icon: const Icon(Icons.person_add_alt_1_rounded),
+      label: const Text('Créer un enfant'),
+    ),
+    space,
+  ];
+
+  Future<void> editChildPlan(String id) async {
+    final account = family!;
+    final r = account.roster!;
+    final first = devicesFor(id).firstOrNull;
+    final result = await showDialog<ChildPlan>(
+      context: context,
+      builder: (_) => PlanEditor(
+        name: r.groups[id]!,
+        plan:
+            r.plans[id] ??
+            ChildPlan.standard(
+              first == null
+                  ? 30
+                  : _childSettings(first)?.time['minutes'] as int? ?? 30,
+            ),
+      ),
+    );
+    if (result != null) {
+      await editFamily(account, (next) => next.plans[id] = result);
+    }
+  }
+
+  Future<void> editChildApps(String id) async {
+    final account = family!;
+    final r = account.roster!;
+    final result = await showDialog<({Set<String>? allowed})>(
+      context: context,
+      builder: (_) => ChildAppsEditor(
+        name: r.groups[id]!,
+        allowed: r.allowed[id],
+        devices: devicesFor(id),
+      ),
+    );
+    if (result != null) {
+      await editFamily(account, (next) {
+        if (result.allowed == null) {
+          next.allowed.remove(id);
+        } else {
+          next.allowed[id] = Set.unmodifiable(result.allowed!);
+        }
+      });
+    }
+  }
+
+  Future<void> installFor(List<RowData> targets, String? group) async {
+    if (!online) return notify('Configurez le relais familial.');
+    final started = epoch;
+    final account = family;
+    final result = await showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (_) => InstallDialog(
+        devices: targets,
+        allowed: roster?.allowed[group],
+        apps: [
+          if (group != null)
+            for (final device in devicesFor(group)) ...rows(device['apps']),
+        ],
+      ),
+    );
+    if (result == null || !active(started) || !admin || !parent) return;
+    if (account?.roster?.version != roster?.version) {
+      return notify('Les appareils ont changé. Vérifiez la sélection.');
+    }
+    await execute('installChildApp', result);
+  }
+
   Future<void> editGroup([String? group]) async {
     final current = family!;
     final r = current.roster!;
@@ -482,8 +589,8 @@ extension _FamilyManagement on _FamilyHomeState {
     final current = family!;
     final ok = await prompt(
       Prompt(
-        'Supprimer ce groupe ?',
-        'Les appareils de ${current.roster!.groups[group]} resteront associés à la famille. Les parents traiteront leurs demandes séparément.',
+        'Supprimer cet enfant ?',
+        'Les appareils de ${current.roster!.groups[group]} resteront associés à la famille. Le planning commun et la sélection d’applications seront retirés.',
         const [],
         action: 'Supprimer',
       ),
@@ -552,7 +659,7 @@ extension _FamilyManagement on _FamilyHomeState {
             SimpleDialogOption(
               onPressed: () => Navigator.pop(dialog, ''),
               child: const Text(
-                'Créer un groupe enfant',
+                'Créer un enfant',
                 style: TextStyle(color: forest, fontWeight: FontWeight.bold),
               ),
             ),
@@ -567,7 +674,7 @@ extension _FamilyManagement on _FamilyHomeState {
       if (group.isEmpty) {
         final name = await prompt(
           const Prompt(
-            'Créer un groupe enfant',
+            'Créer un enfant',
             'Les demandes identiques des appareils de cet enfant seront regroupées.',
             ['Prénom'],
             action: 'Associer',
@@ -759,36 +866,7 @@ extension _FamilyManagement on _FamilyHomeState {
           ),
         if (r != null) ...[
           const SectionTitle('Groupes enfants'),
-          const Text(
-            'Autorisez ou refusez en une fois les demandes identiques des appareils d’un même enfant.',
-          ),
-          space,
-          for (final g in r.groups.entries)
-            Panel(
-              child: ListTile(
-                leading: const Icon(Icons.face_outlined, color: forest),
-                title: Text(g.value),
-                subtitle: Text(
-                  !r.assignments.containsValue(g.key)
-                      ? 'Aucun appareil'
-                      : r.names.entries
-                            .where((e) => r.assignments[e.key] == g.key)
-                            .map((e) => e.value)
-                            .join(' · '),
-                ),
-                onTap: familyRefreshing ? null : () => editGroup(g.key),
-                trailing: IconButton(
-                  onPressed: familyRefreshing ? null : () => deleteGroup(g.key),
-                  tooltip: 'Supprimer le groupe',
-                  icon: const Icon(Icons.delete_outline),
-                ),
-              ),
-            ),
-          OutlinedButton.icon(
-            onPressed: familyRefreshing ? null : () => editGroup(),
-            icon: const Icon(Icons.group_add_outlined),
-            label: const Text('Créer un groupe enfant'),
-          ),
+          ...childCards(r),
           if (children.any((d) => !r.devices.containsKey(d['channel'])))
             TextButton(
               onPressed: shareLocalDevices,

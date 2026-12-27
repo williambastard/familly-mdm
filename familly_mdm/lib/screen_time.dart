@@ -103,7 +103,7 @@ class _RemainingTimeState extends State<RemainingTime> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    '${time['minutes']} min par jour',
+                    time['shared'] == true ? '${time['minutes']} min • Tous tes appareils' : '${time['minutes']} min par jour',
                     style: const TextStyle(
                       color: ink,
                       fontWeight: FontWeight.w800,
@@ -265,6 +265,7 @@ class TimeOut extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final blocked = time['accessBlocked'] == true;
+    final waiting = time['waitingForTime'] == true && !blocked;
     final exercise = blocked ? null : time['exercise'] as RowData?;
     final numbers = (time['numbers'] as List).cast<String>();
     return Column(
@@ -275,6 +276,7 @@ class TimeOut extends StatelessWidget {
           footer: Text(
             blocked
                 ? 'Ton parent peut te redonner accès à distance.'
+                : waiting ? 'Le compteur commun reprendra dès la reconnexion.'
                 : _renewal(time, forChild: true),
             style: const TextStyle(color: ink, fontWeight: FontWeight.w600),
           ),
@@ -282,7 +284,7 @@ class TimeOut extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                blocked ? 'Accès bloqué' : 'Time Out !',
+                blocked ? 'Accès bloqué' : waiting ? 'Connexion requise' : 'Time Out !',
                 style: const TextStyle(
                   color: ink,
                   fontSize: 26,
@@ -295,7 +297,7 @@ class TimeOut extends StatelessWidget {
               Text(
                 blocked
                     ? 'Ton parent a mis le téléphone en pause.'
-                    : 'C’est l’heure de faire une pause.',
+                    : waiting ? 'Vérifie ta connexion avec ton parent.' : 'C’est l’heure de faire une pause.',
                 style: const TextStyle(
                   color: ink,
                   fontSize: 16,

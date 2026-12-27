@@ -19,6 +19,20 @@ internal object ScreenTime {
         context.getSystemService(PowerManager::class.java).isInteractive &&
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
+    private var shared: SharedTime? = null
+    private fun sharedTime(context: Context) = shared ?: SharedTime(context.applicationContext).also { shared = it }
+
+    @Synchronized
+    fun forgetShared(context: Context) {
+        sharedTime(context).clear()
+    }
+
+    @Synchronized
+    fun restrictApps(context: Context, local: Set<String>?): Set<String>? {
+        val allowed = sharedTime(context).allowed ?: return local
+        return local?.intersect(allowed) ?: allowed
+    }
+
     private var current: ScreenLedger? = null
     private fun ledger(context: Context) = current ?: ScreenLedger(
         context.getSharedPreferences("screen_time", Context.MODE_PRIVATE)
@@ -32,8 +46,13 @@ internal object ScreenTime {
         val book = ledger(context)
         val end = close || !interactive(context) || MainActivity.foreground?.parentSession == true
         if (end && book.child != null) displayed = null
-        return book.sample(System.currentTimeMillis(), SystemClock.elapsedRealtime(), boot(context),
-            active = !pause && !ScreenTimeService.configuring, close = end)
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val shared = sharedTime(context)
+        val active = !pause && !ScreenTimeService.configuring && !end
+        val countLocal = !shared.enabled || (book.child != null && shared.hasCredit)
+        val local = book.sample(now, elapsed, boot(context), active = active && countLocal, close = end)
+        return shared.apply(local, now, elapsed, active)
     }
 
     @Synchronized
@@ -55,7 +74,7 @@ internal object ScreenTime {
 
     fun unlockProfile(activity: MainActivity, pin: String, currentSession: () -> Boolean) {
         fun ready() = currentSession() && MainActivity.foreground === activity && !activity.parentSession &&
-            interactive(activity) && managed(activity) && !ScreenTimeService.configuring
+            interactive(activity) && managed(activity) && ScreenTimeService.monitoring && !ScreenTimeService.configuring
         val (profiles, started) = synchronized(this) {
             val book = ledger(activity)
             check(ready() && book.needsProfile && !book.access.blocked) { "Déverrouillage indisponible." }
@@ -69,7 +88,7 @@ internal object ScreenTime {
             val book = ledger(activity)
             book.open(profile, started, SystemClock.elapsedRealtime(), boot(activity))
             displayed = null
-            sample(activity)
+            check(!sample(activity).needsProfile) { "Session interrompue." }
             ScreenTimeService.accessChanged(activity)
         }
         if (profile == null) open() else FamilyPolicy(activity).enterProfile(profile.allowed, ::open)
@@ -160,7 +179,13 @@ internal object ScreenTime {
         val b = sample(context)
         return buildMap {
             putAll(b.rules.settings(includeNumbers = admin || b.locked))
-            put("remaining", b.remaining)
+            put("remaining", b.displayRemaining)
+            if (b.shared != null) {
+                put("shared", true)
+                put("waitingForTime", sharedTime(context).waiting)
+                if (!admin) put("minutes", if (b.profileId == null) b.shared.minutes
+                    else minOf(b.shared.minutes, b.rules.minutes))
+            }
             put("earned", b.earned)
             put("renewAt", b.renewAt)
             put("locked", b.locked)

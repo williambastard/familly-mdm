@@ -40,6 +40,15 @@ internal object AppSync {
         }
     }
 
+    fun install(context: Context, command: RemoteInstall, link: FamilyLink, server: String) {
+        val app = context.applicationContext
+        worker.execute {
+            runCatching { command.run(app, link, server) }.onFailure {
+                Log.w("FamillyMDM", "Installation distante refusée (${it.javaClass.simpleName}).")
+            }
+        }
+    }
+
     fun state(context: Context) = context.getSharedPreferences("app_sync", Context.MODE_PRIVATE)
 
     fun defer(context: Context, key: String, delay: Long) {
@@ -64,8 +73,9 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         relay.configured && relay.server == server && policy.enabled && ScreenTime.managed(context) &&
         !ScreenTimeService.configuring && !ManagedPlay.enabled(context)
 
-    private fun allowed(name: String) = paired() && queue.allowsSync(name) &&
-        name !in state.getStringSet("blocked", emptySet()).orEmpty()
+    private fun allowed(name: String) = paired() &&
+        syncPermitted(name, group.allowed, ScreenTime.restrictApps(context, null),
+            state.getStringSet("blocked", emptySet()).orEmpty()) && queue.allowsSync(name)
 
     private fun client(source: String, app: CatalogApp) = ApkArchiveClient(
         server, link, group.archiveKey(source, app), relay, app.installedAt)
@@ -87,7 +97,8 @@ private class AppTransfer(private val context: Context, private val remote: Remo
                 runCatching { packages.abandonSession(session.sessionId) }
             }
         }
-        val present = context.packageManager.getInstalledPackages(0).mapTo(mutableSetOf()) { it.packageName }
+        val installed = context.packageManager.getInstalledPackages(0)
+        val present = installed.mapTo(mutableSetOf()) { it.packageName }
         for ((source, app) in group.candidates()) {
             if (app.name in present || !allowed(app.name)) continue
             val archive = client(source, app)
@@ -102,7 +113,12 @@ private class AppTransfer(private val context: Context, private val remote: Remo
                 temp.deleteRecursively()
             }
         }
-        publish(present)
+        val userApps = installed.mapNotNullTo(mutableSetOf()) { pkg ->
+            val app = pkg.applicationInfo ?: return@mapNotNullTo null
+            pkg.packageName.takeIf { syncablePackage(it) && !GoogleSupervision.system(app.flags) &&
+                app.enabled && !app.isResourceOverlay && play.installedFromPlay(it) }
+        }
+        publish(userApps)
     }
 
     private fun restore(source: String, app: CatalogApp, archive: ApkArchiveClient, retry: String) {
@@ -115,7 +131,8 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         // A parent may have reassigned a tablet or the source may have
         // withdrawn a package during the download.
         val current = relay.appCatalogs(link, server) ?: return
-        if (current.grant != group.grant || current.entries[source]?.contains(app) != true) return
+        if (current.grant != group.grant || current.entries[source]?.contains(app) != true ||
+            archive.latest() != info) return
         val result = Intent(context, AppSyncResultReceiver::class.java)
             .setData(Uri.fromParts("package", name, null)).putExtra("retry", retry)
         val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
@@ -125,7 +142,7 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         installer.install(release, callback.intentSender) { allowed(name) }
     }
 
-    private fun publish(present: Set<String>) {
+    private fun publish(userApps: Set<String>) {
         val original = group.entries[group.member].orEmpty().associateBy { it.name }
         val published = original.toMutableMap()
         fun save() {
@@ -133,14 +150,14 @@ private class AppTransfer(private val context: Context, private val remote: Remo
             relay.appCatalogs(link, server, group.publish(published.values))
         }
         // An unavailable or uninstalled app is withdrawn before any new upload.
-        fun eligible(name: String) = name in present && syncablePackage(name) &&
-            play.installedFromPlay(name) && allowed(name) &&
-            runCatching { installer.installed(name) != null }.getOrDefault(false)
-        if (published.keys.removeAll { !eligible(it) }) save()
-        for (name in present.sorted()) {
-            if (!syncablePackage(name) || !play.installedFromPlay(name) || !allowed(name)) continue
+        val releases = userApps.mapNotNull { name ->
+            if (!allowed(name)) null else runCatching { installer.installed(name) }.getOrNull()
+        }.associateBy { it.name }
+        if (published.keys.retainAll(releases.keys)) save()
+        for ((name, release) in releases.toSortedMap()) {
+            val retry = "upload:$name:${release.version}"
+            if (state.getLong(retry, 0) > System.currentTimeMillis()) continue
             try {
-                val release = installer.installed(name) ?: continue
                 val app = release.entry()
                 if (original[name] == app && state.getLong("verify:$name", 0) > System.currentTimeMillis()) continue
                 val archive = client(group.member, app)
@@ -150,13 +167,17 @@ private class AppTransfer(private val context: Context, private val remote: Remo
                 }
                 val existing = archive.latest()
                 if (existing == null || existing.version < app.version) {
-                    if (!archive.upload(release) { allowed(name) && play.installedFromPlay(name) &&
-                            installer.installed(name) == release }) continue
+                    val uploaded = archive.upload(release) {
+                        allowed(name) && play.installedFromPlay(name) && installer.installed(name) == release
+                    }
+                    if (!uploaded) continue
                 } else require(app.matches(existing))
                 if (!allowed(name) || installer.installed(name) != release) continue
                 if (published.put(name, app) != app) save()
                 AppSync.defer(context, "verify:$name", 24 * 3600_000L)
             } catch (e: Exception) {
+                // In particular, avoid repeatedly sending large transfers to a full relay.
+                AppSync.defer(context, retry, if (e is IllegalArgumentException) 6 * 3600_000L else 15 * 60_000L)
                 Log.w("FamillyMDM", "Sauvegarde différée (${e.javaClass.simpleName}).")
             }
         }
@@ -178,6 +199,10 @@ class AppSyncResultReceiver : BroadcastReceiver() {
             return
         }
         AppSync.state(context).edit().remove(retry).apply()
+        if (retry.startsWith("parent:")) {
+            ArchiveSync.refresh()
+            return
+        }
         val queue = PlayRequests(context)
         val row = queue.list().firstOrNull { it["packageName"] == name }
         if (row?.get("status") == "approved") {

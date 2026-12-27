@@ -408,11 +408,14 @@ class FamilyPolicy(private val context: Context) {
     private fun manageableApps(): List<ApplicationInfo> {
         requireOwner()
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(launcher, 0)
-            .map { it.activityInfo.applicationInfo }
-            .distinctBy { it.packageName }
-            .filter { canManageApp(it.packageName, it.flags, context.packageName,
-                GoogleSupervision.trusted(pm, it.packageName, it.flags)) }
+        val launchable = pm.queryIntentActivities(launcher, 0).mapTo(mutableSetOf()) { it.activityInfo.packageName }
+        val essential = InitialCleanup(context).essentialPackages()
+        return pm.getInstalledApplications(0).filter { app ->
+            val name = app.packageName
+            PlayStore.validPackage(name) && !app.isResourceOverlay && app.enabled &&
+                cleanupAction(name, app.flags, app.category, name in launchable, essential,
+                    GoogleSupervision.trusted(pm, name, app.flags)) != CleanupAction.KEEP
+        }
     }
 
     private val temporary get() = settings.getStringSet("profileSuspensions", null).orEmpty()
@@ -426,25 +429,32 @@ class FamilyPolicy(private val context: Context) {
         val policy = profileApps(apps)
         apps.sortedBy { it.loadLabel(pm).toString().lowercase() }.map {
             mapOf("packageName" to it.packageName, "label" to it.loadLabel(pm).toString(),
-                "blocked" to policy.globallyBlocked(it.packageName))
+                "blocked" to policy.globallyBlocked(it.packageName), "system" to GoogleSupervision.system(it.flags))
         }
     }
 
     private fun applyApps(allowed: Set<String>?, rules: Map<String, Boolean> = emptyMap(),
                           apps: List<ApplicationInfo> = manageableApps()) {
-        profileApps(apps).apply(allowed, rules, { names ->
+        profileApps(apps).apply(ScreenTime.restrictApps(context, allowed), rules, { names ->
             check(settings.edit().putStringSet("profileSuspensions", names).commit())
         }) { names, blocked -> dpm.setPackagesSuspended(admin, names.toTypedArray(), blocked).toSet() }
     }
 
     // Keep the kiosk closed until Android confirms all suspensions for this profile.
     internal fun enterProfile(allowed: Set<String>, open: () -> Unit) = synchronized(FamilyPolicy::class.java) {
-        applyApps(allowed)
-        open()
+        try {
+            applyApps(allowed)
+            open()
+        } catch (e: RuntimeException) {
+            // A lock can arrive while Android is changing suspensions. Undo any
+            // releases even if the kiosk was already active and stays active.
+            runCatching { refreshProfileApps() }
+            throw e
+        }
     }
 
     internal fun refreshProfileApps() = synchronized(FamilyPolicy::class.java) {
-        val allowed = ScreenTime.allowedApps(context)
+        val allowed = ScreenTime.restrictApps(context, ScreenTime.allowedApps(context))
         if (allowed == null && temporary.isEmpty()) return@synchronized
         try {
             applyApps(allowed)
@@ -466,7 +476,7 @@ class FamilyPolicy(private val context: Context) {
 
     fun uninstallApp(name: String) {
         requireOwner()
-        require(apps().any { it["packageName"] == name }) { "Application non modifiable." }
+        require(apps().any { it["packageName"] == name && it["system"] != true }) { "Application non modifiable." }
         val callbackIntent = Intent(context, RemoteUninstallReceiver::class.java)
             .setData(Uri.fromParts("package", name, null))
         val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0

@@ -65,6 +65,14 @@ internal class ArchiveInstaller(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
+    fun parentFile(name: String, apk: File, issued: Long): ArchiveRelease {
+        val info = requireNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES))
+        require(info.packageName == name && info.longVersionCode > 0 &&
+            requireNotNull(info.applicationInfo).flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        return ArchiveRelease(name, info.longVersionCode, info.signer(), listOf(apk), issued)
+    }
+
+    @Suppress("DEPRECATION")
     private fun verify(release: ArchiveRelease, files: List<File>) {
         val privateRoot = context.dataDir.canonicalFile
         require(files.firstOrNull()?.name == "base.apk" && files.distinct().size == files.size &&

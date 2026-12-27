@@ -541,7 +541,7 @@ class _FamilyGroupState extends State<_FamilyGroup> {
     scrollable: true,
     insetPadding: const EdgeInsets.all(16),
     title: Text(
-      widget.groupId == null ? 'Ajouter un enfant' : 'Modifier le groupe',
+      widget.groupId == null ? 'Ajouter un enfant' : 'Prénom et appareils',
     ),
     content: SizedBox(
       width: 400,
@@ -562,6 +562,10 @@ class _FamilyGroupState extends State<_FamilyGroup> {
             onSubmitted: (_) => FocusScope.of(context).unfocus(),
           ),
           space,
+          if (widget.groupId == null) ...[
+            const Text('Le planning démarre à 30 min par jour, modifiable après la création. Une connexion au relais est requise.'),
+            space,
+          ],
           const Text(
             'Les Android entièrement gérés de cet enfant installent automatiquement les applications Google Play compatibles des autres appareils du groupe. Les données restent sur chaque appareil.',
           ),

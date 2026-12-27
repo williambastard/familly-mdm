@@ -165,8 +165,9 @@ struct ParentInbox: Codable {
     let packageName: String
     let label: String
     let blocked: Bool
+    let system: Bool?
     var row: [String: Any] {
-      ["packageName": packageName, "label": label, "blocked": blocked]
+      ["packageName": packageName, "label": label, "blocked": blocked, "system": system == true]
     }
   }
 
@@ -335,17 +336,34 @@ struct ParentInbox: Codable {
   }
 
   @discardableResult
-  mutating func receiveInventory(_ token: String) throws -> Bool {
+  mutating func receiveInventory(_ token: String, messages: [String] = []) throws -> Bool {
     let parts = token.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count == 3, parts[0] == "F1", let channel = parts.dropFirst().first.map(String.init),
       var phone = phones[channel] else { throw Self.invalid }
     let body = try Self.open(token, channel: channel, key: phone.key, purpose: "app-inventory")
-    guard let rows = body["apps"] as? [[String: Any]], rows.count <= 300 else { throw Self.invalid }
+    guard var rows = body["apps"] as? [[String: Any]], rows.count <= 300 else { throw Self.invalid }
+    let count = body["parts"] as? Int ?? 1
+    guard (1...20).contains(count) else { throw Self.invalid }
+    if count > 1 {
+      guard let batch = body["batch"] as? String else { throw Self.invalid }
+      var pages: [Int: [[String: Any]]] = [:]
+      for item in messages {
+        guard let part = try? Self.open(item, channel: channel, key: phone.key, purpose: "app-inventory-part"),
+          part["batch"] as? String == batch else { continue }
+        guard let index = part["part"] as? Int, (1..<count).contains(index), pages[index] == nil,
+          let apps = part["apps"] as? [[String: Any]], apps.count <= 50 else { throw Self.invalid }
+        pages[index] = apps
+      }
+      for index in 1..<count {
+        guard let page = pages[index] else { throw Self.invalid }
+        rows.append(contentsOf: page)
+      }
+    }
     let apps = try rows.map { row -> RemoteApp in
       guard let name = row["packageName"] as? String, Self.playListing(name) != nil,
         let label = row["label"] as? String, !label.isEmpty,
         let blocked = row["blocked"] as? Bool else { throw Self.invalid }
-      return RemoteApp(packageName: name, label: String(label.prefix(100)), blocked: blocked)
+      return RemoteApp(packageName: name, label: String(label.prefix(100)), blocked: blocked, system: row["system"] as? Bool)
     }
     if phone.apps != apps {
       let installed = Set(apps.map(\.packageName))
@@ -583,8 +601,26 @@ struct ParentInbox: Codable {
     return (id, message)
   }
 
+  func installCommand(channel: String, packageName: String, url: String?, digest: String?) throws -> (String, String) {
+    guard let phone = phones[channel], phone.platform != "ios", phone.managedTarget == nil,
+      Self.playListing(packageName) != nil, (url == nil) == (digest == nil) else { throw Self.invalid }
+    let id = UUID().uuidString.lowercased()
+    let raw = id.replacingOccurrences(of: "-", with: "")
+    let slot = String(raw.prefix(12)) + "0" + String(raw.suffix(19))
+    var body: [String: Any] = ["id": id, "packageName": packageName,
+      "issued": Int64(Date().timeIntervalSince1970 * 1000)]
+    if let url, let digest {
+      guard url.utf8.count <= 2048, let uri = URL(string: url), uri.scheme == "https",
+        uri.host != nil, uri.user == nil, uri.password == nil, uri.fragment == nil, (uri.port ?? 443) == 443,
+        digest.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil else { throw Self.invalid }
+      body["url"] = url
+      body["sha256"] = digest
+    }
+    return (slot, try Self.seal(body, channel: channel, key: phone.key, purpose: "install"))
+  }
+
   func uninstallCommand(channel: String, packageName: String) throws -> (String, String) {
-    guard let phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName }) else {
+    guard let phone = phones[channel], phone.apps.contains(where: { $0.packageName == packageName && $0.system != true }) else {
       throw ParentError("Cette application n’apparaît pas dans la dernière liste reçue. Synchronisez le téléphone.")
     }
     let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")

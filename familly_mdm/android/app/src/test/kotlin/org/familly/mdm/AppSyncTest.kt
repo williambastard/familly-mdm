@@ -76,6 +76,18 @@ class AppSyncTest {
         }
     }
 
+    @Test fun aBlockWinsEvenWhenTheGrantAndDevicePolicyArriveOutOfOrder() {
+        val selected = setOf(app.name)
+        val others = setOf("org.example.other")
+        assertTrue(syncPermitted(app.name, null, null, emptySet()))
+        assertTrue(syncPermitted(app.name, selected, selected, others))
+        assertFalse(syncPermitted(app.name, emptySet(), null, emptySet()))
+        assertFalse(syncPermitted(app.name, null, emptySet(), emptySet()))
+        assertFalse(syncPermitted(app.name, others, selected, emptySet()))
+        assertFalse(syncPermitted(app.name, selected, others, emptySet()))
+        assertFalse(syncPermitted(app.name, selected, selected, selected))
+    }
+
     @Test fun refusalAndRemovalSurviveClearingHistoryAndRestart() {
         val queue = PlayRequests(folder.root)
         assertTrue(queue.allowsSync(app.name))

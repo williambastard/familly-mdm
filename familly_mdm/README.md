@@ -197,6 +197,44 @@ Android bloque le [retour aux paramètres d’usine depuis les réglages](https:
 
 Le [service Android de premier plan](https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted) conserve le compteur localement. À l’expiration, l’écran **Time Out !** s’ouvre en [mode kiosque Android](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode). L’espace parent reste protégé par le mot de passe. Vérifiez le comportement du téléphone et des appels après l’inscription et après redémarrage. Un arrêt brutal peut faire perdre les dernières secondes entre deux sauvegardes. Pour modifier ces réglages à distance, mettez à jour les deux applications puis ouvrez **Téléphones → Temps d’écran** sur l’iPhone ou l’Android du parent.
 
+## Planning et applications par enfant
+
+Mettez à jour le relais, Familly Parent et chaque Android géré. Les fonctions de temps partagé et de gestion des applications nécessitent que Familly MDM soit propriétaire de l’appareil enfant. Le parent peut utiliser un iPhone ou un Android. Le mode limité, les iPhone enfants et les appareils administrés par Android Device Policy gardent leurs fonctions habituelles.
+
+1. Dans **Demandes → Mes enfants**, touchez **Créer un enfant**. Si la famille n’existe pas encore, créez d’abord son code. Vous pouvez enregistrer un prénom avant d’ajouter des appareils.
+2. Sur la fiche, choisissez **Appareils** ou **Associer un appareil**. Cochez les équipements déjà associés à la famille. Pour un nouvel appareil, scannez le code Famille depuis celui-ci, puis choisissez l’enfant en validant la demande sur le parent. Un appareil appartient à un seul enfant dans la famille.
+3. Touchez **Planning**. Indiquez de 0 à 1 440 minutes pour chacun des sept jours de la semaine d’école et de la semaine de vacances. **Copier lundi sur les 7 jours** remplit la semaine affichée. Sélectionnez **École**, **Vacances** ou **Dates** pour basculer automatiquement pendant une période de vacances, premier et dernier jours inclus. Touchez **Enregistrer**.
+4. Dans **Applications**, activez **Limiter à ma sélection**, cochez les applications accessibles sur tous ses Android ou ajoutez le lien Google Play d’une future installation. Une sélection vide bloque toutes les applications gérables. Les restrictions par appareil et par code enfant restent prioritaires. Une autorisation seule ne déclenche pas de téléchargement.
+5. Pour une action sur un seul équipement, ouvrez **Téléphones → Applications installées** sur sa fiche. Recherchez le nom ou le paquet. L’interrupteur suspend ou réactive l’application sur cet appareil. La corbeille demande sa désinstallation avec ses données après confirmation. Les applications préinstallées compatibles proposent seulement le blocage. Les composants essentiels, la galerie, l’appareil photo et la supervision restent protégés.
+
+### Décompte commun
+
+Les nouveaux enfants commencent avec 30 min par jour. Pour un groupe créé avec une ancienne version, ouvrez **Configurer le planning** et enregistrez-le pour remplacer les compteurs locaux. Le décompte commun commence à la première synchronisation, sans importer la consommation antérieure des appareils. Il mesure tout le temps d’écran déverrouillé, jeux compris. Les bonus locaux sont désactivés pendant ce planning. Un profil de tablette peut imposer un plafond individuel plus court. Les codes locaux de cette tablette consomment tous la réserve de l’enfant auquel elle est affectée.
+
+Une heure sur le téléphone et la tablette permet par exemple 20 min sur le téléphone puis 40 min sur la tablette. Dix minutes simultanées coûtent 20 min. Le renouvellement a lieu à minuit, heure de Paris. Changer de période ou de durée conserve la consommation du jour. Le relais réserve au maximum 30 secondes par appareil actif et récupère le temps inutilisé à la pause. La fiche du parent indique le solde disponible hors réservations, arrondi à la minute supérieure. Une fois le planning reçu, si le relais est inaccessible, chaque Android peut terminer sa réserve puis attend la reconnexion. Une interruption brutale peut coûter le reliquat de la réservation. Les appels d’urgence et l’espace parent restent accessibles.
+
+### Installer à distance
+
+Sur la fiche enfant, touchez **Installer à distance**, puis choisissez l’Android cible. Activez **Contrôler les installations** et synchronisez les appareils. Si la sélection d’applications est active, ajoutez d’abord le paquet à la sélection. Vérifiez le résultat dans l’inventaire après synchronisation.
+
+- Sélectionnez une application d’un autre appareil ou collez son lien Google Play. Une [copie compatible déjà sauvegardée](#synchronisation-des-applications-android) peut être installée automatiquement. Sinon l’enfant termine l’installation depuis la fiche approuvée sur Google Play. Traitez les demandes en cours avant de renvoyer une autorisation.
+- Pour un APK autonome, activez **Utiliser un APK vérifié**. Indiquez son nom de paquet, un lien HTTPS direct sans redirection et le SHA-256 du fichier obtenu auprès de l’éditeur. Le téléphone contrôle le contenu, le paquet, la signature et la compatibilité avant de demander l’installation à Android. Cette commande ne met pas à jour une application existante. Les fichiers de test, de débogage et les lots fractionnés ne sont pas acceptés par cette option. En cas d’échec, vérifiez l’adresse, l’empreinte et la connexion avant de renvoyer la commande.
+
+## Partager une tablette entre plusieurs enfants
+
+Sur l’Android entièrement géré, ouvrez **Espace parent → Réglages → Profils enfants**. Depuis Familly Parent sur iPhone ou Android, ouvrez **Téléphones → Profils enfants** sur la fiche de la tablette associée. La gestion à distance nécessite le relais et une version compatible sur les deux appareils. Attendez la confirmation de la tablette avant de modifier à nouveau la liste.
+
+1. Touchez **Ajouter un enfant**, saisissez le prénom et confirmez un code personnel de 4 à 8 chiffres. Chaque code doit être unique sur cette tablette.
+2. Choisissez une durée quotidienne ou laissez le champ vide pour suivre la durée de l’appareil. Cochez les **Applications autorisées** pour cet enfant. Touchez **Valider**, ajoutez les autres enfants puis **Enregistrer**. Vous pouvez créer jusqu’à dix profils par appareil.
+3. Après le déverrouillage Android éventuel, l’enfant saisit son code dans Familly. Le décompte démarre à la validation du code, dès que l’accès est autorisé. Les profils locaux fonctionnent hors connexion. Éteindre l’écran, toucher **Fermer mon profil**, ouvrir l’espace parent ou bloquer la tablette à distance ferme la session. Le prochain enfant doit saisir son propre code.
+4. Pour changer le code ou les applications, touchez le prénom puis enregistrez. Les changements ferment la session en cours et conservent le temps déjà utilisé. Supprimer un profil efface son compteur. Sans profil, le compteur commun de l’appareil reprend.
+
+Les quotas, les heures de renouvellement, les exercices en cours et les bonus sont propres à chaque profil. Le niveau scolaire, les règles de bonus, les numéros autorisés et le blocage à distance restent communs à la tablette. Un enfant à court de temps peut accéder aux exercices prévus ou fermer son profil pour passer la tablette.
+
+Si l’appareil fait aussi partie d’un groupe avec un quota partagé, le temps utilisable est limité à la fois par le solde de l’enfant et par celui du groupe. Les restrictions d’applications du groupe restent prioritaires.
+
+Les applications gérables sont celles de l’onglet **Applications**. Une nouvelle application reste à cocher pour chaque enfant après son installation. Un blocage général prime sur une autorisation individuelle. Les composants essentiels, la galerie, l’appareil photo et les composants de supervision protégés restent communs. Les profils Familly partagent le même utilisateur Android, donc aussi les fichiers, les comptes, les données des applications et les messages adressés à la tablette.
+
 ## Mises à jour des applications installées
 
 **Mises à jour automatiques** est activé par défaut pour chaque Android entièrement géré. Les applications Google déjà installées sont incluses, même si elles ne figurent pas dans la liste des applications que vous pouvez suspendre.

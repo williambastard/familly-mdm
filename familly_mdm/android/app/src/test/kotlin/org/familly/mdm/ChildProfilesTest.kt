@@ -55,6 +55,18 @@ class ChildProfilesTest {
         assertNotEquals(command["revision"], applied.revision)
     }
 
+    @Test fun aGroupReservationCannotExtendAnIndividualAllowance() {
+        val group = SharedBalance("a".repeat(32), credit = 20_000, remaining = 20 * minute, minutes = 30)
+        val child = TimeBudget(profileId = "lea", shared = group, used = 29 * minute)
+        assertEquals(20_000, child.remaining)
+        assertEquals(minute, child.displayRemaining)
+        val lastSeconds = child.copy(used = 30 * minute - 1000)
+        assertEquals(1000, lastSeconds.remaining)
+        assertTrue(child.copy(used = 30 * minute).locked)
+        assertTrue(child.copy(shared = group.copy(credit = 0)).locked)
+        assertEquals(20 * minute, child.copy(profileId = null).displayRemaining)
+    }
+
     @Test fun screenOffAndRestartRequireFreshCodesAndDoNotChargeTheNextChild() {
         val prefs = preferences()
         var book = ScreenLedger(prefs)

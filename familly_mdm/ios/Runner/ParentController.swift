@@ -417,11 +417,14 @@ final class ParentController {
         auth: next.data.inbox.relayCredential(channel: channel), session: network)
       _ = try requireSession(started)
       return nil
-    case "uninstallChildApp":
+    case "uninstallChildApp", "installChildApp":
       let channel = try string("channel")
       let packageName = try string("packageName")
       guard let relay = next.data.relay else { throw ParentError("Configurez d’abord le relais.") }
-      let (id, message) = try next.data.inbox.uninstallCommand(channel: channel, packageName: packageName)
+      let (id, message) = try method == "installChildApp"
+        ? next.data.inbox.installCommand(channel: channel, packageName: packageName,
+            url: arguments["url"] as? String, digest: arguments["sha256"] as? String)
+        : next.data.inbox.uninstallCommand(channel: channel, packageName: packageName)
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: id, message: message, auth: auth, session: network)
       _ = try requireSession(started)
@@ -812,7 +815,7 @@ final class ParentController {
     var inventoryChanged = false
     for message in messages where message.hasPrefix("F1.\(channel).") {
       // A stale or invalid envelope must not block other requests.
-      if (try? next.data.inbox.receiveInventory(message)) == true {
+      if (try? next.data.inbox.receiveInventory(message, messages: messages)) == true {
         inventoryChanged = true
         continue
       }

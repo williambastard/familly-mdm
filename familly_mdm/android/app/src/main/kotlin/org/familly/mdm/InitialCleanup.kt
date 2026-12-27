@@ -63,7 +63,7 @@ internal class InitialCleanup(private val context: Context) {
     private val results = context.getSharedPreferences("initial_cleanup", Context.MODE_PRIVATE)
 
     @Suppress("DEPRECATION")
-    private fun essentialPackages(): Set<String> = buildSet {
+    internal fun essentialPackages(): Set<String> = buildSet {
         add(context.packageName)
         add("com.google.android.gms")
         add("com.google.android.gsf")
