@@ -171,6 +171,11 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, 'Limiter à ma sélection');
     expect(find.text('Dessin'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Jeu'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tap(tester, 'Jeu');
     await tap(tester, 'Enregistrer');
     expect((await result)!.allowed, {'org.test.art'});

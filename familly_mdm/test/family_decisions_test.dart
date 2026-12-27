@@ -337,7 +337,10 @@ void main() {
     );
     await tap(tester, 'Autoriser sur 2 appareils');
     expect(responses, isEmpty);
-    expect(find.textContaining('Vérifiez les appareils de cet enfant'), findsOneWidget);
+    expect(
+      find.textContaining('Vérifiez les appareils de cet enfant'),
+      findsOneWidget,
+    );
   });
 
   for (final approve in [true, false]) {
@@ -398,7 +401,10 @@ void main() {
     );
     await tap(tester, 'Autoriser sur 2 appareils');
     expect(responses, isEmpty);
-    expect(find.textContaining('Vérifiez les appareils de cet enfant'), findsOneWidget);
+    expect(
+      find.textContaining('Vérifiez les appareils de cet enfant'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('Le verrouillage referme le code et masque les membres', (

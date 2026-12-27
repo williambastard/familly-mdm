@@ -67,14 +67,15 @@ internal class ExerciseCatalog private constructor(
     val bankSizePerGrade get() = if (bank == null) 0 else Subject.entries.sumOf { it.rows }
     private val regular = decks.keys.filterNot { it == Subject.READING }
 
-    fun generate(level: Int, seed: Long, index: Int): Exercise {
+    fun generate(level: Int, seed: Long, index: Int, includeReading: Boolean = true): Exercise {
         require(level in grades.indices && index >= 0) { "Niveau ou numéro d’exercice invalide." }
         // Insert a story in the first five turns, then once every two rotations.
         // Each deck advances independently, including after a daily reset.
         val cycle = regular.size * 2 + 1
         val slot = index % cycle
-        val story = bank != null && slot == 3
-        val position = if (bank == null) index else index - index / cycle - (if (slot > 3) 1 else 0)
+        val stories = bank != null && includeReading
+        val story = stories && slot == 3
+        val position = if (!stories) index else index - index / cycle - (if (slot > 3) 1 else 0)
         val subject = if (story) Subject.READING else regular.shuffled(Random(seed))[position % regular.size]
         val round = if (story) index / cycle else position / regular.size
         val random = Random(seed + index + 1)

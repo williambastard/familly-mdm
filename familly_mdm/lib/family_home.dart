@@ -719,8 +719,9 @@ extension _FamilyManagement on _FamilyHomeState {
         if (!active(started) ||
             !admin ||
             !parent ||
-            roster?.version != account.roster?.version)
+            roster?.version != account.roster?.version) {
           return;
+        }
         if (!devicesFor(group).any((d) => d['channel'] == channel)) continue;
         try {
           await _FamilyHomeState.channel.invokeMethod<void>('installChildApp', {

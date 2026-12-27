@@ -23,14 +23,14 @@ internal fun parseUpdateObject(bytes: ByteArray): JSONObject {
 }
 
 // Android's recursive JSON parser accepts extensions. Bound nesting before it allocates
-// nested containers, and admit only the strings and positive integers used in this schema.
+// nested containers, and admit only strings and unsigned decimal integers.
 private fun checkStructure(text: String): Int {
     var depth = 0
     var fields = 0
     var quoted = false
     var escape = false
     var previous = ' '
-    for (c in text) {
+    for ((index, c) in text.withIndex()) {
         if (quoted) {
             require(c >= ' ')
             if (escape) {
@@ -45,7 +45,8 @@ private fun checkStructure(text: String): Int {
             '}', ']' -> require(--depth >= 0 && previous != ',')
             '"' -> quoted = true
             ':' -> fields++
-            '0' -> require(previous in '0'..'9')
+            // A zero balance is valid. Leading zeroes would be parsed as octal on Android.
+            '0' -> require(previous in '0'..'9' || text.getOrNull(index + 1)?.isDigit() != true)
             in '1'..'9', ',' -> Unit
             ' ', '\n', '\r', '\t' -> continue
             else -> throw IllegalArgumentException("Caractère JSON inattendu.")

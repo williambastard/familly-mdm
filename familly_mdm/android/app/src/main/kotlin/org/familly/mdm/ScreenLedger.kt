@@ -200,10 +200,11 @@ internal class ScreenLedger(private val p: SharedPreferences) {
     ): TimeBudget {
         if (close) generation++
         if (!needsProfile) {
-            val bonus = shared?.let { groupBonus(it, now, elapsed, boot, active && !close) }
+            val counting = active && !close && shared?.punishment == null
+            val bonus = shared?.let { groupBonus(it, now, elapsed, boot, counting) }
             val countLocal = shared == null || (child != null && shared.credit > 0 && bonus?.bonusRemaining == 0L)
             val prior = read(child)
-            val budget = prior.tick(now, elapsed, boot, active && !close && countLocal, ZoneId.systemDefault(), random::nextLong)
+            val budget = prior.tick(now, elapsed, boot, counting && countLocal, ZoneId.systemDefault(), random::nextLong)
             if (budget != prior && (budget.renewAt != prior.renewAt || budget.boot != prior.boot ||
                     budget.runningSince < 0 || prior.runningSince < 0 || budget.used - prior.used >= 20_000)) {
                 p.edit().write(child, budget).apply()

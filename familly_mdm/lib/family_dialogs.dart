@@ -489,8 +489,9 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
     if (saving) return;
     try {
       final label = familyName(name.text.trim());
-      if (label.length > 32)
+      if (label.length > 32) {
         throw const FamilyError('Le prénom est limité à 32 caractères.');
+      }
       if (r.groups.entries.any(
         (e) =>
             e.key != widget.id && e.value.toLowerCase() == label.toLowerCase(),
@@ -502,8 +503,9 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
           !RegExp(r'^[0-9]{4,8}$').hasMatch(pin)) {
         throw const FamilyError('Saisissez un code de 4 à 8 chiffres.');
       }
-      if (pin != confirmation.text)
+      if (pin != confirmation.text) {
         throw const FamilyError('Les deux codes sont différents.');
+      }
       setState(() {
         saving = true;
         error = null;
@@ -518,13 +520,14 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
         verifier: verifier,
       ));
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           error = e is FamilyError
               ? e.message
               : 'Impossible de préparer le code. Vérifiez la session parent.';
           saving = false;
         });
+      }
     }
   }
 

@@ -11,13 +11,15 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 
-ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps|time-reset)|/joins/([0-9a-f]{32}))?")
+ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps|time-reset|punishment)|/joins/([0-9a-f]{32}))?")
 APPS_ROUTE = "/v1/families/apps"
 TIME_ROUTE = "/v1/families/time"
 LIVE_TIME = re.compile(r"/v1/families/(?:([0-9a-f]{32})/)?time-live(?:/([0-9a-f]{64}))?")
 LIVE_WAIT = 6
 ZONE = ZoneInfo("Europe/Paris")
 RESERVE_MS = 30_000
+MINUTE_MS = 60_000
+QUESTION_PERIOD_MS = 15 * MINUTE_MS
 MAX_GRANT = 16384
 APPS_AUTH = re.compile(r"FamillyApps ([0-9a-f]{64})")
 AUTHORIZATION = re.compile(r"(FamillyParent|FamillyJoin) ([0-9a-f]{64})")
@@ -166,6 +168,13 @@ class Registry:
                 PRIMARY KEY(family,member),
                 FOREIGN KEY(family,member) REFERENCES time_leases(family,member) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS punishments (
+                family TEXT REFERENCES families(id) ON DELETE CASCADE,
+                child TEXT, session TEXT NOT NULL, minutes INTEGER NOT NULL,
+                started INTEGER NOT NULL, deadline INTEGER NOT NULL,
+                answered INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0,
+                finished INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(family,child)
+            );
         """)
 
     def _members(self, family, entries):
@@ -181,7 +190,78 @@ class Registry:
         self.db.execute("DELETE FROM time_plans WHERE family=?", (family,))
         self.db.executemany("INSERT INTO time_plans VALUES(?,?,?)",
             ((family, member, json.dumps(item["time"])) for member, item in entries.items() if "time" in item))
+        self.db.execute("""DELETE FROM punishments WHERE family=? AND child NOT IN
+            (SELECT json_extract(plan,'$.id') FROM time_plans WHERE family=?)""", (family, family))
         self.time_changed.notify_all()
+
+    def _punishment(self, family, child, now):
+        row = self.db.execute("""SELECT session,minutes,started,deadline,answered,correct,finished
+            FROM punishments WHERE family=? AND child=?""", (family, child)).fetchone()
+        if not row:
+            return None
+        session, minutes, started, deadline, answered, correct, finished = row
+        if finished and deadline <= int(now * 1000):
+            return None
+        # Only the clock at the relay determines how many whole intervals
+        # elapsed. Once the last answer is in, waiting cannot create work.
+        periods = max(0, int(now * 1000) - started) // QUESTION_PERIOD_MS
+        total = answered if finished else minutes + periods * 10
+        return {"id": session, "minutes": minutes, "started": started, "deadline": deadline,
+                "answered": answered, "correct": correct, "total": total}
+
+    def _set_punishment(self, family, version, data, now):
+        start = "minutes" in data
+        if (data.keys() != {"version", "child", "minutes" if start else "session"}
+                or type(data["version"]) is not int or not _matches(IDENTIFIER, data["child"])
+                or (start and (type(data["minutes"]) is not int or not 1 <= data["minutes"] <= 1440))
+                or (not start and not _matches(IDENTIFIER, data["session"]))):
+            return 400
+        child = data["child"]
+        if data["version"] != version or not self.db.execute("""
+            SELECT 1 FROM time_plans WHERE family=? AND json_extract(plan,'$.id')=?
+        """, (family, child)).fetchone():
+            return 409
+        current = self._punishment(family, child, now)
+        if start:
+            if current:
+                return 409
+            started = int(now * 1000)
+            self.db.execute("""INSERT OR REPLACE INTO punishments
+                (family,child,session,minutes,started,deadline) VALUES(?,?,?,?,?,?)""",
+                (family, child, secrets.token_hex(16), data["minutes"], started,
+                 started + data["minutes"] * MINUTE_MS))
+        else:
+            if not current or current["id"] != data["session"]:
+                return 409
+            self.db.execute("DELETE FROM punishments WHERE family=? AND child=?", (family, child))
+        self.time_changed.notify_all()
+        return 204
+
+    def _answer(self, family, child, answer, now):
+        if (not isinstance(answer, dict) or answer.keys() != {"session", "index", "correct"}
+                or not _matches(IDENTIFIER, answer["session"]) or type(answer["correct"]) is not bool
+                or type(answer["index"]) is not int or answer["index"] < 0):
+            return 400, None
+        current = self._punishment(family, child, now)
+        # Two screens may display the same question. Only the first answer
+        # for this session and index can move the counters.
+        if (not current or current["id"] != answer["session"] or current["answered"] != answer["index"]
+                or current["answered"] == current["total"]):
+            return 409, None
+        instant = int(now * 1000)
+        remaining = max(0, current["deadline"] - instant)
+        delta = -MINUTE_MS if answer["correct"] else MINUTE_MS
+        deadline = instant + max(0, remaining + delta)
+        finished = current["answered"] + 1 == current["total"]
+        self.db.execute("""UPDATE punishments SET deadline=?, answered=answered+1,
+            correct=correct+?, finished=? WHERE family=? AND child=?""",
+            (deadline, answer["correct"], finished, family, child))
+        self.time_changed.notify_all()
+        result = {"id": child, "serverTime": instant}
+        after = self._punishment(family, child, now)
+        if after:
+            result["punishment"] = after
+        return 200, result
 
     def _balance(self, family, plan, now):
         day, minutes, renewal = _today(plan, now)
@@ -217,6 +297,9 @@ class Registry:
             ends = self._active(family, plan["id"], day, now)
             budgets[plan["id"]] = {"minutes": limit, "charged": charged, "renewAt": renewal,
                                    "running": sorted(ends.values())}
+            punishment = self._punishment(family, plan["id"], now)
+            if punishment:
+                budgets[plan["id"]]["punishment"] = punishment
         revision = self._revision(row[1], budgets)
         for budget in budgets.values():
             budget["running"] = [min(RESERVE_MS, end - int(now * 1000)) for end in budget["running"]]
@@ -242,7 +325,8 @@ class Registry:
         """, (family, member, plan["id"], day)).fetchone()
         # A reset removes our lease. Renewing a peer's reservation must not
         # trigger a reciprocal renewal loop between two active devices.
-        revision = self._revision(grant, day, bool(lease), list(active), charged < limit * 60000)
+        revision = self._revision(grant, day, bool(lease), list(active), charged < limit * 60000,
+                                  self._punishment(family, plan["id"], now))
         return revision, [min(RESERVE_MS, end - int(now * 1000)) for end in active.values()]
 
     def watch_time(self, route, auth):
@@ -303,7 +387,8 @@ class Registry:
         # connection can never grant the same seconds to two screens.
         if data is None:
             return 405, None
-        if (data.keys() != {"active", "lease", "unused"} or type(data["active"]) is not bool
+        answering = data.keys() == {"answer"}
+        if not answering and (data.keys() != {"active", "lease", "unused"} or type(data["active"]) is not bool
                 or type(data["unused"]) is not int or not 0 <= data["unused"] <= RESERVE_MS
                 or (data["lease"] != "" and not _matches(IDENTIFIER, data["lease"]))):
             return 400, None
@@ -313,6 +398,11 @@ class Registry:
             rows = self._member_rows(member, now)
             if len(rows) > 1:
                 return 409, None
+            if answering:
+                if not rows or not rows[0][2]:
+                    return 403, None
+                family, _, raw = rows[0]
+                return self._answer(family, json.loads(raw)["id"], data["answer"], now)
             if not rows:
                 return 200, {"assigned": 0}
             family, grant, raw = rows[0]
@@ -327,7 +417,8 @@ class Registry:
             if previous:
                 charged -= min(previous[0], data["unused"])
             remaining = max(0, minutes * 60_000 - charged)
-            credit = min(remaining, RESERVE_MS, renewal - int(now * 1000)) if data["active"] else 0
+            punishment = self._punishment(family, child, now)
+            credit = min(remaining, RESERVE_MS, renewal - int(now * 1000)) if data["active"] and not punishment else 0
             token = secrets.token_hex(16)
             self.db.execute("INSERT OR REPLACE INTO time_spent VALUES(?,?,?,?)",
                             (family, child, day, charged + credit))
@@ -338,9 +429,12 @@ class Registry:
                                 (family, member, int(now * 1000) + credit))
             revision, peers = self._member_time(member, rows[0], now)
             self.time_changed.notify_all()
-            return 200, {"grant": grant, "id": child, "lease": token, "credit": credit,
-                         "watch": revision, "peers": peers,
-                         "remaining": remaining, "minutes": minutes, "renewAt": renewal}
+            result = {"grant": grant, "id": child, "lease": token, "credit": credit,
+                      "watch": revision, "peers": peers,
+                      "remaining": remaining, "minutes": minutes, "renewAt": renewal}
+            if punishment:
+                result.update(punishment=punishment, serverTime=int(now * 1000))
+            return 200, result
 
     def apps(self, auth, data):
         member = _digest(auth[1]).hex()
@@ -375,6 +469,7 @@ class Registry:
         cutoff = datetime.fromtimestamp(now, ZONE).date().isoformat()
         self.db.execute("DELETE FROM time_spent WHERE day<?", (cutoff,))
         self.db.execute("DELETE FROM time_leases WHERE day<?", (cutoff,))
+        self.db.execute("DELETE FROM punishments WHERE finished=1 AND deadline<=?", (int(now * 1000),))
 
     def handle(self, route, auth, data):
         """Return (status, JSON object or None). A GET always has data=None."""
@@ -404,6 +499,8 @@ class Registry:
                 return self._join(family, applicant, data, now)
             if roster == "time-reset":
                 return self._reset_time(family, row[5], data, now), None
+            if roster == "punishment":
+                return self._set_punishment(family, row[5], data, now), None
             if roster == "apps":
                 # Upgrade a registry created before catalog support without rewriting
                 # the roster or acting on an outdated local copy.
@@ -426,6 +523,9 @@ class Registry:
                     _, limit, renewal, charged = self._balance(family, plan, now)
                     result.setdefault("budgets", {})[plan["id"]] = {
                         "minutes": limit, "charged": charged, "renewAt": renewal}
+                    punishment = self._punishment(family, plan["id"], now)
+                    if punishment:
+                        result["budgets"][plan["id"]]["punishment"] = punishment
                 result.update(roster=row[4], version=row[5], pending=[
                     {"id": key, "payload": payload}
                     for key, payload in self.db.execute("""

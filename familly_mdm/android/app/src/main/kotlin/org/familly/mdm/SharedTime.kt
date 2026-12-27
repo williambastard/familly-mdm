@@ -16,6 +16,7 @@ internal data class SharedBalance(
     val minutes: Int = 0,
     val renewal: Long = 0,
     val peers: List<Long> = emptyList(),
+    val punishment: Punishment? = null,
 ) {
     init {
         require(id.matches(Regex("[0-9a-f]{32}")))
@@ -26,6 +27,8 @@ internal data class SharedBalance(
 
     // Other screens' unspent seconds are informative only, never local credit.
     val estimatedRemaining get() = minOf(minutes * 60_000L, remaining + peers.sum())
+
+    fun renewed(now: Long) = if (renewal > now) this else SharedBalance(id, punishment = punishment)
 
     fun spend(ms: Long): SharedBalance {
         val spent = ms.coerceIn(0L, credit)
@@ -47,7 +50,7 @@ internal class SharedMeter(var balance: SharedBalance?) {
     fun tick(now: Long, elapsed: Long, running: Boolean) {
         val prior = balance
         if (prior != null) {
-            val next = if (prior.renewal <= now) SharedBalance(prior.id)
+            val next = if (prior.renewal <= now) prior.renewed(now)
                 else if (since < 0) prior else prior.spend(elapsed - since)
             if (prior.lease == next.lease) billed += prior.credit - next.credit
             balance = next
@@ -74,8 +77,12 @@ internal class SharedMeter(var balance: SharedBalance?) {
 
 internal class SharedTime(private val app: Context, private val profile: String? = null) {
     private val prefs = app.getSharedPreferences("shared_time", Context.MODE_PRIVATE)
-    private val meter = SharedMeter((profile ?: prefs.getString("budget", null))?.let { SharedBalance(it) })
+    private val meter = SharedMeter((profile ?: prefs.getString("budget", null))?.let { child ->
+        val cached = prefs.getString("punishment:$child", null)?.let { Punishment.read(JSONObject(it)) }
+        SharedBalance(child, punishment = cached)
+    })
     private var pending = false
+    private var refreshRequested = false
     private var appsPending = false
     private var due = 0L
     private var generation = 0L
@@ -85,7 +92,7 @@ internal class SharedTime(private val app: Context, private val profile: String?
     private var listening = false
     private var interactive = false
     val enabled get() = meter.balance != null
-    fun balance(now: Long) = meter.balance?.let { if (it.renewal > now) it else SharedBalance(it.id) }
+    fun balance(now: Long) = meter.balance?.renewed(now)
     val waiting get() = enabled && offline && meter.balance?.credit == 0L
     @Volatile var allowed: Set<String>? = prefs.getStringSet("allowed", null)
         private set
@@ -106,6 +113,60 @@ internal class SharedTime(private val app: Context, private val profile: String?
         due = 0
     }
 
+    // Keep an active lock through a restart, even if a local bonus remains.
+    // Only an authenticated exchange for this child can clear the lock.
+    private fun readPunishment(response: JSONObject, child: String): Punishment? {
+        val data = response.optJSONObject("punishment")
+        val state = data?.let {
+            Punishment.read(it, System.currentTimeMillis() - response.integer("serverTime"))
+        }
+        val key = "punishment:$child"
+        val previous = meter.balance?.punishment
+        if (state == null && prefs.contains(key)) {
+            check(prefs.edit().remove(key).commit())
+        } else if (state != null && (previous?.id != state.id || previous.answered != state.answered ||
+                previous.total != state.total)) {
+            val local = data.put("started", state.started).put("deadline", state.deadline)
+            check(prefs.edit().putString(key, local.toString()).commit())
+        }
+        return state
+    }
+
+    // Serialize answers with ordinary time exchanges so an older reply cannot
+    // put the previous question back. The caller waits outside ScreenTime's lock.
+    fun submit(child: String, answer: JSONObject) = worker.submit<Boolean> {
+        val remote = RemoteApprovals(app)
+        val link = remote.local()
+        val server = remote.relay.server
+        try {
+            synchronized(ScreenTime) {
+                val state = meter.balance?.punishment
+                check(meter.balance?.id == child && state?.id == answer.getString("session") &&
+                    state.answered == answer.getInt("index"))
+            }
+            val response = remote.relay.sharedTime(link, server, JSONObject().put("answer", answer), profile)
+            synchronized(ScreenTime) {
+                check(remote.linked && remote.local().channel == link.channel && remote.relay.configured &&
+                    remote.relay.server == server && response.getString("id") == child)
+                val balance = checkNotNull(meter.balance)
+                check(balance.id == child && balance.punishment?.id == answer.getString("session"))
+                val next = readPunishment(response, child)
+                meter.balance = balance.copy(punishment = next)
+                offline = false
+                next == null
+            }
+        } catch (e: Exception) {
+            synchronized(ScreenTime) { due = 0L }
+            throw e
+        }
+    }
+
+    // A manual sync uses the existing exchange queue, including when a
+    // request started before the parent changed the assignments.
+    fun requestRefresh() {
+        refreshRequested = true
+    }
+
     // Called under ScreenTime's monitor. The network never holds it.
     fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean,
               directoryOnly: Boolean = false): TimeBudget {
@@ -113,7 +174,8 @@ internal class SharedTime(private val app: Context, private val profile: String?
         val changed = running != meter.active
         interactive = active
         meter.tick(now, elapsed, running)
-        if (!pending && (elapsed >= due || changed)) {
+        if (!pending && (refreshRequested || elapsed >= due || changed)) {
+            refreshRequested = false
             pending = true
             val epoch = generation
             val billed = meter.billed
@@ -195,7 +257,8 @@ internal class SharedTime(private val app: Context, private val profile: String?
                 }
                 notify = enabled || next != null || applyApps || directoryChanged
                 meter.tick(System.currentTimeMillis(), elapsed, meter.active)
-                meter.accept(next, billed, elapsed)
+                val updated = next?.copy(punishment = readPunishment(response, next.id))
+                meter.accept(updated, billed, elapsed)
                 watch = response.optString("watch").takeIf { group != null && it.isNotEmpty() }
                     ?.let { Watch(remote.relay, link, server, it) }
                 offline = false
@@ -214,7 +277,7 @@ internal class SharedTime(private val app: Context, private val profile: String?
         } finally {
             val retryApps = synchronized(ScreenTime) {
                 pending = false
-                val changed = meter.active != request.getBoolean("active")
+                val changed = refreshRequested || meter.active != request.getBoolean("active")
                 due = SystemClock.elapsedRealtime() + when {
                     changed -> 0L
                     !enabled -> 20_000L

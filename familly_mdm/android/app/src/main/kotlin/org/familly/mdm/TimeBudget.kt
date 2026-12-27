@@ -9,6 +9,16 @@ internal data class ExerciseTurn(val key: String, val version: Long, val exercis
     val id get() = "$key/$version"
     val reading = exercise.story?.let(::ReadingProgress)
 
+    fun grade(choice: Int?, text: String?): Boolean {
+        if (text != null) {
+            require(choice == null)
+            return exercise.checkWritten(text)
+        }
+        require(choice != null && choice in exercise.choices.indices) { "Réponse invalide." }
+        require(reading?.complete != false) { "Termine la lecture à voix haute." }
+        return choice == exercise.correct
+    }
+
     fun snapshot() = buildMap<String, Any> {
         put("id", id)
         put("subject", exercise.subject)
@@ -119,11 +129,12 @@ internal data class TimeBudget(
         else -> capped(shared.credit)
     }
     val displayRemaining get() = (shared?.let { capped(it.estimatedRemaining) } ?: baseRemaining) + bonusRemaining
-    val needsLease get() = !needsProfile && !access.blocked &&
+    val punishment get() = shared?.punishment
+    val needsLease get() = !needsProfile && !access.blocked && punishment == null &&
         (shared == null || bonusRemaining == 0L && (profileId == null || baseRemaining > 0))
-    val locked get() = needsProfile || access.blocked || remaining == 0L
+    val locked get() = needsProfile || access.blocked || punishment != null || remaining == 0L
     // Zero credit may just mean that the relay hasn't issued the next lease.
-    val canEarn get() = (shared == null || shared.renewal > 0) && !needsProfile && !access.blocked &&
+    val canEarn get() = punishment == null && (shared == null || shared.renewal > 0) && !needsProfile && !access.blocked &&
         displayRemaining == 0L && rules.bonusMinutes > 0 &&
         (rules.seriesPerDay == null || completedSeries < rules.seriesPerDay)
     private val exerciseKey get() = "${profileId.orEmpty()}/${shared?.id.orEmpty()}/${shared?.renewal ?: renewAt}/${rules.level}/$index"
@@ -194,23 +205,13 @@ internal data class TimeBudget(
     ): TimeBudget {
         check(canEarn && turn != null) { "Aucun exercice disponible." }
         require(current(turn) && id == turn.id) { "Exercice expiré." }
-        val exercise = turn.exercise
-        val correct = when {
-            skipReading -> {
-                require(turn.reading != null && choice == null && text == null)
-                return copy(index = index + 1, lastSolution = null)
-            }
-            text != null -> {
-                require(choice == null)
-                exercise.checkWritten(text)
-            }
-            else -> {
-                require(choice != null && choice in exercise.choices.indices) { "Réponse invalide." }
-                require(turn.reading?.complete != false) { "Termine la lecture à voix haute." }
-                choice == exercise.correct
-            }
+        if (skipReading) {
+            require(turn.reading != null && choice == null && text == null)
+            return copy(index = index + 1, lastSolution = null)
         }
-        if (!correct) return copy(index = index + 1, mistakes = mistakes + 1, lastSolution = exercise.solution)
+        if (!turn.grade(choice, text)) {
+            return copy(index = index + 1, mistakes = mistakes + 1, lastSolution = turn.exercise.solution)
+        }
         if (successes + 1 < rules.questionsPerSeries) {
             return copy(index = index + 1, successes = successes + 1, lastSolution = null)
         }

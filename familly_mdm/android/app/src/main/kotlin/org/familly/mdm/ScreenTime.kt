@@ -26,6 +26,12 @@ internal object ScreenTime {
     private fun sharedTime(context: Context) = shared ?: SharedTime(context.applicationContext).also { shared = it }
 
     @Synchronized
+    fun refreshDirectory(context: Context) {
+        sharedTime(context).requestRefresh()
+        sample(context)
+    }
+
+    @Synchronized
     fun forgetShared(context: Context) {
         applyDirectory(context, null)
         sharedTime(context).clear()

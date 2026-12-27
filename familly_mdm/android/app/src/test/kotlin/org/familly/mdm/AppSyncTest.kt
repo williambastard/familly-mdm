@@ -22,6 +22,23 @@ class AppSyncTest {
     private fun response(grant: String, catalogs: Map<String, String> = emptyMap()) =
         JSONObject().put("grant", grant).put("catalogs", JSONObject(catalogs))
 
+    @Test fun dartFamilyDirectoryUnlocksOnlyItsAssignedProfileAndCatalog() {
+        // FamilyApi.edit for the phone above, PIN 0123 with salt bytes 0..15.
+        val directory = "Kox_74KjqKrVVA1gdtNBzVq3ta-rgUIUhi-S70WUeaBrNkCuoYVJkxDiSq2Cgk1bk3eFOe9L0PqI4AYz4cr4MAyUPh5hfTrDHFMzGjfmYs1N5LCui6qvODCdXsnj9waVCLmq48INvaRU4q8XjrWpblQ5xXR65eyicKMFasBIrw2fmkc-4FwLLUe50_YYp4BrGfWmrrvCpbchu0XB1vL8R4H62mhtR9bCPzs7NxdUXdNAJH0rdxE5BnOiQMmoSQQsH5KymsBSICYb7asBzUpcUnMM5xZjliPIXh0RJqhdArvi-YtCERF8pM650Z-hqwE12jolYTmLSUjG9Ri4oGsrmlkTRWYIqwzVeRp4P6kRNRCE0rQNfumXLMUisSn7MkkesYdLTiYGMumQV6_sr-NO3EqhKt79_D-futd0ItyzlKf_qKHyE3ZTw1GSexVncxYfj_4nC3RbO1hess2CvZhg_C2jFa8cBkvNSD4X_NfFvmrqOQXY2U45zSsSMgO7OK-hTEnNAgPvHt0Jie_Ls4wbxW7Ri5m_boDXnXn3I9-434m73GbV47yvWsHC2AjSRXVz9WCZeH1OaP83S5OBbbzfzTLogDrA-QLi-wgm20Yiaefe4Tz-wEwYpS2q2pipVZS4"
+        val grant = "0_nqcs_OL-YH9WQ1j_UqbIf1a7SSTtWG7zJKWhlPysgAmKxqOk55RXn3HnsCV4qMRFa23gYN8P1BO1POdKNKicW0TSPmoeMP9iTqPQMWozvEqqToQX9Ra8KbpMTTt36pheAFVoHjli237PHdcGKkJPfOxCOs0fnaIso5Atr7qqmsn3lcCLu-wEIhAdZZSbTdFOnZXtSOkSiTMMQPUOTPNaULAAuN9Jqj2sNsNo54jInXepXLUV_PZeY1U9Ha02aYtZrRvoch3n5IXGiv6E4c7R3UKUplyxTm3DOMMgDWaXb8wjS4GTFK-AnYuKnu1xXLuNCC2HFX1dvsHBKz-M_96K3g3H82uHvJj-BNF42I-EJX0d2JhhRZpd3L5l3uAbbA1jxzcTKw5NQb0z0d_hCz2yJ6qmfxGy-bTOOZu_H6SZ2JUgL_oYxJp7PWryd0NavyMNVYvZw"
+        val profiles = checkNotNull(AppCatalogs(phone, response(directory)).directory)
+        assertEquals("5a3b2c2e8e87c8a0eef13c6c603a9dc4", profiles.revision)
+        val lea = checkNotNull(profiles.identify("0123"))
+        assertEquals("Léa", lea.name)
+        assertTrue(lea.planned)
+        assertEquals(setOf("org.example.draw"), lea.appPolicy)
+        val catalog = AppCatalogs(phone, response(grant), lea.id)
+        assertEquals(lea.id, catalog.budget)
+        assertEquals(lea.appPolicy, catalog.allowed)
+        assertThrows(Exception::class.java) { AppCatalogs(tablet, response(directory)) }
+        assertThrows(Exception::class.java) { AppCatalogs(phone, response(grant), "0".repeat(32)) }
+    }
+
     @Test fun laterTabletGetsExistingBaseAndSplitsWithoutAnotherApprovalOrUpload() {
         val source = AppCatalogs(phone, response(alone))
         val catalog = JSONObject(String(source.publish(listOf(app)))).getString("catalog")

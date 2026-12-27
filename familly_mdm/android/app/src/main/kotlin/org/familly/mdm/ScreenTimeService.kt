@@ -141,8 +141,10 @@ class ScreenTimeService : Service() {
     private val reports = LocalTimeReports()
     private var reporting = false
     private var reportAgain = false
+    private val retryReport = Runnable { reportLocalTime() }
 
     private fun reportLocalTime() {
+        handler.removeCallbacks(retryReport)
         if (reporting) {
             reportAgain = true
             return
@@ -150,12 +152,17 @@ class ScreenTimeService : Service() {
         reporting = true
         val app = applicationContext
         MainActivity.worker.execute {
-            runCatching { RemoteApprovals(app).reportLocalTime() }
+            val failed = runCatching { RemoteApprovals(app).reportLocalTime() }.isFailure
             handler.post {
                 reporting = false
-                if (running === this && reportAgain) {
+                if (running !== this) return@post
+                if (reportAgain) {
                     reportAgain = false
                     reportLocalTime()
+                } else if (failed) {
+                    // While waiting for a PIN the balance never ticks. Retry
+                    // the latest revision even if the child stays signed out.
+                    handler.postDelayed(retryReport, 30_000L)
                 }
             }
         }
@@ -299,6 +306,7 @@ class ScreenTimeService : Service() {
         runCatching { installations.closeApprovedPlay() }
         updateStores(close = true)
         handler.removeCallbacks(wake)
+        handler.removeCallbacks(retryReport)
         accounts?.removeOnAccountsUpdatedListener(accountChanges)
         unregisterReceiver(packages)
         unregisterReceiver(receiver)

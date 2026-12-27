@@ -416,6 +416,104 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.request(path=child, auth=devices[0])[0], 404)
             self.assertEqual(self.request(path=parent)[1]["budgets"], {})
 
+    def punishment_family(self):
+        keys = ["11" * 32, "22" * 32, "33" * 32]
+        grants = {hashlib.sha256(bytes.fromhex(key)).hexdigest(): {
+            "group": child, "grant": "sealed",
+            "time": {"id": child, "school": [20]*7, "holiday": [20]*7, "mode": "school"}}
+            for key, child in zip(keys, [FIRST, FIRST, SECOND])}
+        self.assertEqual(self.request("PUT", data={**CREATE, "appSync": grants})[0], 201)
+        return ["FamillyApps " + key for key in keys]
+
+    def test_punishment_is_per_child_and_only_a_parent_can_start_or_cancel(self):
+        phone, tablet, sibling = self.punishment_family()
+        route = FAMILY + "/punishment"
+        start = {"child": FIRST, "version": 1, "minutes": 300}
+        reserve = {"active": True, "lease": "", "unused": 0}
+        self.assertEqual(self.request("PUT", route, APPLICANT, start)[0], 403)
+        self.assertEqual(self.request("PUT", route, phone, start)[0], 401)
+        for invalid in [True, 0, -1, 1441, 2.5, "5"]:
+            self.assertEqual(self.request("PUT", route, data=dict(start, minutes=invalid))[0], 400)
+        self.assertEqual(self.request("PUT", route, data=dict(start, version=2))[0], 409)
+        self.assertEqual(self.request("PUT", route, data=dict(start, child="f"*32))[0], 409)
+        self.assertEqual(self.request("PUT", route, data=start)[0], 204)
+        self.assertEqual(self.request("PUT", route, data=start)[0], 409)
+        session = self.request()[1]["budgets"][FIRST]["punishment"]
+        self.assertEqual(session["total"], 300)
+        self.assertEqual(self.request(path=FAMILY+"/time-live")[1]["budgets"][FIRST]["punishment"], session)
+        for auth in (phone, tablet):
+            receipt = self.request("PUT", families.TIME_ROUTE, auth, reserve)[1]
+            self.assertEqual(receipt["credit"], 0)
+            self.assertEqual(receipt["punishment"], session)
+        self.assertNotIn("punishment", self.request("PUT", families.TIME_ROUTE, sibling, reserve)[1])
+        answer = {"answer": {"session": session["id"], "index": 0, "correct": True}}
+        self.assertEqual(self.request("PUT", families.TIME_ROUTE, sibling, answer)[0], 409)
+        for invalid in [{"index": False}, {"correct": 1}, {"child": FIRST}]:
+            self.assertEqual(self.request("PUT", families.TIME_ROUTE, phone,
+                {"answer": {**answer["answer"], **invalid}})[0], 400)
+        with ThreadPoolExecutor(2) as pool:
+            results = pool.map(lambda auth: self.request("PUT", families.TIME_ROUTE, auth, answer)[0],
+                               (phone, tablet))
+            self.assertEqual(sorted(results), [200, 409])
+        self.stop()
+        self.start()
+        current = self.request()[1]["budgets"][FIRST]
+        self.assertEqual(current["charged"], 0)
+        self.assertEqual(current["punishment"]["answered"], 1)
+        self.assertEqual(current["punishment"]["deadline"], session["deadline"] - 60000)
+        self.assertEqual(self.request("PUT", FAMILY + "/time-reset", data={
+            "child": FIRST, "version": 1, "renewAt": current["renewAt"]})[0], 204)
+        self.assertEqual(self.request()[1]["budgets"][FIRST]["punishment"], current["punishment"])
+        cancel = {"child": FIRST, "version": 1, "session": session["id"]}
+        self.assertEqual(self.request("PUT", route, data=cancel)[0], 204)
+        self.assertEqual(self.request("PUT", families.TIME_ROUTE, phone, reserve)[1]["credit"], 30000)
+        self.assertEqual(self.request("PUT", route, data=start)[0], 204)
+        self.assertEqual(self.request("PUT", route, data=cancel)[0], 409)
+        self.assertEqual(self.request("PUT", families.TIME_ROUTE, phone, answer)[0], 409)
+
+    def test_punishment_quarters_zero_floor_and_final_wait(self):
+        now = families.datetime(2027, 1, 4, 23, 55, tzinfo=families.ZONE).timestamp()
+        with patch.object(self.server.boxes, "clock", return_value=now) as clock, \
+                patch.object(self.server.boxes.families, "clock", clock):
+            phone, tablet, _ = self.punishment_family()
+            start = {"child": FIRST, "version": 1, "minutes": 15}
+            self.assertEqual(self.request("PUT", FAMILY + "/punishment", data=start)[0], 204)
+
+            def read():
+                return self.request()[1]["budgets"][FIRST].get("punishment")
+
+            def submit(index, correct):
+                result, reply = self.request("PUT", families.TIME_ROUTE, phone if index % 2 else tablet,
+                    {"answer": {"session": session, "index": index, "correct": correct}})
+                self.assertEqual(result, 200)
+                return reply.get("punishment")
+
+            session = read()["id"]
+            self.assertEqual(read()["total"], 15)
+            for i in range(14):
+                submit(i, True)
+            clock.return_value = now + 899.999
+            self.assertEqual(read()["total"], 15)
+            clock.return_value = now + 900
+            self.assertEqual(submit(14, True)["total"], 25)
+            self.assertEqual(read()["deadline"], int(clock.return_value * 1000))
+            clock.return_value = now + 2700
+            self.assertEqual(read()["total"], 45)
+            self.assertEqual(submit(15, False)["deadline"], int((clock.return_value + 60) * 1000))
+            for i in range(16, 45):
+                submit(i, False)
+            self.assertEqual(read()["correct"], 15)
+            self.assertIsNone(self.request("PUT", families.TIME_ROUTE, phone, {
+                "answer": {"session": session, "index": 45, "correct": True}})[1])
+            clock.return_value += 1799.999
+            self.assertEqual(read()["total"], 45)
+            clock.return_value += 0.001
+            self.assertIsNone(read())
+            self.assertEqual(self.request("PUT", FAMILY + "/punishment", data=dict(start, minutes=1))[0], 204)
+            session = read()["id"]
+            self.assertIsNone(submit(0, True))
+            self.assertIsNone(read())
+
     def test_calendar_and_schedule_validation(self):
         plan = {"id": FIRST, "school": list(range(7)), "holiday": list(range(10,17)),
                 "mode": "dates", "from": "2026-03-29", "until": "2026-03-29"}

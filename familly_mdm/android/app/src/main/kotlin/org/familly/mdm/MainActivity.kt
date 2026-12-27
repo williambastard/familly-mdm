@@ -771,6 +771,7 @@ class MainActivity : FlutterActivity() {
                 "request" -> return remote.request(string("id"))
                 "applyAnswer" -> return remote.receiveAnswer(string("token").trim())
                 "sync" -> {
+                    if (ScreenTime.managed(this)) ScreenTime.refreshDirectory(this)
                     remote.syncChild()
                     return Unit
                 }
