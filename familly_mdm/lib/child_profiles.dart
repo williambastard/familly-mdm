@@ -339,8 +339,9 @@ class _ChildFormState extends State<_ChildForm> {
               decoration: const InputDecoration(labelText: 'Prénom'),
               validator: (value) {
                 final label = value!.trim();
-                if (label.isEmpty || label.length > 32)
+                if (label.isEmpty || label.length > 32) {
                   return 'De 1 à 32 caractères';
+                }
                 if (widget.others.any(
                   (c) =>
                       (c['name'] as String).toLowerCase() ==
@@ -364,8 +365,9 @@ class _ChildFormState extends State<_ChildForm> {
               validator: (value) {
                 if (!needsCode && value!.isEmpty) return null;
                 if (!_pinPattern.hasMatch(value!)) return 'De 4 à 8 chiffres';
-                if (widget.others.any((c) => c['pin'] == value))
+                if (widget.others.any((c) => c['pin'] == value)) {
                   return 'Code déjà utilisé';
+                }
                 return null;
               },
             ),

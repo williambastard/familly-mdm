@@ -6,7 +6,7 @@ Le relais transmet les demandes d’installation et les réponses chiffrées. À
 
 L’application utilise par défaut `https://mdm.corevault.fr`. L’association familiale autorise automatiquement les échanges sur ce canal. Aucun jeton de relais n’est à saisir sur les téléphones. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications.
 
-Pour [une demande Google Play](../README.md#demandes-google-play-et-notifications), le téléphone parent envoie une décision par Android de l’enfant. Chaque appareil reçoit uniquement l’autorisation. L’enfant confirme ensuite le téléchargement dans le Play Store. Les routes d’archives restent disponibles pour les anciennes versions et la suppression de leurs sauvegardes.
+Pour [une demande Google Play](../README.md#demandes-google-play-et-notifications), le téléphone parent envoie une décision par Android de l’enfant. L’enfant confirme la première installation dans le Play Store. Les autres Android entièrement gérés du même groupe récupèrent les applications compatibles [depuis les archives chiffrées](#archives-android).
 
 Lors d’un partage d’écran consenti sur le téléphone de l’enfant, le relais garde uniquement la dernière image chiffrée de chaque canal en mémoire vive. Elle expire après cinq secondes, même si le parent la consulte plusieurs fois. Le relais supprime aussi les images expirées quand aucun téléphone ne le contacte. Le partage ne crée ni enregistrement SQLite ni notification, même si le relais dispose d’un volume persistant.
 
@@ -85,6 +85,12 @@ Utilisez une seule instance du relais. Les deux images Docker activent `FAMILLY_
 
 ## Contrat HTTP
 
+### Catalogues du groupe enfant
+
+Le parent écrit dans le registre un champ `appSync` contenant un identifiant opaque par Android du groupe, un identifiant de groupe et une autorisation chiffrée par appareil. Pour les familles existantes, `PUT /v1/families/{family}/apps` initialise les autorisations après contrôle de la version. Les modifications du registre et des accès sont atomiques. Une ancienne application parent qui modifie le registre interrompt ces accès jusqu’à la prochaine actualisation par un parent à jour.
+
+Chaque Android entièrement géré accède à `/v1/families/apps` avec une preuve `FamillyApps` dérivée de sa propre association. Le `GET` retourne son autorisation et les catalogues chiffrés de son groupe. Le `PUT` remplace uniquement son catalogue et exige l’autorisation encore courante. Le relais peut observer quels identifiants sont regroupés. Les catalogues survivent au délai de sept jours des messages. Un départ fait renouveler la clé du groupe et les appareils restants republient leurs applications à la reconnexion.
+
 ### Archives Android
 
 Chaque requête utilise HTTPS, l’[authentification du canal](#canaux-des-appareils) et un unique en-tête `X-Familly-Archive` contenant 64 chiffres hexadécimaux minuscules. Cette preuve est distincte de la clé de chiffrement. L’emplacement `slot` correspond aux 32 premiers chiffres hexadécimaux du SHA-256 des 32 octets de la preuve. Des appareils sur des canaux différents peuvent lire et publier dans le même emplacement s’ils possèdent la même preuve. Le relais accepte les nouveaux canaux au premier accès. Limitez donc les créations et le trafic au niveau du proxy si le service est exposé publiquement.
@@ -93,7 +99,7 @@ Le relais voit les identifiants de transfert, le numéro de version, les tailles
 
 L’adresse de base est `/v1/{channel}/apks/{slot}`. Les identifiants `channel`, `slot` et `upload` comportent chacun 32 chiffres hexadécimaux minuscules. Chaque nouvel envoi utilise un identifiant `upload` aléatoire. Les écritures exigent une longueur explicite, sans compression ni `Transfer-Encoding`.
 
-Les téléphones indiquent la date de l’accord parental dans `X-Familly-Approval`. Pour un même envoi, tous les morceaux et la publication utilisent la même date. Les anciens clients peuvent omettre cet en-tête sur `GET` et `PUT`. Le relais attribue alors la valeur interne zéro, comme pour les archives antérieures à la migration. Toute date transmise doit être un entier décimal strictement positif en millisecondes Unix, avec au plus cinq minutes d’avance sur le relais.
+Pour les catalogues, `X-Familly-Approval` identifie la date de première installation sur l’appareil source. Les anciennes archives utilisent la date de l’accord parental. Pour un même envoi, tous les morceaux et la publication utilisent la même date. Les anciens clients peuvent omettre cet en-tête sur `GET` et `PUT`. Le relais attribue alors la valeur interne zéro, comme pour les archives antérieures à la migration. Toute date transmise doit être un entier décimal strictement positif en millisecondes Unix, avec au plus cinq minutes d’avance sur le relais.
 
 | Méthode et chemin relatif | Comportement |
 | --- | --- |

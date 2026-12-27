@@ -26,6 +26,31 @@ final class ParentInboxTests: XCTestCase {
   private let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
   private let token = androidRequestFixture
 
+  func testProfileCommandTargetsOneRevisionAndNeverPersistsCodes() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Tablette", code: code)
+    let revision = String(repeating: "a", count: 32)
+    let child: [String: Any] = ["name": "Léa", "id": "lea", "allowed": [0], "minutes": 35]
+    let roster: [String: Any] = ["children": [child], "revision": revision, "packages": ["org.test.draw"]]
+    let state: [String: Any] = ["protected": true, "profiles": roster,
+      "time": ["minutes": 25, "numbers": [], "level": 1, "bonus": 10, "repeat": false] as [String: Any]]
+    let token = try ParentInbox.seal(state, channel: channel, key: Data(0...15), purpose: "device-state")
+    XCTAssertTrue(try inbox.receiveDeviceState(token))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    let settings = try XCTUnwrap(inbox.children.first?["settings"] as? [String: Any])
+    let profiles = try XCTUnwrap(settings["profiles"] as? [String: Any])
+    XCTAssertEqual(profiles["revision"] as? String, revision)
+    var draft = profiles
+    draft["children"] = [child.merging(["pin": "000123"]) { _, new in new }]
+    let command = try inbox.profilesCommand(channel: channel, values: draft)
+    XCTAssertEqual(command.id, "ad000000000000000000000000000001")
+    let body = try ParentInbox.open(command.message, channel: channel, key: Data(0...15), purpose: "child-profiles")
+    XCTAssertEqual((body["children"] as? [[String: Any]])?.first?["pin"] as? String, "000123")
+    XCTAssertFalse(String(decoding: try JSONEncoder().encode(inbox), as: UTF8.self).contains("000123"))
+    draft["revision"] = "stale"
+    XCTAssertThrowsError(try inbox.profilesCommand(channel: channel, values: draft))
+  }
+
   func testFamilyImportIsAtomicAndPreservesHistoryUntilExplicitRemoval() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "École", code: code.uppercased())

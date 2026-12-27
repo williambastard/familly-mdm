@@ -4,7 +4,7 @@ Sur Android 10 et versions ultérieures, Familly MDM limite le temps d’écran,
 
 **Sauvegardez vos données avant la création du compte sur un téléphone entièrement géré.** L’option **Nettoyer ce téléphone** est cochée par défaut. Elle désinstalle les applications utilisateur avec leurs données. Décochez-la avant de créer le compte si vous souhaitez les garder.
 
-**[Demander une application sur Google Play](#demandes-google-play-et-notifications).** Avec le raccourci activé, l’enfant touche **Installer** dans le Play Store pour prévenir son parent. Si le clic ne précise pas l’application, l’enfant peut partager la fiche avec Familly MDM. Après accord, il choisit sur quels Android de son groupe l’installer.
+**[Demander une application sur Google Play](#demandes-google-play-et-notifications).** Avec le raccourci activé, l’enfant touche **Installer** dans le Play Store pour prévenir son parent. Si le clic ne précise pas l’application, l’enfant peut partager la fiche avec Familly MDM. Après accord et installation sur un premier Android, [les autres appareils entièrement gérés du même enfant récupèrent automatiquement l’application](#synchronisation-des-applications-android).
 
 ## Choisir le mode de gestion
 
@@ -54,7 +54,7 @@ Si un parent déjà validé voit **Ancien code Famille**, actualisez la famille.
 
 Dans **Demandes**, vérifiez les noms des appareils avant de confirmer. Une modification du groupe pendant la confirmation annule l’envoi. **Refuser** clôt uniquement les demandes en attente.
 
-- Un accord Google Play concerne la même application sur tous les Android associés au même enfant, y compris ceux qui n’ont pas envoyé de demande. Sans groupe, il concerne uniquement l’appareil demandeur. Un accord donné localement sur le téléphone enfant reste local.
+- Un accord Google Play concerne la même application sur tous les Android associés au même enfant, y compris ceux qui n’ont pas envoyé de demande. Sans groupe, il concerne uniquement l’appareil demandeur. Un accord donné localement reste local. Une fois installée, l’application peut être copiée sur les autres Android entièrement gérés du groupe.
 - Sur [Managed Google Play](docs/managed-google-play.md), chaque appareil a sa propre règle. Mettez le relais à jour avant les applications pour que les autorisations manuelles soient reconnues.
 - Une demande App Store ne concerne que les appareils iOS du groupe. Le téléchargement reste manuel.
 
@@ -235,7 +235,7 @@ La commande de compilation produit `build/app/outputs/flutter-apk/app-debug.apk`
 2. Créez le compte administrateur et vérifiez que le Play Store est visible et que le contrôle des installations est actif. Verrouillez la session avec le cadenas.
 3. Activez le [raccourci Play Store](#demandes-google-play-et-notifications). Dans le Play Store, touchez **Installer** sur une application gratuite. Vérifiez que Familly enregistre la demande sans ouvrir de navigateur et que l’application reste absente. Si l’identifiant manque, utilisez **Partager → Familly MDM → Demander à mon parent** sur la même fiche.
 4. Dans **Espace parent**, refusez la demande. Vérifiez son statut puis refaites une demande et autorisez-la. Vérifiez qu’aucun téléchargement ne démarre avant la confirmation dans le Play Store.
-5. Pour tester la synchronisation, associez deux Android au même groupe enfant et un troisième à un autre enfant. Demandez une autre application sur le premier appareil. Acceptez depuis Familly Parent après avoir vérifié les deux noms. Vérifiez qu’elle est proposée sur les deux premiers appareils uniquement. Installez-la sur l’un des deux et vérifiez qu’elle reste disponible à installer sur l’autre.
+5. Pour tester la synchronisation, associez deux Android au même groupe enfant et un troisième à un autre enfant. Demandez une autre application sur le premier appareil. Acceptez depuis Familly Parent après avoir vérifié les deux noms. Vérifiez qu’elle est proposée sur les deux premiers appareils uniquement. Installez-la sur l’un des deux. Vérifiez son installation automatique sur le second puis sur une tablette ajoutée plus tard au groupe. Désinstallez-la sur la tablette et vérifiez qu’elle reste absente après synchronisation.
 
 ## Donner son accord à distance
 
@@ -267,12 +267,21 @@ Mettez à jour le [relais familial](relay/README.md#synchronisation-pubsub) et l
 
 Sur l’iPhone, touchez **Demandes** pour relire la liste de tous les téléphones associés. Si une demande manque, touchez **Synchroniser maintenant**. L’iPhone invite aussi chaque Android connecté au relais à renvoyer ses demandes en attente. Laissez l’espace parent ouvert le temps de recevoir la réponse. Si le suivi en direct échoue, l’application vérifie directement les demandes à l’intervalle choisi. Une erreur sur un téléphone laisse les demandes des autres téléphones visibles.
 
+## Synchronisation des applications Android
+
+Pour ajouter une tablette, inscrivez-la en gestion complète, puis choisissez **le même groupe enfant** que le téléphone dans Familly Parent. Avec **Contrôler les installations** activé sur les deux appareils, la tablette télécharge et installe les applications compatibles depuis le relais familial. Les nouvelles installations sont ensuite partagées dans les deux sens.
+
+- Mettez à jour le relais, Familly Parent et les Android enfants. Pour un groupe existant, ouvrez Familly Parent et actualisez la famille une fois. Le téléphone doit être connecté pour sa première sauvegarde. Une fois celle-ci terminée, la tablette peut récupérer les applications même si le téléphone est hors ligne ou si l’accord initial a plus de sept jours.
+- Le premier appareil envoie les applications utilisateur installées depuis le Play Store système, y compris celles présentes avant l’association. Le [relais conserve une copie chiffrée](relay/README.md#archives-android) des APK. Les comptes, données, permissions et achats restent locaux. Prévoyez du trafic réseau et de l’espace libre sur le relais comme sur la tablette.
+- Familly ignore les applications système, protégées, suspendues ou déjà présentes sur la cible. Un refus, une demande en attente ou une désinstallation sur cet appareil empêche la copie automatique jusqu’à un nouvel accord. Une désinstallation ne supprime pas l’application des autres appareils.
+- Une application de plus de 512 Mio, un APK inaccessible ou une version incompatible avec la tablette peut nécessiter une installation depuis Google Play. Android vérifie la signature et la compatibilité des fichiers. Les appareils en mode limité, iOS et Managed Google Play gardent leur fonctionnement manuel.
+
 ## Demandes Google Play et notifications
 
 1. **Sur l’Android géré par Familly**, ouvrez **Espace parent → Réglages → Demandes depuis le Play Store**. Pour activer ce raccourci facultatif, confirmez puis autorisez **Familly MDM · Demandes Play Store** dans les réglages d’accessibilité d’Android. Familly examine les libellés et les liens associés au clic, sans lire le contenu des fenêtres.
 2. **L’enfant touche Installer dans le Play Store.** Familly enregistre la demande et lance la synchronisation avec le parent associé. L’enfant reste dans le Play Store. Si le clic ne fournit aucune fiche précise, le parent reçoit une alerte qu’il peut seulement refuser. Pour demander l’autorisation d’une application précise, l’enfant touche **Partager → Familly MDM → Demander à mon parent** sur la même fiche. Cette demande est distincte de l’alerte. Le partage fonctionne aussi quand Android ne transmet pas le clic ou que le raccourci est désactivé. Dans Familly, **Demander sur Google Play** ouvre le Play Store et **J’ai déjà le lien Google Play** permet de coller une fiche.
 3. **Dans Familly Parent → Demandes**, vérifiez la fiche Google Play et les appareils destinataires. Choisissez **Autoriser** ou **Refuser**. L’autorisation ne déclenche aucun téléchargement.
-4. **Sur chaque Android souhaité**, l’enfant ouvre **Applications autorisées → Installer** dans Familly, puis confirme **Installer** dans le Play Store. Selon le compte et l’appareil, Google peut demander une validation supplémentaire. Les appareils hors ligne reçoivent l’accord à leur prochaine synchronisation dans le délai de sept jours.
+4. **Sur le premier Android**, l’enfant ouvre **Applications autorisées → Installer** dans Familly, puis confirme **Installer** dans le Play Store. Selon le compte et l’appareil, Google peut demander une validation supplémentaire. Les appareils hors ligne reçoivent l’accord à leur prochaine synchronisation dans le délai de sept jours.
 
 Sur un appareil géré par Familly, les cinq minutes pour lancer l’installation commencent à la première ouverture de la fiche autorisée sur cet appareil. Si le délai expire ou si l’enfant désinstalle l’application, il peut demander un nouvel accord. Une mise à jour de Familly réaffiche le Play Store système si une ancienne version l’avait masqué. Elle ne désinstalle aucune boutique déjà présente. Les anciennes demandes de fichiers ne permettent plus de lancer d’installation.
 
