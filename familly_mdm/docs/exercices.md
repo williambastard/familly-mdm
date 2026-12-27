@@ -18,7 +18,9 @@ Les [générateurs Python](../tool/lessons/) déclinent des familles de problèm
 
 ### Gagner une étoile
 
-Dans **Gagner du temps**, choisissez le niveau et la durée du bonus. Une fois le quota épuisé, l’enfant peut ouvrir **Un coup de pouce** pour obtenir une astuce et un moyen de la retenir. Le téléphone compare les réponses écrites en conservant les accents et en acceptant les variations de casse, d’espaces et d’apostrophe. Pour une équation, il faut saisir uniquement la valeur de X. Après une erreur, la correction s’affiche et les réussites restent acquises. Cinq bonnes réponses donnent le bonus.
+Dans **Gagner du temps**, choisissez le niveau et la durée du bonus. Une fois le quota épuisé, l’enfant peut ouvrir **Un coup de pouce** pour obtenir une astuce et un moyen de la retenir. Le téléphone compare les réponses écrites en conservant les accents et en acceptant les variations de casse, d’espaces et d’apostrophe. Pour une équation, il faut saisir uniquement la valeur de X. Cinq bonnes réponses donnent le bonus.
+
+Après une erreur, l’application passe automatiquement à la question suivante. La bonne réponse reste visible au-dessus de cette question jusqu’à la prochaine réponse. Chaque erreur ajoute une question à la série et l’enfant conserve ses étoiles. Par exemple, avec deux erreurs, la série compte sept questions et le bonus arrive à la cinquième réussite. Une lecture passée est remplacée sans compter comme une erreur.
 
 Le téléphone mélange les huit séries de questions sans remise dans chaque série. Une histoire s’insère à la quatrième position puis toutes les deux rotations, soit tous les 17 tours. Les cinq histoires se succèdent dans un ordre mélangé. La position du tirage est enregistrée par niveau après chaque réponse ou passage, indépendamment du quota journalier. Une nouvelle édition peut modifier l’ordre des prochaines questions.
 

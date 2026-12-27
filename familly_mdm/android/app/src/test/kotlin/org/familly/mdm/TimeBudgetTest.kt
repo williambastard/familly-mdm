@@ -193,6 +193,52 @@ class TimeBudgetTest {
         }
     }
 
+    @Test fun everyMistakeAddsOneNewQuestionAndOnlyTheLatestCorrectionStaysVisible() {
+        var budget = expired(withBonus.copy(repeatBonus = true)).solve(3)
+        assertEquals(4, budget.questionNumber)
+        assertEquals(5, budget.questionCount)
+        repeat(2) { i ->
+            val turn = checkNotNull(budget.turn(testCatalog))
+            val wrong = (turn.exercise.correct + 1) % 4
+            budget = budget.answer(turn.id, wrong, turn)
+            assertEquals(3, budget.successes)
+            assertEquals(5 + i, budget.questionNumber)
+            assertEquals(6 + i, budget.questionCount)
+            assertEquals(turn.exercise.solution, budget.lastSolution)
+            assertNotEquals(turn.exercise.question, budget.turn(testCatalog)?.exercise?.question)
+            assertThrows(IllegalArgumentException::class.java) { budget.answer(turn.id, wrong, turn) }
+        }
+        val last = budget.solve(1)
+        assertNull(last.lastSolution)
+        assertEquals(7, last.questionNumber)
+        assertEquals(7, last.questionCount)
+        assertTrue(last.locked)
+        val reward = last.solve(1)
+        assertEquals(7, reward.index)
+        assertEquals(7 * minute, reward.remaining)
+        assertEquals(1, reward.questionNumber)
+        assertEquals(5, reward.questionCount)
+        assertNull(reward.lastSolution)
+    }
+
+    @Test fun resetClearsExtraQuestionsButAdjustingBonusLengthPreservesThem() {
+        val initial = expired()
+        val turn = checkNotNull(initial.turn(testCatalog))
+        val wrong = initial.answer(turn.id, (turn.exercise.correct + 1) % 4, turn)
+        val adjusted = wrong.configure(withBonus.copy(bonusMinutes = 12))
+        assertEquals(6, adjusted.questionCount)
+        assertEquals(turn.exercise.solution, adjusted.lastSolution)
+        for (reset in listOf(
+            wrong.configure(withBonus.copy(level = 1)),
+            wrong.configure(withBonus.copy(bonusMinutes = 0)),
+            wrong.at(day),
+        )) {
+            assertEquals(1, reset.questionNumber)
+            assertEquals(5, reset.questionCount)
+            assertNull(reset.lastSolution)
+        }
+    }
+
     @Test fun fiveCorrectAnswersUnlockExactlyOneConfiguredBonusDespiteWrongAttempts() {
         val first = expired().solve(3)
         val shown = checkNotNull(first.turn(testCatalog))

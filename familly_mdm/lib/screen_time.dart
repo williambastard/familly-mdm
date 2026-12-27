@@ -339,7 +339,7 @@ class TimeOut extends StatelessWidget {
   }
 }
 
-class _QuizCard extends StatelessWidget {
+class _QuizCard extends StatefulWidget {
   const _QuizCard({
     required this.time,
     required this.exercise,
@@ -351,8 +351,32 @@ class _QuizCard extends StatelessWidget {
   final SubmitAnswer? onAnswer;
 
   @override
+  State<_QuizCard> createState() => _QuizCardState();
+}
+
+class _QuizCardState extends State<_QuizCard> {
+  @override
+  void didUpdateWidget(_QuizCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.exercise['id'] == oldWidget.exercise['id']) return;
+    // After a long story the top of the next exercise can be above the screen.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        Scrollable.ensureVisible(
+          context,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        );
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final time = widget.time;
+    final exercise = widget.exercise;
     final done = time['successes'] as int;
+    final number = time['questionNumber'] as int? ?? done + 1;
+    final total = time['questionCount'] as int? ?? 5;
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -412,11 +436,49 @@ class _QuizCard extends StatelessWidget {
               ),
             ),
           ),
+          if (time['lastSolution'] case final String solution)
+            Semantics(
+              liveRegion: true,
+              child: ColoredBox(
+                color: const Color(0xfffff6db),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Correction · +1 question',
+                        style: const TextStyle(
+                          color: amber,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'La bonne réponse était « $solution ».',
+                        style: const TextStyle(
+                          color: ink,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Text(
+                  'Question $number sur $total',
+                  style: const TextStyle(
+                    color: ink,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
                 Text(
                   '${exercise['subject']}  ·  ${_grades[time['level'] as int]}',
                   style: const TextStyle(
@@ -428,7 +490,7 @@ class _QuizCard extends StatelessWidget {
                 BonusExercise(
                   key: ValueKey(exercise['id']),
                   exercise: exercise,
-                  onAnswer: onAnswer,
+                  onAnswer: widget.onAnswer,
                 ),
               ],
             ),
@@ -580,7 +642,9 @@ class _TimeSettingsState extends State<TimeSettings> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Gagner du temps'),
-            subtitle: const Text('Après 5 bonnes réponses'),
+            subtitle: const Text(
+              'Après 5 bonnes réponses. Chaque erreur ajoute une question.',
+            ),
             value: enabled,
             onChanged: (v) => setState(() => enabled = v),
           ),

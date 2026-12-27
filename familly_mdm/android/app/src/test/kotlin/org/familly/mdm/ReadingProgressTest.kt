@@ -32,10 +32,16 @@ class ReadingProgressTest {
         val skipped = budget.answer(turn.id, null, turn, skipReading = true)
         assertEquals(0L, skipped.earned)
         assertEquals(4, skipped.successes)
+        assertEquals(5, skipped.questionNumber)
+        assertEquals(5, skipped.questionCount)
+        assertNull(skipped.lastSolution)
         assertThrows(IllegalArgumentException::class.java) { skipped.answer(turn.id, answer, turn) }
         progress.hear(0, listOf(checkNotNull(turn.exercise.story)))
         assertSame(turn, budget.turn(catalog, previous = turn))
-        assertEquals(4, budget.answer(turn.id, (answer + 1) % 4, turn).successes)
+        val wrong = budget.answer(turn.id, (answer + 1) % 4, turn)
+        assertEquals(4, wrong.successes)
+        assertEquals(6, wrong.questionCount)
+        assertEquals(turn.exercise.choices[answer], wrong.lastSolution)
         assertEquals(420_000L, budget.answer(turn.id, answer, turn).earned)
     }
 
@@ -47,7 +53,10 @@ class ReadingProgressTest {
         assertThrows(IllegalArgumentException::class.java) { budget.answer(turn.id, 0, turn) }
         assertThrows(IllegalArgumentException::class.java) { budget.answer(turn.id, null, turn, skipReading = true) }
         assertThrows(IllegalArgumentException::class.java) { budget.answer(turn.id, null, turn, text = " ") }
-        assertEquals(4, budget.answer(turn.id, null, turn, text = "zzz").successes)
+        val wrong = budget.answer(turn.id, null, turn, text = "zzz")
+        assertEquals(4, wrong.successes)
+        assertEquals(6, wrong.questionCount)
+        assertEquals(turn.exercise.writtenAnswer, wrong.lastSolution)
         val after = budget.answer(turn.id, null, turn, text = turn.exercise.solution.uppercase())
         assertEquals(420_000L, after.earned)
         val word = turn.exercise.copy(writtenAnswer = "l’été dernier")

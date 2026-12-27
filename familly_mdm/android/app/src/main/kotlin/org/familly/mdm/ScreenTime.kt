@@ -42,6 +42,8 @@ internal object ScreenTime {
         seed = p.getLong("seed", 0),
         index = p.getInt("index", 0),
         successes = p.getInt("successes", 0),
+        mistakes = p.getInt("mistakes", 0),
+        lastSolution = p.getString("lastSolution", null),
         access = DeviceAccess(p.getLong("accessVersion", 0), p.getBoolean("accessBlocked", false)),
     )
 
@@ -62,6 +64,8 @@ internal object ScreenTime {
             .putLong("seed", budget.seed)
             .putInt("index", budget.index)
             .putInt("successes", budget.successes)
+            .putInt("mistakes", budget.mistakes)
+            .putString("lastSolution", budget.lastSolution)
             .putLong("accessVersion", budget.access.version)
             .putBoolean("accessBlocked", budget.access.blocked)
         if (answered) {
@@ -120,7 +124,7 @@ internal object ScreenTime {
     }
 
     @Synchronized
-    fun answer(context: Context, id: String, choice: Int?, text: String?, skipReading: Boolean): String {
+    fun answer(context: Context, id: String, choice: Int?, text: String?, skipReading: Boolean): String? {
         check(managed(context))
         val before = sample(context)
         val turn = checkNotNull(displayed)
@@ -131,7 +135,7 @@ internal object ScreenTime {
             after.earned > before.earned -> "Bravo ! Tu as gagné ${after.rules.bonusMinutes} min."
             after.successes > before.successes -> "Bonne réponse !"
             skipReading -> "Lecture passée. Tu gardes tes étoiles."
-            else -> "La bonne réponse était « ${turn.exercise.solution} ». Tu gardes tes étoiles."
+            else -> null // The correction stays visible with the next question.
         }
     }
 
@@ -165,6 +169,9 @@ internal object ScreenTime {
                 ))
                 if (turn !== displayed) ExerciseUpdates.refreshIfDue(context)
                 displayed = turn
+                put("questionNumber", b.questionNumber)
+                put("questionCount", b.questionCount)
+                b.lastSolution?.let { put("lastSolution", it) }
                 put("exercise", turn.snapshot())
             }
         }

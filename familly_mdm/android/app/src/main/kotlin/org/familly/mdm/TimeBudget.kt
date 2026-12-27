@@ -50,8 +50,19 @@ internal data class TimeBudget(
     val seed: Long = 0,
     val index: Int = 0,
     val successes: Int = 0,
+    val mistakes: Int = 0,
+    val lastSolution: String? = null,
     val access: DeviceAccess = DeviceAccess(),
 ) {
+    // The draw index also advances on skipped readings and across repeated bonuses.
+    // Only submitted answers count towards the length of this questionnaire.
+    val questionNumber get() = successes + mistakes + 1
+    val questionCount get() = REQUIRED_SUCCESSES + mistakes
+
+    private companion object {
+        const val REQUIRED_SUCCESSES = 5
+    }
+
     private val baseRemaining get() = (MINUTES.toMillis(rules.minutes.toLong()) - (used - bonusUsed)).coerceAtLeast(0)
     val remaining get() = baseRemaining + earned - bonusUsed
     val locked get() = access.blocked || remaining == 0L
@@ -102,6 +113,8 @@ internal data class TimeBudget(
         return copy(
             rules = next,
             successes = if (reset) 0 else successes,
+            mistakes = if (reset) 0 else mistakes,
+            lastSolution = if (reset) null else lastSolution,
             index = if (reset) index + 1 else index,
             runningSince = -1,
         )
@@ -116,7 +129,7 @@ internal data class TimeBudget(
         val correct = when {
             skipReading -> {
                 require(turn.reading != null && choice == null && text == null)
-                false
+                return copy(index = index + 1, lastSolution = null)
             }
             text != null -> {
                 require(choice == null)
@@ -128,8 +141,13 @@ internal data class TimeBudget(
                 choice == exercise.correct
             }
         }
-        val count = successes + if (correct) 1 else 0
-        return if (count < 5) copy(index = index + 1, successes = count)
-        else copy(index = index + 1, successes = 0, earned = earned + MINUTES.toMillis(rules.bonusMinutes.toLong()))
+        if (!correct) return copy(index = index + 1, mistakes = mistakes + 1, lastSolution = exercise.solution)
+        if (successes + 1 < REQUIRED_SUCCESSES) {
+            return copy(index = index + 1, successes = successes + 1, lastSolution = null)
+        }
+        return copy(
+            index = index + 1, successes = 0, mistakes = 0, lastSolution = null,
+            earned = earned + MINUTES.toMillis(rules.bonusMinutes.toLong()),
+        )
     }
 }

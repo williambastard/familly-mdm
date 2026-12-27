@@ -91,6 +91,7 @@ class _Phone {
   final actions = <MethodCall>[];
   String availableVersion = '';
   Future<void>? pendingCheck;
+  Map<String, Object>? afterMistake;
 
   Future<Object?> handle(MethodCall call) async {
     if (call.method == 'state') return state;
@@ -152,6 +153,11 @@ class _Phone {
       case 'callFilter':
         break;
       case 'answerExercise':
+        if (afterMistake case final next?) {
+          state['time'] = next;
+          afterMistake = null;
+          return null;
+        }
         state['time'] = {..._time, 'remaining': 420000, 'earned': 420000};
         return 'Bravo ! Tu as gagné 7 min.';
       case 'requestAppStore':
@@ -457,6 +463,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Time Out !'), findsOneWidget);
     expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
+  });
+
+  testWidgets('Chaque erreur affiche la correction et ajoute une question', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    phone.state['time'] = _timeout;
+    await phone.start(tester);
+    expect(find.text('Question 5 sur 5'), findsOneWidget);
+    expect(find.text('Correction · +1 question'), findsNothing);
+    phone.afterMistake = {
+      ..._timeout,
+      'questionNumber': 6,
+      'questionCount': 6,
+      'lastSolution': '17',
+      'exercise': {
+        'id': '123/5',
+        'subject': 'Français',
+        'input': 'text',
+        'question': 'Complète le mot « éc_le ».',
+      },
+    };
+    await _tap(tester, '14');
+    expect(find.text('12 + 5 = ?'), findsNothing);
+    expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
+    expect(find.text('Question 6 sur 6'), findsOneWidget);
+    expect(find.text('Correction · +1 question'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text('La bonne réponse était « 17 ».'), findsOneWidget);
+    expect(find.text('Complète le mot « éc_le ».'), findsOneWidget);
+    phone.afterMistake = {
+      ..._timeout,
+      'questionNumber': 7,
+      'questionCount': 7,
+      'lastSolution': 'école',
+      'exercise': {
+        'id': '123/6',
+        'subject': 'Mathématiques',
+        'question': 'X + 3 = 4',
+        'input': 'number',
+      },
+    };
+    await tester.enterText(find.byType(TextField), 'ecole');
+    await _tap(tester, 'Valider');
+    expect(phone.actions.last.arguments, {'id': '123/5', 'text': 'ecole'});
+    expect(find.text('La bonne réponse était « 17 ».'), findsNothing);
+    expect(find.text('La bonne réponse était « école ».'), findsOneWidget);
+    expect(find.text('Question 7 sur 7'), findsOneWidget);
+    expect(find.text('4 / 5 bonnes réponses'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '1');
+    await _tap(tester, 'Valider');
+    expect(phone.actions.last.arguments, {'id': '123/6', 'text': '1'});
+    expect(find.text('Correction · +1 question'), findsNothing);
+    expect(find.text('Bravo ! Tu as gagné 7 min.'), findsOneWidget);
   });
 
   testWidgets(

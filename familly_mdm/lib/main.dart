@@ -708,7 +708,13 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               : 'Commande envoyée. Déblocage automatique dès réception.',
         );
       }
-      if (method == 'answerExercise') notify(result as String);
+      if (method == 'answerExercise') {
+        if (result is String) {
+          notify(result);
+        } else if (mounted) {
+          ScaffoldMessenger.of(context).clearSnackBars();
+        }
+      }
       if (method == 'requestAppStore' || method == 'requestPlay') {
         notify('Demande enregistrée sur ce téléphone.');
       }
