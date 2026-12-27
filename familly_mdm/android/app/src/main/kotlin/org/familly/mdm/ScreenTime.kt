@@ -3,6 +3,8 @@ package org.familly.mdm
 import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -115,12 +117,39 @@ internal object ScreenTime {
             requireAdmin?.invoke()
             val book = ledger(context)
             check(before === book.profiles) { "Les profils ont changé." }
-            sample(context, close = true)
-            displayed = null
-            book.replace(next, true)
-            if (ScreenShareService.active) ScreenShareService.stop(context)
-            ScreenTimeService.accessChanged(context)
+            applyProfiles(context, book, next, book.profileSync?.copy(pending = true))
         }
+    }
+
+    private fun applyProfiles(context: Context, book: ScreenLedger, next: ChildProfiles, sync: ProfileSync?) {
+        sample(context, close = true)
+        displayed = null
+        book.replace(next, true, sync)
+        if (ScreenShareService.active) ScreenShareService.stop(context)
+        ScreenTimeService.accessChanged(context)
+    }
+
+    @Synchronized
+    fun profileSync(context: Context) = ledger(context).profileSync
+
+    // Pairing, local edits and incoming commands use MainActivity's serial
+    // worker. Neither network I/O nor decryption holds the timer's monitor.
+    fun syncProfiles(context: Context, current: ProfileSync, read: () -> ChildProfiles,
+                     publish: (ChildProfiles) -> Unit): Boolean {
+        val (previous, local) = synchronized(this) { ledger(context).let { it.profileSync to it.profiles } }
+        if (previous == current) return false
+        val (ack, next) = current.reconcile(previous, local, read) { publish(local) }
+        synchronized(this) {
+            val book = ledger(context)
+            check(book.profiles === local && book.profileSync == previous)
+            if (next === local) {
+                book.replace(local, false, ack)
+                return false
+            }
+            applyProfiles(context, book, next, ack)
+        }
+        Handler(Looper.getMainLooper()).post { MainActivity.foreground?.requestsChanged() }
+        return true
     }
 
     @Synchronized

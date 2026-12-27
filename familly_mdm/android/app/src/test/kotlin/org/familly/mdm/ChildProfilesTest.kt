@@ -55,6 +55,84 @@ class ChildProfilesTest {
         assertNotEquals(command["revision"], applied.revision)
     }
 
+    @Test fun aLaterTabletFollowsEditsAndDeletionsWithoutResettingLocalTime() {
+        val source = ScreenLedger(preferences())
+        val storage = preferences()
+        var target = ScreenLedger(storage)
+        var group = ProfileSync("family:child", "key", 1, 0)
+        var saved: String? = null
+        fun exchange(book: ScreenLedger) {
+            val (ack, next) = group.reconcile(book.profileSync, book.profiles, {
+                ChildProfiles.fromShared(org.json.JSONObject(saved!!))
+            }) {
+                saved = book.profiles.shared().toString()
+                group = group.copy(version = group.version + 1)
+            }
+            book.replace(next, next !== book.profiles, ack)
+        }
+        exchange(target)
+        assertNull(saved)
+        source.replace(source.profiles.replace(listOf(first, second)), true)
+        exchange(source)
+        group = group.copy(grantVersion = 2)
+        exchange(target)
+        val lea = target.profiles.identify("012345")!!
+        assertEquals(source.profiles.children.first().id, lea.id)
+        target.open(lea, target.generation, 0, 1)
+        target.sample(start, 0, 1, true)
+        target.sample(start + minute, minute, 1, true, close = true)
+        val changes = lea.summary() + mapOf("name" to "Lili", "minutes" to 10,
+            "pin" to "0234", "allowed" to listOf(drawing))
+        source.replace(source.profiles.replace(listOf(changes)), true)
+        exchange(source)
+        target = ScreenLedger(storage)
+        exchange(target)
+        assertNull(target.profiles.identify("012345"))
+        val renamed = target.profiles.identify("0234")!!
+        assertEquals("Lili", renamed.name)
+        assertEquals(setOf(drawing), renamed.allowed)
+        target.open(renamed, target.generation, minute, 1)
+        val before = target.generation
+        exchange(target)
+        assertEquals(before, target.generation)
+        assertSame(renamed, target.child)
+        assertEquals(9 * minute, target.sample(start + minute, minute, 1, false).remaining)
+        target.sample(start + minute, minute, 1, false, close = true)
+        target.replace(target.profiles.replace(emptyList<Any>()), true)
+        target = ScreenLedger(storage)
+        assertTrue(target.profileSync!!.pending)
+        exchange(target)
+        exchange(source)
+        assertTrue(source.profiles.children.isEmpty())
+        assertFalse(source.needsProfile)
+        assertEquals(3L, group.version)
+        assertEquals(group, ScreenLedger(storage).profileSync)
+    }
+
+    @Test fun staleEditsNeverOverwriteAnotherDeviceOrFollowAChildToAnotherGroup() {
+        val local = ChildProfiles().replace(listOf(first))
+        val saved = ProfileSync("family:child", "key", 1, 1, pending = true)
+        val current = saved.copy(version = 2, pending = false)
+        val remote = ChildProfiles().replace(listOf(second))
+        val (ack, copy) = current.reconcile(saved, local, { remote }) { error("Stale write") }
+        assertEquals(current, ack)
+        assertEquals(remote.children, copy.children)
+        assertTrue("error" in copy.summary())
+        assertSame(local, current.reconcile(saved, local, { local }) { error("Duplicate write") }.second)
+        val moved = ProfileSync("family:other", "other-key", 2, 0)
+        assertTrue(moved.reconcile(saved, local, { error("Empty") }) { error("Wrong group") }
+            .second.children.isEmpty())
+        val rotated = moved.copy(group = "family:child")
+        var published = false
+        assertSame(local, rotated.reconcile(current, local, { error("Empty") }) { published = true }.second)
+        assertTrue(published)
+        for (old in listOf(current.copy(version = 1), current.copy(grantVersion = 0))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                old.reconcile(current, local, { remote }) { error("Rollback") }
+            }
+        }
+    }
+
     @Test fun aGroupReservationCannotExtendAnIndividualAllowance() {
         val group = SharedBalance("a".repeat(32), credit = 20_000, remaining = 20 * minute, minutes = 30)
         val child = TimeBudget(profileId = "lea", shared = group, used = 29 * minute)

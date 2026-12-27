@@ -61,6 +61,33 @@ class AppSyncTest {
         assertTrue(paused.listFiles()!!.isEmpty())
     }
 
+    @Test fun sharedProfilesUseTheGroupKeyAndAreBoundToTheirVersionAndPurpose() {
+        val a = AppCatalogs(phone, response(alone))
+        val b = AppCatalogs(tablet, response(added))
+        val roster = ChildProfiles().replace(listOf(mapOf("name" to "Léa", "pin" to "0044",
+            "minutes" to 24, "allowed" to listOf(app.name)))).rejected("Local only")
+        val body = JSONObject(String(a.publishProfiles(roster, 0)))
+        assertEquals(alone, body.getString("grant"))
+        assertEquals(0, body.getInt("version"))
+        val token = body.getString("profiles")
+        assertFalse(body.toString().contains("verifier"))
+        assertFalse(body.toString().contains("Léa"))
+        assertFalse(roster.shared().has("error"))
+        val copy = b.readProfiles(token, 1)
+        assertEquals(roster.summary() - "error", copy.summary())
+        assertEquals(24, copy.identify("0044")!!.minutes)
+        assertThrows(Exception::class.java) { b.readProfiles(token, 2) }
+        assertThrows(Exception::class.java) { b.readProfiles(token.drop(2), 1) }
+        val catalog = JSONObject(String(a.publish(listOf(app)))).getString("catalog")
+        assertThrows(Exception::class.java) { b.readProfiles(catalog, 1) }
+        assertThrows(Exception::class.java) { AppCatalogs(tablet, response(added, mapOf(a.member to token))) }
+        for ((key, value) in listOf("id" to "../", "minutes" to 0, "name" to "", "verifier" to "bad")) {
+            val invalid = roster.shared()
+            invalid.getJSONArray("children").getJSONObject(0).put(key, value)
+            assertThrows(Exception::class.java) { ChildProfiles.fromShared(invalid) }
+        }
+    }
+
     @Test fun grantsAndCatalogsAreBoundToTheirRecipientAndPublisher() {
         val a = AppCatalogs(phone, response(alone))
         val b = AppCatalogs(tablet, response(added))

@@ -193,6 +193,17 @@ internal class SharedTime(private val app: Context) {
                 watch = response.optString("watch").takeIf { group != null && it.isNotEmpty() }
                     ?.let { Watch(remote.relay, link, server, it) }
                 offline = false
+                // The time subscription signals changes independently of the
+                // mailbox and the setting for automatic app transfers.
+                if (group != null && response.has("profileVersion") && !ManagedPlay.enabled(app)) {
+                    val target = ProfileSync.current(group, response.getLong("profileVersion"))
+                    if (ScreenTime.profileSync(app) != target) MainActivity.worker.execute {
+                        runCatching {
+                            if (remote.relay.server == server && ScreenTime.profileSync(app) != target &&
+                                remote.syncGroupProfiles(link)) remote.reportLocalTime()
+                        }
+                    }
+                }
             }
         } catch (_: Exception) {
             synchronized(ScreenTime) {

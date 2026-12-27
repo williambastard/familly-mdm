@@ -131,6 +131,22 @@ class FamilyRelay internal constructor(
         }
     }
 
+    internal fun groupProfiles(link: FamilyLink, server: String, publish: ByteArray? = null): org.json.JSONObject? {
+        require(publish == null || publish.size <= 262144)
+        val auth = link.appSecret("auth").updateHex()
+        return exchange("/v1/families/profiles", if (publish == null) "GET" else "PUT",
+            publish, "application/json", 5000, server, auth,
+            prepare = { it.setRequestProperty("Authorization", "FamillyApps $auth") }) { connection, status ->
+            when {
+                publish != null && status == 204 -> null
+                publish == null && status == 404 -> null // Ungrouped device or older relay.
+                publish == null && status == 200 ->
+                    parseUpdateObject(readBody(connection, 262144, 6_000_000_000L))
+                else -> throw RelayError("Profils du groupe indisponibles (HTTP $status).")
+            }
+        }
+    }
+
     private fun managedPlayPath(link: FamilyLink, id: String): String {
         require(FamilyLink.managedRequestId.matches(id)) { "Identifiant de demande invalide." }
         return "/v1/${link.channel}/managed-play/${id.replace("-", "")}"

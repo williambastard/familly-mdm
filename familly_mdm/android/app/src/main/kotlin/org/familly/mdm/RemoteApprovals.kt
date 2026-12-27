@@ -534,6 +534,21 @@ internal class RemoteApprovals(private val context: Context) {
         }
     }
 
+    internal fun syncGroupProfiles(link: FamilyLink): Boolean {
+        if (!ScreenTime.managed(context) || !linked || !relay.configured ||
+            local().channel != link.channel || ManagedPlay.enabled(context)) return false
+        val server = relay.server
+        val response = relay.groupProfiles(link, server) ?: return false
+        val grant = AppCatalogs(link, response.put("catalogs", JSONObject()))
+        val version = response.integer("version")
+        val current = ProfileSync.current(grant, version)
+        return ScreenTime.syncProfiles(context, current, {
+            grant.readProfiles(response.get("profiles") as String, version)
+        }) { local ->
+            relay.groupProfiles(link, server, grant.publishProfiles(local, version))
+        }
+    }
+
     private fun reportSettings(link: FamilyLink, policy: FamilyPolicy) {
         val updates = policy.automaticUpdates
         val state = mutableMapOf<String, Any>("protected" to policy.enabled,
@@ -594,6 +609,9 @@ internal class RemoteApprovals(private val context: Context) {
                     ScreenTime.setProfiles(context, edit.getValue("revision") as String,
                         edit.getValue("children") as List<*>)
                 }
+                // A failed exchange stays pending. It must not interrupt
+                // enforcement of the other parental commands in this batch.
+                runCatching { syncGroupProfiles(link) }
                 for (token in answers) {
                     if (!token.startsWith("F1.${link.channel}.")) continue
                     val policy = runCatching { link.readAppPolicy(token) }.getOrNull() ?: continue

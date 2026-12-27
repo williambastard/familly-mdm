@@ -614,7 +614,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_family(self):
         route = families.ROUTE.fullmatch(self.path)
         watch = families.LIVE_TIME.fullmatch(self.path)
-        apps = self.path in (families.APPS_ROUTE, families.TIME_ROUTE)
+        apps = self.path in (families.APPS_ROUTE, families.TIME_ROUTE, families.PROFILES_ROUTE)
         if not route and not apps and not watch:
             return self.reply(404)
         if self.command not in ("GET", "PUT") or (watch and self.command != "GET"):
@@ -645,8 +645,10 @@ class Handler(BaseHTTPRequestHandler):
             status, body = registry.watch_time(watch, auth)
         elif self.path == families.TIME_ROUTE:
             status, body = registry.screen_time(auth, data)
+        elif apps:
+            status, body = registry.apps(auth, data, profiles=self.path == families.PROFILES_ROUTE)
         else:
-            status, body = registry.apps(auth, data) if apps else registry.handle(route, auth, data)
+            status, body = registry.handle(route, auth, data)
         self.reply(status, json.dumps(body, separators=(",", ":")).encode("utf-8") if body else b"")
 
     def handle_managed_play(self, channel, identifier):

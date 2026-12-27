@@ -27,7 +27,7 @@ internal class ChildProfile(
     }
 }
 
-/** Only summaries leave the managed device. A revision authorizes one replacement of this list. */
+/** Parents receive summaries only. A revision authorizes one replacement of this list. */
 internal class ChildProfiles(
     val revision: String = newId(),
     private val salt: ByteArray = ByteArray(16).also(SecureRandom()::nextBytes),
@@ -38,15 +38,38 @@ internal class ChildProfiles(
         const val SLOT = "ad000000000000000000000000000001"
         const val LIMIT = 10
 
-        fun decode(json: String): ChildProfiles {
-            val stored = JSONObject(json)
+        fun decode(json: String) = read(JSONObject(json))
+
+        fun fromShared(stored: JSONObject): ChildProfiles {
+            require(!stored.has("error"))
+            val profiles = read(stored)
+            val id = Regex("[0-9a-f]{32}")
+            require(id.matches(profiles.revision) && profiles.salt.size == 16)
+            val names = mutableSetOf<String>()
+            val ids = mutableSetOf<String>()
+            val codes = mutableSetOf<String>()
+            for (child in profiles.children) {
+                require(id.matches(child.id) && ids.add(child.id))
+                require(child.name.length in 1..32 && child.name.trim() == child.name &&
+                    child.name.none { it.isISOControl() } && names.add(child.name.lowercase()))
+                require(child.minutes == null || child.minutes in 1..1440)
+                val code = Base64.getDecoder().decode(child.verifier)
+                require(code.size == 32 && Base64.getEncoder().encodeToString(code) == child.verifier &&
+                    codes.add(child.verifier))
+                require(child.allowed.all(PlayStore::validPackage))
+            }
+            return profiles
+        }
+
+        private fun read(stored: JSONObject): ChildProfiles {
             val rows = stored.getJSONArray("children")
-            return ChildProfiles(stored.getString("revision"), Base64.getDecoder().decode(stored.getString("salt")),
+            require(rows.length() <= LIMIT)
+            return ChildProfiles(stored.get("revision") as String, Base64.getDecoder().decode(stored.get("salt") as String),
                 List(rows.length()) { index ->
                     val row = rows.getJSONObject(index)
-                    ChildProfile(row.getString("id"), row.getString("name"), row.opt("minutes") as? Int,
-                        row.getString("verifier"), row.getJSONArray("allowed").let { apps ->
-                            List(apps.length()) { apps.getString(it) }.toSet()
+                    ChildProfile(row.get("id") as String, row.get("name") as String, row.opt("minutes") as Int?,
+                        row.get("verifier") as String, row.getJSONArray("allowed").let { apps ->
+                            List(apps.length()) { apps.get(it) as String }.toSet()
                         })
                 }, stored.opt("error") as? String)
         }
@@ -67,12 +90,15 @@ internal class ChildProfiles(
         })
     }
 
-    fun encode(): String = JSONObject(summary())
+    // Only the encrypted group copy carries the material needed for offline
+    // login. Never include a PIN, usage ledger, local error or admin credentials.
+    fun shared(): JSONObject = JSONObject().put("revision", revision)
         .put("salt", Base64.getEncoder().encodeToString(salt))
         .put("children", JSONArray(children.map { JSONObject(it.summary()).put("verifier", it.verifier) }))
-        .toString()
 
-    // A random salt per device lets one derivation identify the profile without a name picker.
+    fun encode(): String = shared().put("error", error).toString()
+
+    // A random salt per list lets one derivation identify the profile without a name picker.
     fun identify(pin: String): ChildProfile? {
         if (!childCode.matches(pin)) return null
         val candidate = derivePassword(pin, salt)

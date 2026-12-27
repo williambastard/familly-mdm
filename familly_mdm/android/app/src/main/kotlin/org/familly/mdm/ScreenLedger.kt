@@ -12,6 +12,8 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         check(p.edit().putString("childProfiles", it.encode()).commit())
     }
         private set
+    var profileSync = p.getString("profileSync", null)?.let(ProfileSync::decode)
+        private set
     var child: ChildProfile? = null
         private set
     var generation = 0L
@@ -111,8 +113,9 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         return true
     }
 
-    fun replace(next: ChildProfiles, accepted: Boolean) {
-        val edit = p.edit().putString("childProfiles", next.encode())
+    fun replace(next: ChildProfiles, accepted: Boolean,
+                sync: ProfileSync? = if (accepted) profileSync?.copy(pending = true) else profileSync) {
+        val edit = p.edit().putString("childProfiles", next.encode()).putString("profileSync", sync?.encode())
         if (accepted) {
             check(child == null)
             for (removed in profiles.children.filter { old -> next.children.none { it.id == old.id } }) {
@@ -123,6 +126,7 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         }
         check(edit.commit()) { "Enregistrement des profils impossible." }
         profiles = next
+        profileSync = sync
     }
 
     val attempts get() = CodeAttempts(p.getInt("pinFailures", 0), p.getLong("pinTime", 0), p.getInt("pinBoot", -1))
