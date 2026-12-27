@@ -247,6 +247,14 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertEqual(try inbox.receive(legacyRequestFixture), id)
     XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true))
     _ = try inbox.respond(channel: channel, id: id, approve: false)
+    XCTAssertEqual(inbox.answers(channel: channel).count, 1)
+    // An upgrade can load an old approval still waiting for the relay.
+    let saved = String(decoding: try JSONEncoder().encode(inbox), as: UTF8.self)
+      .replacingOccurrences(of: #""approved":false"#, with: #""approved":true"#)
+    let restored = try JSONDecoder().decode(ParentInbox.self, from: Data(saved.utf8))
+    XCTAssertEqual(restored.requests.first?["status"] as? String, "approved")
+    XCTAssertNil(restored.requests.first?["answer"])
+    XCTAssertTrue(restored.answers(channel: channel).isEmpty)
   }
 
   func testAndroidRequestAndBothAnswers() throws {
@@ -424,7 +432,7 @@ final class ParentInboxTests: XCTestCase {
       XCTAssertEqual(proof?.packageName, managed ? name : nil)
       if let proof {
         let compact = result.id.replacingOccurrences(of: "-", with: "")
-        let payload = ["managed-play/group/v1", tablet, compact, target, name, String(proof.issued),
+        let payload = ["managed-play/group/v2", tablet, compact, target, name, String(proof.issued),
           result.answer].joined(separator: "\n")
         let key = HMAC<SHA256>.authenticationCode(for: Data("familly/managed-play/v1".utf8),
           using: SymmetricKey(data: tabletKey))

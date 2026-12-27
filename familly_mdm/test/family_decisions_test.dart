@@ -171,23 +171,15 @@ void main() {
         expect(find.textContaining('Téléphone · Tablette'), findsOneWidget);
         expect(
           find.textContaining('Sauvegarder sur le serveur familial'),
-          managed ? findsNothing : findsOneWidget,
+          findsNothing,
         );
         if (managed) {
-          expect(
-            find.textContaining('Sur les autres appareils'),
-            findsOneWidget,
-          );
+          expect(find.textContaining('le relais transmettra'), findsOneWidget);
         }
         expect(responses, isEmpty);
         await tap(tester, 'Autoriser sur 2 appareils');
         expect(responses.map((c) => c.method), ['respond', 'shareApproval']);
-        final key = responses.first.arguments['archiveKey'];
-        if (!managed) {
-          expect(key, matches(RegExp(r'^[0-9a-f]{64}$')));
-        } else {
-          expect(key, isNull);
-        }
+        expect(responses.first.arguments.containsKey('archiveKey'), isFalse);
         expect(
           responses.first.arguments.containsKey('archiveReceiver'),
           isFalse,
@@ -197,30 +189,11 @@ void main() {
           'from': _phones.first['channel'],
           'id': responses.first.arguments['id'],
           'managed': managed,
-          if (!managed) 'archiveKey': key,
         });
         await expectQueueCleared(tester);
       },
     );
   }
-
-  testWidgets('Le parent peut refuser la copie tout en autorisant la fiche', (
-    tester,
-  ) async {
-    await start(tester, onlyPhone: true);
-    await tap(tester, 'Autoriser');
-    expect(
-      find.textContaining('autres Android compatibles de cet enfant'),
-      findsOneWidget,
-    );
-    await tap(tester, 'Sauvegarder sur le serveur familial');
-    await tap(tester, 'Autoriser sur 2 appareils');
-    expect(responses, hasLength(2));
-    expect(
-      responses.every((c) => !c.arguments.containsKey('archiveKey')),
-      isTrue,
-    );
-  });
 
   testWidgets('Les demandes Managed Google Play ne partagent aucun APK', (
     tester,
@@ -236,8 +209,8 @@ void main() {
       find.textContaining('Sauvegarder sur le serveur familial'),
       findsNothing,
     );
-    expect(find.textContaining('Aucun APK'), findsOneWidget);
-    expect(find.textContaining('Sur les autres appareils'), findsNothing);
+    expect(find.textContaining('sur chaque appareil'), findsOneWidget);
+    expect(find.textContaining('le relais transmettra'), findsOneWidget);
     await tap(tester, 'Autoriser sur 2 appareils');
     expect(responses.map((c) => c.method), ['respond', 'respond']);
     for (final response in responses) {
@@ -312,25 +285,20 @@ void main() {
       );
       expect(responses.every((c) => c.arguments['approve'] == approve), isTrue);
       expect(responses.first.arguments.containsKey('archiveReceiver'), isFalse);
-      if (approve) {
-        expect(responses.last.arguments['archiveReceiver'], isTrue);
-        expect(responses.first.arguments['archiveKey'], isNotNull);
-        expect(
-          responses.last.arguments['archiveKey'],
-          responses.first.arguments['archiveKey'],
-        );
-      } else {
-        expect(
-          responses.every((c) => !c.arguments.containsKey('archiveKey')),
-          isTrue,
-        );
-      }
+      expect(
+        responses.every(
+          (c) =>
+              !c.arguments.containsKey('archiveKey') &&
+              !c.arguments.containsKey('archiveReceiver'),
+        ),
+        isTrue,
+      );
       await expectQueueCleared(tester);
     });
   }
 
   testWidgets(
-    'Un conflit sur le premier téléphone ne livre pas une copie à la tablette',
+    'Un conflit sur le premier téléphone ne valide pas la demande de la tablette',
     (tester) async {
       await start(tester, conflict: true);
       await tap(tester, 'Autoriser');

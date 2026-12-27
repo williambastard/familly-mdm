@@ -1,12 +1,8 @@
-# Installer automatiquement depuis Managed Google Play
+# Autoriser une application sur Managed Google Play
 
-L’enfant demande une application en partageant sa fiche Google Play ou en collant son lien dans Familly. Lorsque le parent accepte sur Android ou iPhone, le relais enregistre l’accord et demande immédiatement à Google d’ajouter le paquet à la règle de cet appareil avec `FORCE_INSTALLED`. L’enfant n’a plus à toucher « Installer ». La fin du téléchargement dépend du réseau, de la synchronisation, de la compatibilité et de la disponibilité de l’application dans Managed Google Play.
+Dans Familly, l’enfant ouvre **Demander sur Google Play**, choisit une fiche et touche **Demander à mon parent**. L’accord donné dans Familly Parent rend cette application disponible avec la [règle `AVAILABLE`](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies#InstallType) sur chaque Android inscrit de l’enfant. Après synchronisation, l’enfant ouvre la fiche et touche **Installer** sur chaque appareil souhaité. Google Play assure le téléchargement.
 
-**Le téléphone télécharge l’application directement depuis Google Play.** Le relais ne reçoit et ne stocke aucun APK pour cette demande. Si Google refuse l’installation, Familly indique l’échec sans essayer une autre source.
-
-Quand un groupe comprend au moins un appareil inscrit à Managed Google Play, Familly ne propose pas de sauvegarde pour cet accord groupé. Sur les appareils du groupe gérés par Familly, l’enfant peut ouvrir une fiche Google Play déjà approuvée et confirmer dans la boutique. Les nouvelles demandes [Aptoide](../README.md#demandes-aptoide-et-notifications) restent réservées aux Android gérés par Familly. Les sauvegardes autorisées auparavant restent inchangées.
-
-L’application reste imposée et l’utilisateur ne peut pas la désinstaller tant que cette règle est en vigueur. L’administrateur contrôle son retrait. Voir la [distribution des applications](https://developers.google.com/android/management/apps) et les [types d’installation](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies#InstallType).
+**Mettez le relais à jour en premier.** Les accords manuels utilisent la version 2 du protocole pour qu’un ancien relais ne puisse pas forcer une installation. Mettez à jour les applications des parents et des enfants. Les règles préexistantes qui bloquent ou imposent déjà une application restent inchangées. L’administrateur doit examiner les éventuels conflits dans la règle concernée.
 
 ## Avant la première inscription
 
@@ -74,9 +70,9 @@ services:
 
 ## Plusieurs appareils pour un même enfant
 
-Inscrivez chaque appareil avec sa propre règle et sa propre association sur le relais, puis affectez-les au même groupe enfant. Synchronisez chaque appareil et le parent après mise à jour. Même sans demande, la tablette transmet l’empreinte de sa règle dans son état chiffré. Vérifiez que le consentement à l’installation automatique couvre tous les appareils concernés.
+Inscrivez chaque appareil avec sa propre règle et sa propre association sur le relais, puis affectez-les au même groupe enfant. Synchronisez chaque appareil et le parent après mise à jour. Même sans demande, la tablette transmet l’empreinte de sa règle dans son état chiffré. Vérifiez la liste des appareils avant de confirmer l’accord.
 
-Lorsqu’un parent accepte une fiche Google Play pour le groupe, chaque Android inscrit reçoit une commande liée à **sa propre règle**. Pour un appareil qui n’a pas fait de demande, le parent crée un identifiant distinct et signe l’accord avec le préfixe `managed-play/group/v1`. Le relais vérifie cette preuve et refuse de l’appliquer à une demande existante. Les accords classiques conservent le préfixe `managed-play/v1` et exigent une demande sur le canal correspondant. Le relais doit être à jour pour accepter les deux formats.
+Lorsqu’un parent accepte une fiche Google Play pour le groupe, chaque Android inscrit reçoit une commande liée à **sa propre règle**. Pour un appareil qui n’a pas fait de demande, le parent crée un identifiant distinct et signe l’accord avec le préfixe `managed-play/group/v2`. Le relais vérifie cette preuve et refuse de l’appliquer à une demande existante. Les accords sur l’appareil demandeur conservent le préfixe `managed-play/v2` et exigent une demande sur le canal correspondant. Le relais doit être à jour pour accepter les deux formats.
 
 ## Suivi et limites
 

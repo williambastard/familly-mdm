@@ -46,6 +46,16 @@ class ParentDecisionsTest {
             listOf(request + ("channel" to FamilyLink.generate().channel))).isEmpty())
     }
 
+    @Test fun upgradesNeverRepublishApprovalsForFiles() {
+        val row = JSONObject(request).put("status", "approved")
+        assertTrue(maySendDecision(row))
+        assertFalse(maySendDecision(row.put("apkOrigin", "old")))
+        row.remove("apkOrigin")
+        row.remove("source")
+        assertFalse(maySendDecision(row))
+        assertTrue(maySendDecision(row.put("status", "denied")))
+    }
+
     @Test fun childRequestCannotDeclareItsOwnDecision() {
         val message = child.request(request + mapOf("sent" to true, "answer" to draft))
         val row = parent.readRequest(message)

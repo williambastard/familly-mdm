@@ -165,6 +165,11 @@ struct ParentInbox: Codable {
     var sent = false
     var groupStore: String?
 
+    // Keep old file decisions in history without exporting or retrying an approval.
+    var canSend: Bool {
+      approved != true || (request.apkOrigin == nil && (request.source == "play" || request.source == "appstore"))
+    }
+
     func row(channel: String, name: String) -> [String: Any] {
       var result: [String: Any] = [
         "channel": channel, "child": name, "id": request.id,
@@ -174,7 +179,7 @@ struct ParentInbox: Codable {
         "status": approved.map { $0 ? "approved" : "denied" } ?? "pending", "sent": sent,
       ]
       // Managed approvals can only be delivered through the authenticated relay route.
-      if groupStore == nil && (request.delivery == nil || approved != true) { result["answer"] = answer }
+      if canSend && groupStore == nil && (request.delivery == nil || approved != true) { result["answer"] = answer }
       result["source"] = request.source
       result["apkOrigin"] = request.apkOrigin
       result["delivery"] = request.delivery
@@ -567,7 +572,7 @@ struct ParentInbox: Codable {
   func answers(channel: String) -> [(id: String, message: String, sent: Bool)] {
     guard let phone = phones[channel] else { return [] }
     return phone.items.compactMap { item in
-      guard let answer = item.answer else { return nil }
+      guard item.canSend, let answer = item.answer else { return nil }
       return (item.request.id, answer, item.sent)
     }
   }
@@ -590,7 +595,7 @@ struct ParentInbox: Codable {
     guard decision.approved, decision.id == id, decision.sha256 == item.request.sha256 else { throw Self.invalid }
     let compactID = id.replacingOccurrences(of: "-", with: "")
     let packageName = item.request.packageName
-    let purpose = item.groupStore == nil ? "managed-play/v1" : "managed-play/group/v1"
+    let purpose = item.groupStore == nil ? "managed-play/v2" : "managed-play/group/v2"
     let payload = "\(purpose)\n\(channel)\n\(compactID)\n\(target)\n\(packageName)\n\(decision.issued)\n\(answer)"
     let approvalKey = HMAC<SHA256>.authenticationCode(for: Data("familly/managed-play/v1".utf8),
       using: SymmetricKey(data: phone.key))
@@ -811,7 +816,7 @@ struct ParentInbox: Codable {
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
     guard phone.items[index].approved == nil else { throw ParentError("Décision déjà enregistrée.") }
-    if approve && !["play", "appstore"].contains(phone.items[index].request.source ?? "") {
+    if approve && (!phone.items[index].request.valid || !["play", "appstore"].contains(phone.items[index].request.source ?? "")) {
       throw ParentError("Demandez une fiche de la boutique.")
     }
     if approve && phone.items[index].request.packageName.isEmpty {

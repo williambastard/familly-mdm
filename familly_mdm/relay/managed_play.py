@@ -123,11 +123,13 @@ class ManagedPlay:
         # Policy. Swapping two device/policy pairs in the file must fail closed.
         # A companion device has no local request. Only an explicit group
         # signature for its own policy can authorize this kind of delivery.
-        for purpose in ("managed-play/v1", "managed-play/group/v1"):
+        # v2 authorizes availability only. A relay that forces installation
+        # (v1) must reject these approvals, even during a rolling upgrade.
+        for purpose in ("managed-play/v2", "managed-play/group/v2"):
             payload = "\n".join((purpose, channel, identifier, policy_target(binding.policy),
                                  package, issued, answer))
             if hmac.compare_digest(hmac.digest(binding.key, payload.encode(), "sha256").hex(), proof):
-                return package, proof, int(issued) / 1000, purpose == "managed-play/group/v1"
+                return package, proof, int(issued) / 1000, purpose == "managed-play/group/v2"
         raise Rejected(403)
 
     def record(self, channel, identifier, answer, prior, approval, now):

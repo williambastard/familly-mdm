@@ -62,10 +62,11 @@ def verify_exercises(folder: Optional[Path], *, expanded=True) -> int:
     if exercises.catalog_manifest(catalog) != manifest:
         raise ValueError("Version du catalogue d’exercices incorrecte.")
     if expanded:
-        metadata, packed = _read_catalog(folder, bank.ROUTE, 2, "catalog.zip", bank.MAX_BYTES)
-        if metadata["version"] != manifest["version"]:
-            raise ValueError("Les deux formats du catalogue doivent annoncer la même édition.")
-        bank.validate(packed, catalog)
+        for schema, route in ((2, bank.LEGACY_ROUTE), (3, bank.ROUTE)):
+            metadata, packed = _read_catalog(folder, route, schema, "catalog.zip", bank.MAX_BYTES)
+            if metadata["version"] != manifest["version"]:
+                raise ValueError("Les trois formats du catalogue doivent annoncer la même édition.")
+            bank.validate(packed, catalog, legacy=schema == 2)
     return manifest["version"]
 
 
@@ -155,7 +156,7 @@ if __name__ == "__main__":
     try:
         if args.exercises_only:
             print(f"Catalogue d’exercices vérifié · v{verify_exercises(args.dossier, expanded=True)}"
-                  f" · {len(bank.SUBJECTS) * bank.ROWS} exercices par niveau")
+                  f" · {bank.PER_GRADE} exercices par niveau")
         else:
             verify(args.dossier)
     except (ValueError, OSError, RecursionError, http.client.HTTPException, subprocess.CalledProcessError) as error:

@@ -182,49 +182,47 @@ void main() {
     },
   );
 
-  test(
-    'APK requires the identical file, signer and version, independent of Play',
-    () {
-      final file = _request(_a, source: 'apk');
-      final peer = _request(_b, source: 'apk')..['source'] = 'apk';
-      final store = _request(_b, index: 1);
-      expect(groupRequests([file, store, peer], _groups, _android), [
-        [file, peer],
-        [store],
-      ]);
-      expect(groupRequests([file, peer], _groups, _ios), hasLength(2));
-      for (final different in [
-        {'sha256': 'e' * 64},
-        {'signerSha256': 'b' * 64},
-        {'version': '2.0'},
-        {'size': 1234},
-      ]) {
-        expect(
-          groupRequests(
-            [
-              file,
-              {...peer, ...different},
-            ],
-            _groups,
-            _android,
-          ),
-          hasLength(2),
-        );
-      }
-      for (final invalid in [
-        {'sha256': 'g' * 64},
-        {'signerSha256': 'a' * 63},
-        {'version': ' '},
-        {'version': '1\n2'},
-        {'version': null},
-        {'size': 0},
-      ]) {
-        final rows = [
-          {...file, ...invalid},
-          {...peer, ...invalid},
-        ];
-        expect(groupRequests(rows, _groups, _android), hasLength(2));
-      }
-    },
-  );
+  test('Legacy APKs are never grouped or extended, even when identical', () {
+    final file = _request(_a, source: 'apk');
+    final peer = _request(_b, source: 'apk')..['source'] = 'apk';
+    final store = _request(_b, index: 1);
+    expect(groupRequests([file, store, peer], _groups, _android), [
+      [file],
+      [store],
+      [peer],
+    ]);
+    expect(groupRequests([file, peer], _groups, _ios), hasLength(2));
+    for (final different in [
+      {'sha256': 'e' * 64},
+      {'signerSha256': 'b' * 64},
+      {'version': '2.0'},
+      {'size': 1234},
+    ]) {
+      expect(
+        groupRequests(
+          [
+            file,
+            {...peer, ...different},
+          ],
+          _groups,
+          _android,
+        ),
+        hasLength(2),
+      );
+    }
+    for (final invalid in [
+      {'sha256': 'g' * 64},
+      {'signerSha256': 'a' * 63},
+      {'version': ' '},
+      {'version': '1\n2'},
+      {'version': null},
+      {'size': 0},
+    ]) {
+      final rows = [
+        {...file, ...invalid},
+        {...peer, ...invalid},
+      ];
+      expect(groupRequests(rows, _groups, _android), hasLength(2));
+    }
+  });
 }

@@ -113,16 +113,25 @@ internal object ScreenTime {
     }
 
     @Synchronized
-    fun answer(context: Context, id: String, choice: Int): String {
+    fun reading(context: Context, id: String? = null): ReadingProgress? {
+        val turn = displayed ?: return null
+        if (turn.reading == null || id != null && turn.id != id || !managed(context)) return null
+        return turn.reading.takeIf { sample(context).current(turn) }
+    }
+
+    @Synchronized
+    fun answer(context: Context, id: String, choice: Int?, text: String?, skipReading: Boolean): String {
         check(managed(context))
         val before = sample(context)
-        val after = before.answer(id, choice, displayed)
+        val turn = checkNotNull(displayed)
+        val after = before.answer(id, choice, turn, text, skipReading)
         save(context, after, sync = true, answered = true)
         displayed = null
         return when {
             after.earned > before.earned -> "Bravo ! Tu as gagné ${after.rules.bonusMinutes} min."
             after.successes > before.successes -> "Bonne réponse !"
-            else -> "Essaie le prochain exercice. Tu gardes tes bonnes réponses."
+            skipReading -> "Lecture passée. Tu gardes tes étoiles."
+            else -> "La bonne réponse était « ${turn.exercise.solution} ». Tu gardes tes étoiles."
         }
     }
 
@@ -156,11 +165,7 @@ internal object ScreenTime {
                 ))
                 if (turn !== displayed) ExerciseUpdates.refreshIfDue(context)
                 displayed = turn
-                val question = turn.exercise
-                put("exercise", mapOf(
-                    "id" to turn.id, "subject" to question.subject,
-                    "question" to question.question, "choices" to question.choices,
-                ))
+                put("exercise", turn.snapshot())
             }
         }
     }

@@ -1412,7 +1412,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     try {
       if (state?['choosePlay'] == true) {
         await channel.invokeMethod<void>('consumePlayPicker');
-        if (!active(started) || !childHome || timedOut) return;
+        if (!mounted || !active(started) || !childHome || timedOut) return;
       }
       final name = await Navigator.of(
         context,
@@ -1463,8 +1463,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 action: 'Accepter et continuer',
               ),
             ) ==
-            null)
+            null) {
       return;
+    }
     if (mounted && admin) await execute('playClicks', {'active': active});
   }
 
@@ -2028,7 +2029,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   'id': item['id'],
                 })
               : null,
-          share: parent && !managedPlayRequest(item) && item['answer'] != null
+          share:
+              parent &&
+                  !online &&
+                  !managedPlayRequest(item) &&
+                  item['answer'] != null
               ? () => showCode(context, item['answer'] as String)
               : null,
         ),
@@ -2059,10 +2064,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ? ValueKey((item['channel'], item['id']))
           : ValueKey(item['id']),
       openPlay: playListing(item),
+      limited: !parent && !guarded && !ios,
       decide: admin && (parent || !managedPlayRequest(item))
           ? (approve) => decide(batch, approve)
           : null,
-      share: !parent && linked && !managedPlayRequest(item)
+      share: !parent && linked && !online && !managedPlayRequest(item)
           ? () => execute('request', {'id': item['id']})
           : null,
     );
@@ -2604,8 +2610,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           time!,
           onAnswer: busy
               ? null
-              : (id, choice) =>
-                    execute('answerExercise', {'id': id, 'choice': choice}),
+              : (id, answer) => execute('answerExercise', {'id': id, ...answer}),
           onCall: (number) => phone('call', number),
           onEmergency: () => phone('emergency'),
         ),

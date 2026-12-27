@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:familly_mdm/main.dart';
+import 'package:familly_mdm/play_listing.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,6 +24,8 @@ const _play = {
 
 const _childChannel = 'abcdef0123456789abcdef0123456789';
 
+late _FakeWebViewController _browser;
+
 class _FakeWebViewPlatform extends WebViewPlatform {
   @override
   PlatformNavigationDelegate createPlatformNavigationDelegate(
@@ -32,7 +35,7 @@ class _FakeWebViewPlatform extends WebViewPlatform {
   @override
   PlatformWebViewController createPlatformWebViewController(
     PlatformWebViewControllerCreationParams params,
-  ) => _FakeWebViewController(params);
+  ) => _browser = _FakeWebViewController(params);
 
   @override
   PlatformWebViewWidget createPlatformWebViewWidget(
@@ -42,6 +45,15 @@ class _FakeWebViewPlatform extends WebViewPlatform {
 
 class _FakeNavigationDelegate extends PlatformNavigationDelegate {
   _FakeNavigationDelegate(super.params) : super.implementation();
+
+  @override
+  Future<void> setOnPageStarted(PageEventCallback callback) async {}
+
+  @override
+  Future<void> setOnUrlChange(UrlChangeCallback callback) async {}
+
+  @override
+  Future<void> setOnWebResourceError(WebResourceErrorCallback callback) async {}
 
   ProgressCallback? progress;
   PageEventCallback? pageFinished;
@@ -66,6 +78,15 @@ class _FakeWebViewController extends PlatformWebViewController {
   _FakeWebViewController(super.params) : super.implementation();
 
   _FakeNavigationDelegate? delegate;
+  String? url;
+
+  @override
+  Future<String?> currentUrl() async => url;
+
+  void visit(String page) {
+    url = page;
+    delegate?.pageFinished?.call(page);
+  }
 
   @override
   Future<void> setJavaScriptMode(JavaScriptMode javaScriptMode) async {}
@@ -81,7 +102,7 @@ class _FakeWebViewController extends PlatformWebViewController {
   Future<void> loadRequest(LoadRequestParams params) async {
     scheduleMicrotask(() {
       delegate?.progress?.call(100);
-      delegate?.pageFinished?.call(params.uri.toString());
+      visit(params.uri.toString());
     });
   }
 
@@ -98,9 +119,8 @@ class _FakeWebViewWidget extends PlatformWebViewWidget {
 
 Future<List<MethodCall>> _start(
   WidgetTester tester,
-  Map<String, Object> initial, {
-  String? playResult,
-}) async {
+  Map<String, Object> initial,
+) async {
   final state = <String, Object>{
     'admin': false,
     'parent': false,
@@ -123,17 +143,15 @@ Future<List<MethodCall>> _start(
     if (call.method == 'state') return state;
     calls.add(call);
     switch (call.method) {
+      case 'consumePlayPicker':
+        state['choosePlay'] = false;
+        return null;
       case 'requestPlay':
-        state['playShare'] = '';
-        if (playResult != null) return playResult;
         state['requests'] = [_play];
       case 'unlock':
         state['admin'] = true;
       case 'respond':
         return 'message';
-      case 'pick':
-        state['playShare'] = '';
-        return true;
       case 'enablePush':
         state['pushEnabled'] = true;
         state['pushStatus'] = 'Inscription réussie';
@@ -169,49 +187,55 @@ Future<void> _tap(WidgetTester tester, String label) async {
 void main() {
   setUpAll(() => WebViewPlatform.instance = _FakeWebViewPlatform());
 
-  testWidgets('Un partage Android attend confirmation puis envoie la demande', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {'playShare': _package});
-    expect(calls, isEmpty);
-    expect(find.text(_package), findsOneWidget);
-    await _tap(tester, 'Demander cette application');
-    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-    expect(calls.first.arguments, {'link': _link});
-    expect(find.text('Autoriser'), findsNothing);
-    expect(find.text('Demander cette application'), findsNothing);
+  test('Seule une fiche Google Play précise peut être demandée', () {
+    expect(playPackage('$_link&hl=fr'), _package);
+    for (final url in [
+      'https://other.example/store/apps/details?id=$_package',
+      'https://play.google.com/store/search?q=dessin',
+      'https://play.google.com/store/apps/details?id=%FF',
+      '$_link&id=org.other.app',
+      '$_link&%69d=org.other.app',
+      'https://play.google.com/store/apps/details?id=org.familly.mdm',
+      'http://play.google.com/store/apps/details?id=$_package',
+    ]) {
+      expect(playPackage(url), isNull);
+    }
   });
 
-  for (final ready in [true, false]) {
+  for (final fromStore in [true, false]) {
     testWidgets(
-      'Supervision Google sans demande au relais (disponible $ready)',
+      'Choisir sur Google Play sans partager de lien (clic natif = $fromStore)',
       (tester) async {
-        final calls = await _start(tester, {
-          'playShare': 'com.google.android.gms.supervision',
-        }, playResult: ready ? 'supervisionReady' : 'supervisionApproved');
-        await _tap(tester, 'Demander cette application');
-        expect(calls.map((c) => c.method), ['requestPlay']);
-        expect(
-          find.textContaining(
-            ready ? 'déjà disponible' : 'Family Link est autorisé',
-          ),
-          findsOneWidget,
-        );
-        expect(find.text('Demander cette application'), findsNothing);
+        final calls = await _start(tester, {'choosePlay': fromStore});
+        if (!fromStore) {
+          await _tap(tester, 'Demander sur Google Play');
+        } else {
+          expect(calls.single.method, 'consumePlayPicker');
+          calls.clear();
+        }
+        expect(find.textContaining('Colle'), findsNothing);
+        expect(find.text('Demander à mon parent'), findsNothing);
+        await tester.enterText(find.byType(TextField), 'Dessin');
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(Uri.parse(_browser.url!).queryParameters['q'], 'Dessin');
+        _browser.visit(_link);
+        await tester.pumpAndSettle();
+        expect(find.text(_package), findsOneWidget);
+        expect(calls, isEmpty);
+        _browser.url = '${_link}2';
+        await _tap(tester, 'Demander à mon parent');
+        expect(calls, isEmpty);
+        _browser.visit(_link);
+        await tester.pumpAndSettle();
+        await _tap(tester, 'Demander à mon parent');
+        expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+        expect(calls.first.arguments, {'packageName': _package});
+        expect(find.text('Transmettre la demande'), findsNothing);
+        expect(find.text('Autoriser'), findsNothing);
       },
     );
   }
-
-  testWidgets('Le collage d’une fiche reste possible sans relais', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {'relay': false, 'server': ''});
-    await _tap(tester, 'Demander sur Google Play');
-    await tester.enterText(find.byType(TextField), _link);
-    await _tap(tester, 'Demander');
-    expect(calls.single.method, 'requestPlay');
-    expect(calls.single.arguments, {'link': _link});
-  });
 
   testWidgets('Un accord Play retiré exige une nouvelle demande', (
     tester,
@@ -224,7 +248,6 @@ void main() {
           'packageName': _package,
           'status': 'withdrawn',
           'playAction': 'renew',
-          'archiveAction': 'install',
         },
       ],
     });
@@ -233,28 +256,23 @@ void main() {
     expect(find.text('Installer'), findsNothing);
     await _tap(tester, 'Redemander l’accord');
     expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-    expect(calls.first.arguments, {'link': _link});
+    expect(calls.first.arguments, {'packageName': _package});
   });
 
-  testWidgets('Un APK retiré doit être sélectionné de nouveau', (tester) async {
+  testWidgets('Une ancienne demande de fichier ne peut plus être autorisée', (
+    tester,
+  ) async {
     final calls = await _start(tester, {
+      'admin': true,
+      'parent': true,
+      'owner': false,
       'requests': [
-        {
-          'id': 'ancien-apk',
-          'packageName': _package,
-          'status': 'installed',
-          'withdrawn': 'true',
-          'archiveAction': 'pick',
-        },
+        {..._play, 'source': null},
       ],
     });
-    const action = 'Choisir un nouveau fichier APK';
-    await tester.scrollUntilVisible(find.text(action), 200);
-    expect(find.text('Accord retiré'), findsOneWidget);
-    expect(find.text('Installer'), findsNothing);
-    await _tap(tester, action);
-    expect(calls.map((c) => c.method), ['pick', 'sync']);
-    expect(calls.first.arguments, {'packageName': _package});
+    expect(find.text('Autoriser'), findsNothing);
+    expect(find.text('Refuser'), findsOneWidget);
+    expect(calls, isEmpty);
   });
 
   testWidgets('La suppression de la sauvegarde laisse l’application en place', (
@@ -269,7 +287,6 @@ void main() {
           'status': 'approved',
           'withdrawn': 'true',
           'playAction': 'open',
-          'archiveAction': 'update',
           'message': message,
         },
         {'status': 'withdrawn'},
@@ -284,7 +301,7 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  testWidgets('La confirmation précise le sort de la sauvegarde partagée', (
+  testWidgets('La désinstallation concerne seulement le téléphone choisi', (
     tester,
   ) async {
     final calls = await _start(tester, {
@@ -310,7 +327,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.textContaining('sauvegarde partagée sera effacée'),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.textContaining('restera installée sur les autres appareils'),
@@ -323,7 +340,6 @@ void main() {
 
   for (final (action, label, status) in [
     ('open', 'Installer', 'approved'),
-    ('update', 'Mettre à jour', 'installed'),
     ('check', 'Vérifier les mises à jour sur Google Play', 'installed'),
   ]) {
     testWidgets(
@@ -337,8 +353,6 @@ void main() {
               'packageName': _package,
               'status': status,
               'playAction': action,
-              'archiveAction': 'install',
-              'archiveMessage': 'Sauvegarde disponible.',
             },
           ],
         });
@@ -361,26 +375,21 @@ void main() {
     tester,
   ) async {
     final calls = await _start(tester, {
-      'playShare': _package,
       'managedPlay': true,
       'owner': false,
       'guarded': false,
     });
-    await _tap(tester, 'Demander cette application');
+    await _tap(tester, 'Demander sur Google Play');
+    _browser.visit(_link);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Demander à mon parent');
     expect(calls, isEmpty);
     await _tap(tester, 'Demander');
     expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-    expect(calls.first.arguments, {'link': _link, 'managedConsent': true});
-  });
-
-  testWidgets('Le partage Play ne propose aucun autre téléchargement', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {'playShare': _package});
-    expect(find.textContaining('F-Droid'), findsNothing);
-    expect(find.textContaining('APKCombo'), findsNothing);
-    expect(find.textContaining('Choisir son APK'), findsNothing);
-    expect(calls, isEmpty);
+    expect(calls.first.arguments, {
+      'packageName': _package,
+      'managedConsent': true,
+    });
   });
 
   testWidgets('La surveillance du Play Store exige un accord explicite', (
@@ -388,11 +397,14 @@ void main() {
   ) async {
     final calls = await _start(tester, {'admin': true});
     await _tap(tester, 'Réglages');
-    await tester.scrollUntilVisible(find.text('Tentatives Google Play'), 180);
-    await _tap(tester, 'Tentatives Google Play');
+    await tester.scrollUntilVisible(
+      find.text('Demandes depuis le Play Store'),
+      180,
+    );
+    await _tap(tester, 'Demandes depuis le Play Store');
     await _tap(tester, 'Annuler');
     expect(calls, isEmpty);
-    await _tap(tester, 'Tentatives Google Play');
+    await _tap(tester, 'Demandes depuis le Play Store');
     await _tap(tester, 'Accepter et continuer');
     expect(calls.single.method, 'playClicks');
     expect(calls.single.arguments, {'active': true});

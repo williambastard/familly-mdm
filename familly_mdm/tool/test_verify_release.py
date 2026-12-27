@@ -138,6 +138,12 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "catalogue"):
             self.verify()
 
+    def test_release_refuses_an_incomplete_guided_archive(self):
+        packed = self.folder / "exercises/v3/catalog.zip"
+        packed.write_bytes(packed.read_bytes()[:-25])
+        with self.assertRaisesRegex(ValueError, "catalogue"):
+            self.verify()
+
     @patch("verify_release.http.client.HTTPSConnection")
     def test_rejects_access_login_redirect(self, connect):
         connect.return_value.getresponse.return_value.__enter__.return_value.status = 302

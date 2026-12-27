@@ -2,19 +2,44 @@
 
 Le MDM diffuse un catalogue commun à tous les téléphones. Le générateur choisit le niveau, prépare les questions et corrige les réponses sur l’Android de l’enfant. Il ne transmet au MDM ni le niveau choisi, ni les réponses, ni le score. Les fiches et leurs corrigés sont publics. N’y inscrivez aucune donnée personnelle.
 
-## Les 93 600 QCM de l’édition 2
+## Les 124 830 exercices de l’édition 3
 
-Chaque classe dispose de 15 600 nouveaux énoncés, répartis en six séries de 2 600. Le CM2 et la 6ᵉ sont les deux premières classes générées et vérifiées, suivies du CE2, du CM1, de la 5ᵉ et de la 4ᵉ. Les exercices sont produits par des familles de problèmes paramétrés. Un changement d’ordre des réponses ne compte jamais comme une nouvelle question. Certaines notions reviennent d’une classe à l’autre.
+Les six niveaux sont le CE2, le CM1, le CM2, la 6ᵉ, la 5ᵉ et la 4ᵉ. Chaque classe dispose de 20 805 activités dans l’[archive intégrée](../android/app/src/main/assets/exercises.zip).
 
-Les [générateurs Python](../tool/lessons/) fabriquent les énoncés, les corrigés et les trois propositions incorrectes. Ils couvrent les calculs, la lecture de cartes et de frises, l’interprétation d’observations, les mesures et la compréhension de l’anglais. L’[archive intégrée](../android/app/src/main/assets/exercises.zip) contient aussi les fiches et modèles de calcul de la première édition. Elle est utilisable dès la première ouverture sans Internet.
+| Activité | Par niveau | Ensemble |
+| --- | ---: | ---: |
+| QCM de maths, géographie, SVT, sciences physiques, histoire et anglais | 15 600 | 93 600 |
+| Français écrit | 2 600 | 15 600 |
+| Équations à solution entière | 2 600 | 15 600 |
+| Histoires à lire et questions de compréhension | 5 | 30 |
+| Total | 20 805 | 124 830 |
 
-Le téléphone alterne les matières et mélange les questions de chaque série sans remise. Chaque réponse, juste ou fausse, avance le tirage. Sa position est enregistrée par niveau, séparément des cinq réussites nécessaires au bonus. Les séries se répètent une fois épuisées. Une nouvelle édition peut modifier les séries et l’ordre des questions suivantes.
+Les [générateurs Python](../tool/lessons/) déclinent des familles de problèmes et de phrases. Chaque niveau comporte 1 200 conjugaisons, 400 accords et mises au pluriel, 680 exercices de grammaire, 300 homophones et 20 mots à compléter à partir d’une définition. Les 31 200 nouveaux énoncés écrits sont distincts entre les six classes. Des notions et certains anciens QCM reviennent d’un niveau à l’autre. Les fiches et les modèles du JSON restent disponibles en complément, hors décompte.
+
+### Gagner une étoile
+
+Dans **Gagner du temps**, choisissez le niveau et la durée du bonus. Une fois le quota épuisé, l’enfant peut ouvrir **Un coup de pouce** pour obtenir une astuce et un moyen de la retenir. Le téléphone compare les réponses écrites en conservant les accents et en acceptant les variations de casse, d’espaces et d’apostrophe. Pour une équation, il faut saisir uniquement la valeur de X. Après une erreur, la correction s’affiche et les réussites restent acquises. Cinq bonnes réponses donnent le bonus.
+
+Le téléphone mélange les huit séries de questions sans remise dans chaque série. Une histoire s’insère à la quatrième position puis toutes les deux rotations, soit tous les 17 tours. Les cinq histoires se succèdent dans un ordre mélangé. La position du tirage est enregistrée par niveau après chaque réponse ou passage, indépendamment du quota journalier. Une nouvelle édition peut modifier l’ordre des prochaines questions.
+
+### Lire une histoire à voix haute
+
+L’enfant appuie sur **Lire à voix haute** et autorise le micro sur le téléphone. La fonction utilise la [reconnaissance sur l’appareil d’Android](https://developer.android.com/reference/android/speech/SpeechRecognizer#createOnDeviceSpeechRecognizer(android.content.Context)) à partir d’Android 12 avec un moteur local prenant en charge le français. Familly ne conserve ni enregistrement ni transcription. L’écoute s’arrête en quittant l’écran ou en appuyant sur **Pause**.
+
+Les mots reconnus dans l’ordre passent en vert. Le prochain mot est souligné. Le moteur peut fournir les résultats par groupes de mots. Si le suivi s’arrête, reprenez au mot souligné. Le compteur de lecture est conservé pendant la question en mémoire et peut être perdu si Android ferme le processus. La question de compréhension apparaît après le dernier mot reconnu. Seule une bonne réponse après la lecture donne une étoile. Sans micro, sans modèle vocal local ou en cas de difficulté, **Passer sans gagner d’étoile** donne accès à l’exercice suivant.
 
 ## Modifier une matière pour la prochaine édition
 
-Pour modifier une série, éditez le fichier de la matière dans `tool/lessons/`. La fonction `exercises(grade)` fournit les triplets `(énoncé, réponse, trois autres choix)`. Vérifiez les accords, les unités et l’absence de seconde réponse valable. Conservez 2 600 énoncés par matière et par classe. L’outil vérifie l’unicité des énoncés dans chaque niveau, après normalisation des espaces, de la casse et des caractères Unicode.
+Les fichiers TSV sont encodés en UTF-8 avec une ligne par question. Le premier champ est l’énoncé (260 caractères maximum). Le deuxième est la réponse attendue. Les réponses et choix sont limités à 90 caractères chacun.
 
-Une série est un fichier TSV UTF-8 de l’archive, par exemple `CM2/maths.tsv` ou `6e/history.tsv`. Sur chaque ligne, la première colonne contient l’énoncé (260 caractères maximum), la deuxième le corrigé, et les trois dernières les choix incorrects (90 caractères maximum par choix). Les réponses sont mélangées sur le téléphone. La limite est de 6 Mio pour l’archive, 24 Mio décompressés et 1,5 Mio par série.
+| Fichier par niveau | Champs après la réponse correcte |
+| --- | --- |
+| `geography.tsv`, `svt.tsv`, `physics.tsv`, `history.tsv`, `english.tsv` | Trois autres choix. Les aides communes à chaque matière sont dans `Exercises.kt`. |
+| `maths.tsv` | Trois autres choix, astuce, moyen mnémotechnique. Garder les familles de `maths_help.py` dans le même ordre que `maths.py`. |
+| `french.tsv`, `equations.tsv` | Astuce, moyen mnémotechnique. Pour les équations, la réponse est un entier signé sur huit chiffres maximum. |
+| `reading.tsv` | Trois autres choix, astuce, moyen mnémotechnique, histoire avec une espace entre les mots. |
+
+Conservez 2 600 lignes par série, sauf les cinq lignes de lecture. Les aides sont limitées à 220 caractères chacune et les histoires à 800 caractères. Vérifiez les accords et l’absence de seconde réponse valable. Le contrôle automatique vérifie les tailles et l’unicité des énoncés normalisés dans chaque classe. Les limites sont de 6 Mio pour l’archive, de 32 Mio après décompression et de 1,5 Mio par série.
 
 ## Modifier les fiches complémentaires et le numéro d’édition
 
@@ -39,7 +64,7 @@ Un tableau `templates` contient 1 à 16 modèles. Par exemple, `{"type":"multipl
 
 ## Valider et diffuser
 
-Depuis `familly_mdm/`, après avoir augmenté le numéro de version, régénérez l’archive de l’APK et les deux formats du site avec Python 3.9 ou plus récent.
+Depuis `familly_mdm/`, après avoir augmenté le numéro de version, régénérez l’archive de l’APK et les trois formats du site avec Python 3.9 ou plus récent.
 
 ```sh
 python3 -B tool/publish_exercises.py build/mdm --rebuild
@@ -48,12 +73,14 @@ python3 -B tool/verify_release.py --exercises-only build/mdm
 
 Conservez ensemble dans le dépôt les générateurs, `exercises.json` et `exercises.zip`. Pour reproduire la vérification du [déploiement Coolify](coolify.md), lancez `python3 -B tool/publish_exercises.py build/mdm --check-sources`. Le contrôle compare chaque série de l’archive avec les lignes produites par son générateur. L’APK et le serveur Caddy utilisent exactement la même archive.
 
-Pour diffuser les données seules, servez le dossier généré `build/mdm/exercises/` à la place du dossier `/srv/release/exercises/` de Caddy, par exemple avec un volume persistant. Avec un volume, actualisez son contenu à chaque publication. Si vous copiez les fichiers séparément, remplacez d’abord `v2/catalog.zip` et `v1/catalog.json`, puis les deux `manifest.json`. L’option `--source chemin/vers/exercises.json` permet de préparer une édition séparée sans modifier les ressources intégrées.
+Pour diffuser les données seules, servez le dossier généré `build/mdm/exercises/` à la place du dossier `/srv/release/exercises/` de Caddy, par exemple avec un volume persistant. Avec un volume, actualisez son contenu à chaque publication. Si vous copiez les fichiers séparément, remplacez d’abord `v3/catalog.zip`, `v2/catalog.zip` et `v1/catalog.json`, puis les trois `manifest.json`. L’option `--source chemin/vers/exercises.json` permet de préparer une édition séparée sans modifier les ressources intégrées.
 
-Après publication, `python3 -B tool/verify_release.py --exercises-only` vérifie les deux fichiers sur `https://mdm.corevault.fr`. L’origine du téléphone est fixée par `FAMILLY_UPDATE_ORIGIN` à la compilation. Sans cette variable, l’application utilise les exercices disponibles localement.
+Après publication, `python3 -B tool/verify_release.py --exercises-only` vérifie les trois formats sur `https://mdm.corevault.fr`. L’origine du téléphone est fixée par `FAMILLY_UPDATE_ORIGIN` à la compilation. Sans cette variable, l’application utilise les exercices disponibles localement.
 
 ## Vérifier sur le téléphone
 
 Sur un Android entièrement géré et configuré, ouvrez **Espace parent → Réglages → Base d’exercices**. L’icône d’actualisation lance une vérification immédiate. La vérification automatique se fait à l’ouverture et environ une fois par heure, sous réserve de réseau et de planification par Android.
 
-Le téléphone consulte `/exercises/v2/manifest.json`. Il télécharge `/exercises/v2/catalog.zip` uniquement si la version est plus récente. Les anciennes applications continuent à lire le JSON sous `/exercises/v1/` et doivent recevoir une première mise à jour de l’APK pour bénéficier des 93 600 QCM. La taille, l’empreinte SHA-256, la version et les 36 séries sont vérifiées avant de remplacer la base locale. En cas d’échec, la dernière édition valide reste utilisable. La nouvelle édition prend effet à la prochaine question, sans interrompre une série de cinq bonnes réponses.
+Le téléphone consulte `/exercises/v3/manifest.json`. Il télécharge `/exercises/v3/catalog.zip` uniquement si la version est plus récente. La taille, l’empreinte SHA-256, la version et les 54 séries sont vérifiées avant de remplacer la base locale. En cas d’échec, la dernière édition valide reste utilisable. La nouvelle édition prend effet à la prochaine question, sans interrompre une série de cinq bonnes réponses.
+
+Les anciens téléphones conservent le JSON sous `/exercises/v1/` ou les 36 séries de QCM à cinq colonnes sous `/exercises/v2/`. Une mise à jour de l’application enfant est nécessaire pour afficher les aides, les réponses écrites et les histoires.

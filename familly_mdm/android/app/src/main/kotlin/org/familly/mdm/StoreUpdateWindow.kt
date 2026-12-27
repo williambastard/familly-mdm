@@ -109,6 +109,7 @@ internal class StoreUpdateWindow(private val context: Context) {
             check(ScreenTime.interactive(context) && SystemClock.elapsedRealtime() < expiresAt) {
                 "Déverrouille le téléphone et ouvre à nouveau Google Play."
             }
+            observeSessions()
             allowStore()
         } catch (e: Exception) {
             close(true)
@@ -223,7 +224,7 @@ internal class StoreUpdateWindow(private val context: Context) {
     }
 
     private fun stopObservingIfIdle() {
-        if (playSessions.isNotEmpty()) return
+        if (approvedPlay != null || playSessions.isNotEmpty()) return
         val callback = observer ?: return
         pm.packageInstaller.unregisterSessionCallback(callback)
         observer = null
@@ -231,9 +232,28 @@ internal class StoreUpdateWindow(private val context: Context) {
 
     // Android may remove a completed session before delivering PACKAGE_ADDED.
     private class PlayObserver(private val app: Context) : PackageInstaller.SessionCallback() {
-        override fun onCreated(sessionId: Int) = Unit
-        override fun onBadgingChanged(sessionId: Int) = Unit
-        override fun onActiveChanged(sessionId: Int, active: Boolean) = Unit
+        // Restore the global restriction as soon as the first new session can
+        // be identified, even for an unexpected package. Only close() may
+        // retain a specific session started by Play for the approved listing.
+        private fun checkSession(id: Int) = synchronized(FamilyPolicy::class.java) {
+            if (observer !== this) return@synchronized
+            val store = StoreUpdateWindow(app)
+            val target = store.approvedPlay ?: return@synchronized
+            if (id.toString() in store.state.getStringSet(EXISTING_SESSIONS, null).orEmpty()) return@synchronized
+            try {
+                val session = store.pm.packageInstaller.getSessionInfo(id) ?: return@synchronized
+                if (!session.appPackageName.isNullOrBlank()) {
+                    FamilyPolicy(app).closeApprovedPlay(onlyPackage = target)
+                }
+            } catch (e: RuntimeException) {
+                // PACKAGE_ADDED, foreground monitoring and expiry remain armed.
+                Log.w("FamillyMDM", "Vérification de la session Google Play indisponible.", e)
+            }
+        }
+
+        override fun onCreated(sessionId: Int) = checkSession(sessionId)
+        override fun onBadgingChanged(sessionId: Int) = checkSession(sessionId)
+        override fun onActiveChanged(sessionId: Int, active: Boolean) = checkSession(sessionId)
         override fun onProgressChanged(sessionId: Int, progress: Float) = Unit
         override fun onFinished(sessionId: Int, success: Boolean): Unit = synchronized(FamilyPolicy::class.java) {
             if (observer !== this) return@synchronized

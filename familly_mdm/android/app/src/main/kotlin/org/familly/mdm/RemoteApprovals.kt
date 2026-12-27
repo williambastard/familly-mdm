@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
-/** An invalid envelope or an APK refused by Android must not block other decisions. */
+/** An invalid envelope must not block other decisions. */
 internal fun applyDecisions(
     link: FamilyLink,
     answers: List<String>,
@@ -56,6 +56,11 @@ internal fun parentDecisions(
     }
     return decisions
 }
+
+// A previous version may still have queued an approval for a file.
+// Preserve the history and allow refusals, without exporting or retrying it.
+internal fun maySendDecision(row: JSONObject) = row.opt("status") != "approved" ||
+    (!row.has("apkOrigin") && row.opt("source") in setOf("play", "appstore"))
 
 /** All mutations are executed on MainActivity's single serial worker. */
 internal class RemoteApprovals(private val context: Context) {
@@ -315,6 +320,7 @@ internal class RemoteApprovals(private val context: Context) {
                 row.remove("answer")
                 if (forSync && localApproval is String) row.put("answer", localApproval)
             }
+            if (!maySendDecision(row)) row.remove("answer")
             row.keys().asSequence().associateWith { row.get(it) } +
                 mapOf("child" to name(channel), "channel" to channel)
         }.sortedByDescending { (it["createdAt"] as Number).toLong() }
@@ -340,7 +346,7 @@ internal class RemoteApprovals(private val context: Context) {
         val link = peer(channel)
         val managed = approve && link.managedPackage(row) != null
         if (managed) requireManagedPlaySession(channel)
-        check(!approve || row.opt("source") in setOf("play", "appstore")) { "Demandez une fiche de la boutique." }
+        check(!approve || !row.has("apkOrigin") && row.opt("source") in setOf("play", "appstore")) { "Demandez une fiche de la boutique." }
         val answer = link.answer(row, approve)
         row.put("status", if (approve) "approved" else "denied")
             .put(if (managed) "managedAnswer" else "answer", answer)

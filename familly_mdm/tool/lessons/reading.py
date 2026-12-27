@@ -1,0 +1,83 @@
+"""Histoires originales, question de compréhension et quatre propositions."""
+
+STORIES = {
+    "CE2": (
+        ("Lina pose sa botte devant la porte. Au matin, la botte remue. Un chaton y dort bien au chaud.",
+         "Où dort le chaton ?", "Dans la botte", "Sur le lit", "Sous la table", "Sur le toit"),
+        ("Un merle tire sur un fil rouge. Le fil déroule le bonnet de Malo. Bientôt le nid porte un joli ruban.",
+         "Que fait le merle avec le fil ?", "Il garnit son nid", "Il coud le bonnet", "Il attache la porte", "Il joue avec Malo"),
+        ("Dans la cour, une flaque brille. Zoé saute dedans. Le soleil éclate en gouttes puis revient dans la flaque.",
+         "Que voit Zoé dans la flaque ?", "Le reflet du soleil", "Une étoile", "Un ballon", "Une lampe"),
+        ("Le vent emporte mon dessin. Je cours derrière lui. Un grand arbre le rattrape avec ses branches.",
+         "Qui emporte le dessin ?", "Le vent", "La pluie", "Un enfant", "Un oiseau"),
+        ("Mon lapin gratte sous la neige. Je creuse avec lui. Nous trouvons une carotte du jardin oubliée en automne.",
+         "Que cachait la neige ?", "Une carotte", "Un gant", "Un lapin", "Une pomme"),
+    ),
+    "CM1": (
+        ("Le soir, une lumière danse sur le mur de la chambre. Paul ferme le rideau et la lumière disparaît. Dehors, sa sœur joue avec une lampe de poche.",
+         "D’où vient la lumière ?", "De la lampe de sa sœur", "De la lune", "Du réveil", "Du couloir"),
+        ("Une petite graine tombe dans la poche de mon manteau. Je la plante sans savoir ce qui va pousser. En été, une immense fleur jaune dépasse la fenêtre.",
+         "À quel moment découvre-t-on la fleur ?", "En été", "En hiver", "Au printemps", "En automne"),
+        ("Le bateau de papier glisse le long du trottoir. Un caillou bloque son voyage. Une fourmi monte à bord juste avant que la pluie emporte le bateau.",
+         "Quel est le passager du bateau ?", "Une fourmi", "Une mouche", "Un ver", "Une araignée"),
+        ("La bibliothèque ferme pour les vacances. Maya remplit une caisse avec ses livres préférés. Elle la dépose près du banc avec un mot pour inviter les voisins à lire.",
+         "Pourquoi Maya dépose-t-elle une caisse ?", "Pour partager ses livres", "Pour vendre des fruits", "Pour ranger le banc", "Pour nourrir les oiseaux"),
+        ("Le sable garde la marque de grandes pattes. Je suis la piste jusqu’à une serviette bleue. Mon chien dort dessus avec le ballon que je cherche depuis ce matin.",
+         "Que cherchait le narrateur ?", "Son ballon", "Une serviette", "Un coquillage", "Une pelle"),
+    ),
+    "CM2": (
+        ("Au fond du grenier, une valise ne ferme plus. Sarah retire une pile de cartes et découvre une petite boussole. Sur chaque carte, une flèche indique la même île. Sarah décide de demander des explications à son grand-père.",
+         "Quel détail relie les cartes ?", "La même île indiquée", "Une date commune", "La couleur du papier", "Une signature"),
+        ("La veille du spectacle, le dragon en carton perd une aile. Au lieu de le jeter, nous fixons une voile sur son dos. Le lendemain, notre dragon devient le premier bateau à cracher du feu.",
+         "Comment les enfants transforment-ils le dragon ?", "En ajoutant une voile", "En changeant sa couleur", "En collant des plumes", "En réparant son aile"),
+        ("En allant au marché, mon père ramasse un trousseau de clés. Une petite plaque porte le nom de la boulangerie. Quand nous arrivons devant la boutique, le boulanger fouille encore ses poches.",
+         "Pourquoi le boulanger fouille-t-il ses poches ?", "Il cherche ses clés", "Il compte des pièces", "Il range un reçu", "Il cherche une recette"),
+        ("Chaque matin, une pomme disparaît du panier posé sur la terrasse. Nous dessinons un cercle de farine autour du panier. Le lendemain, des empreintes traversent la poudre et remontent vers le noisetier préféré des écureuils.",
+         "À quoi sert le cercle de farine ?", "À révéler les traces", "À protéger de la pluie", "À faire du pain", "À attirer les abeilles"),
+        ("Le car quitte le village au lever du jour. Une épaisse brume efface les collines. Plus haut, la route sort du brouillard et nous découvrons une mer blanche où seuls les sommets dépassent.",
+         "Que désigne la mer blanche ?", "La couche de brouillard", "Un lac gelé", "Une plage", "La neige sur la route"),
+    ),
+    "6e": (
+        ("La cour semblait vide depuis la coupe du vieux peuplier. Un matin, des feuilles en papier apparurent sur le mur. Chaque élève avait écrit un souvenir sur la sienne. En quelques jours, le dessin des branches disparut sous un feuillage de toutes les couleurs.",
+         "Que portent les feuilles de papier ?", "Des souvenirs", "Des notes de musique", "Des devoirs", "Des graines"),
+        ("Le canoë avançait lentement entre les roseaux quand une ombre passa sous la coque. Nous avons retenu notre souffle. Une petite tête brune a émergé près de la rive. Entre ses dents, le castor tenait une branche presque aussi longue que notre pagaie.",
+         "Quel indice révèle ce que transporte le castor ?", "La comparaison avec la pagaie", "La vitesse du canoë", "La couleur de la rive", "Le silence des enfants"),
+        ("La première fois que le rideau se leva, Jules oublia sa réplique. Une voix discrète lui souffla les premiers mots. Le soir suivant, il glissa une fleur sur la chaise de la personne qui avait sauvé la scène.",
+         "Que signifie le geste de Jules ?", "Un remerciement", "Une invitation à partir", "Une dispute", "Une demande de silence"),
+        ("Le fleuve avait déposé une rangée de branches au bord du champ. En les retirant, nous avons trouvé un petit bateau gravé au nom du village voisin. Nous avons remonté le chemin de halage pour rendre ce jouet à son propriétaire.",
+         "Dans quelle direction partent les personnages ?", "Vers le village voisin", "Vers la mer", "Vers le centre du champ", "Vers la gare"),
+        ("Au début du printemps, le jardin de la classe ressemblait à un carré de terre vide. Nous avons planté des graines et pris une photo chaque vendredi. À la fin du trimestre, le défilement rapide des images donnait aux haricots des airs de danseurs.",
+         "Comment les élèves montrent-ils la croissance des plantes ?", "Avec des photos successives", "Avec une chanson", "Avec un dessin unique", "Avec des mesures de pluie"),
+    ),
+    "5e": (
+        ("Le gardien du phare avait promis de raconter son plus beau sauvetage. Il ouvrit une boîte contenant une minuscule plume grise. Nous attendions un récit de tempête et de navire en péril. Il nous parla longtemps du jeune oiseau qui avait repris son vol au lever du soleil.",
+         "Pourquoi le récit du gardien surprend-il ?", "Il a secouru un oiseau", "Le phare est abandonné", "Le navire a disparu", "Il refuse de parler"),
+        ("Le manuscrit portait une tache brune au centre de chaque page. En superposant les feuilles devant une fenêtre, nous avons remarqué que les marques formaient une spirale régulière. Ce que nous avions pris pour une maladresse semblait désormais avoir été dessiné avec soin.",
+         "Qu’est-ce qui change le jugement des lecteurs ?", "La régularité des marques", "Le prix du manuscrit", "Une lettre signée", "Une explication orale"),
+        ("La veille de la course, Inès connaissait chaque virage du sentier. Pourtant elle arriva la dernière. Lorsque le public aperçut le petit coureur qui avançait en boitant à son bras, les applaudissements furent plus forts que pour la première arrivée.",
+         "Quelle qualité le public salue-t-il ?", "La solidarité", "La rapidité", "La discrétion", "La ponctualité"),
+        ("Le marchand assurait que son réveil ne sonnait que les jours de beau temps. Pendant une semaine de pluie, personne ne put vérifier sa promesse. Le premier matin ensoleillé, le réveil resta muet et la boutique avait déjà changé de propriétaire.",
+         "Pourquoi la promesse du marchand devient-elle suspecte ?", "Le réveil reste muet au soleil", "Le réveil sonne trop tôt", "La pluie cesse la nuit", "La boutique est trop petite"),
+        ("Le village entier participait à la construction du pont. Même les enfants avaient reçu une tâche. Ils devaient ramasser les pierres plates que le maçon glissait sous les poutres pour les stabiliser. Des années plus tard, chacun cherchait encore sa pierre en traversant la rivière.",
+         "Que rappellent les pierres aux habitants ?", "Leur participation au chantier", "Une ancienne inondation", "Le départ du maçon", "Un jeu de hasard"),
+    ),
+    "4e": (
+        ("Lorsque la gare ferma, ma grand-mère continua pendant des mois à mettre la table à midi précis. Autrefois, le sifflement du train annonçait le retour de mon grand-père. Le silence avait remplacé le signal, mais le geste demeurait. Un dimanche, elle posa enfin la nappe dans le jardin sans consulter sa montre.",
+         "Que suggère le dernier geste de la grand-mère ?", "Elle se libère peu à peu de son habitude", "Elle attend le train suivant", "La gare ouvre de nouveau", "Elle a perdu sa montre"),
+        ("Le maire vantait la tranquillité de la nouvelle place. Pour que chacun puisse entendre son discours, on avait installé des haut-parleurs à chaque coin de rue. À la première phrase, les pigeons prirent leur envol et les habitants fermèrent leurs fenêtres. Le maire poursuivit son éloge du silence.",
+         "Sur quoi repose l’ironie de la scène ?", "Le bruit produit pour célébrer le silence", "La durée de la cérémonie", "La taille de la place", "Le départ du maire"),
+        ("La restauratrice hésita devant la fissure qui traversait le vase. Elle pouvait la rendre presque invisible. Après avoir relu la lettre racontant le voyage mouvementé de cet objet, elle choisit de souligner la cassure avec un filet doré. Le public découvrirait ainsi une partie de son histoire.",
+         "Pourquoi la restauratrice souligne-t-elle la fissure ?", "Pour conserver la mémoire du voyage", "Pour imiter un vase neuf", "Pour cacher une signature", "Pour effacer la cassure"),
+        ("Durant toute la traversée, le capitaine avait gardé sa longue-vue dans son étui. Il semblait savoir exactement où porter le regard. Une fois au port, je découvris sur sa table un carnet couvert de croquis du rivage. Chaque récif y figurait sous plusieurs angles, avec une minutie remarquable.",
+         "Que laisse deviner la découverte du carnet ?", "Le capitaine a étudié la côte en détail", "Le capitaine ignore les récifs", "La longue-vue est cassée", "Le bateau a changé de route"),
+        ("Quand le rideau tomba, la salle resta silencieuse. Sur scène, les comédiens échangèrent des regards inquiets. Puis une spectatrice se leva lentement, les yeux humides, et se mit à applaudir. La salle entière suivit son exemple. Ce silence que les acteurs avaient tant redouté prenait soudain un autre sens.",
+         "Comment peut-on interpréter le silence initial ?", "Le public était ému", "La salle était vide", "Le public dormait", "Le spectacle était annulé"),
+    ),
+}
+
+
+def exercises(grade):
+    for passage, question, *choices in STORIES[grade]:
+        yield (question, *choices,
+               "Lis par petits groupes de mots. Si le vert s’arrête, reprends au premier mot souligné.",
+               "La virgule est une petite pause, le point une grande respiration.", passage)

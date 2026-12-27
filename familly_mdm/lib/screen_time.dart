@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'bonus_exercise.dart';
 import 'components.dart';
 import 'kid_art.dart';
 import 'requests.dart';
@@ -251,7 +252,7 @@ class TimeOut extends StatelessWidget {
     required this.onEmergency,
   });
   final RowData time;
-  final void Function(String, int)? onAnswer;
+  final SubmitAnswer? onAnswer;
   final ValueChanged<String> onCall;
   final VoidCallback onEmergency;
 
@@ -347,7 +348,7 @@ class _QuizCard extends StatelessWidget {
 
   final RowData time;
   final RowData exercise;
-  final void Function(String, int)? onAnswer;
+  final SubmitAnswer? onAnswer;
 
   @override
   Widget build(BuildContext context) {
@@ -424,60 +425,16 @@ class _QuizCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  exercise['question'] as String,
-                  style: const TextStyle(
-                    color: ink,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                  ),
+                BonusExercise(
+                  key: ValueKey(exercise['id']),
+                  exercise: exercise,
+                  onAnswer: onAnswer,
                 ),
-                space,
-                LayoutBuilder(builder: _answers),
               ],
             ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _answers(BuildContext context, BoxConstraints constraints) {
-    final choices = (exercise['choices'] as List).cast<String>();
-    final paired =
-        choices.length == 4 &&
-        choices.every((text) => text.length <= 6) &&
-        constraints.maxWidth >= 240 &&
-        MediaQuery.textScalerOf(context).scale(16) <= 20;
-    const gap = 12.0;
-    final width = paired
-        ? (constraints.maxWidth - gap) / 2
-        : constraints.maxWidth;
-    final style = OutlinedButton.styleFrom(
-      foregroundColor: indigo,
-      backgroundColor: const Color(0xfff8f7ff),
-      side: const BorderSide(color: Color(0xffcac4f7), width: 1.5),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-      textStyle: Theme.of(context).textTheme.labelLarge!
-          .copyWith(fontWeight: FontWeight.w800, fontSize: 16),
-    );
-    return Wrap(
-      spacing: gap,
-      runSpacing: gap,
-      children: [
-        for (final (index, label) in choices.indexed)
-          SizedBox(
-            width: width,
-            child: OutlinedButton(
-              key: ValueKey((exercise['id'], index)),
-              onPressed: onAnswer == null
-                  ? null
-                  : () => onAnswer!(exercise['id'] as String, index),
-              style: style,
-              child: Text(label, textAlign: TextAlign.center),
-            ),
-          ),
-      ],
     );
   }
 }
@@ -640,7 +597,7 @@ class _TimeSettingsState extends State<TimeSettings> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Les questions alternent entre maths, géographie, SVT, sciences physiques, histoire et anglais.',
+              'Les exercices alternent entre français, maths, géographie, SVT, sciences physiques, histoire et anglais. La lecture à voix haute utilise le micro et la reconnaissance locale du français, si disponible.',
             ),
             space,
             duration('Temps gagné', bonus),

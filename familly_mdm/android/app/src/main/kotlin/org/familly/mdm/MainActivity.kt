@@ -58,6 +58,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private lateinit var control: MethodChannel
+    private var reading: ReadingListener? = null
     private val auth: AdminAuth by lazy { AdminAuth(applicationContext) { parent } }
     internal val parentSession get() = auth.unlocked
     private val policy by lazy { FamilyPolicy(applicationContext) }
@@ -134,6 +135,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        reading?.stop()
         if (foreground === this) foreground = null
         val resumeMeter = auth.unlocked
         val request = permissionRequest
@@ -154,6 +156,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        reading?.close()
+        reading = null
         lockSession()
         super.onDestroy()
     }
@@ -214,6 +218,7 @@ class MainActivity : FlutterActivity() {
     }
 
     internal fun timeChanged() {
+        reading?.checkTurn()
         if (::control.isInitialized) {
             control.invokeMethod("timeChanged", ScreenTime.snapshot(this, auth.unlocked))
         }
@@ -222,6 +227,11 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         control = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.familly.mdm/control")
+        if (!BuildConfig.PARENT_ONLY) {
+            reading = ReadingListener(this, flutterEngine.dartExecutor.binaryMessenger) { result ->
+                requestAppPermission(Manifest.permission.RECORD_AUDIO, result, child = true)
+            }
+        }
         control.setMethodCallHandler { call, result ->
             when (call.method) {
                 "unlockDevice" -> unlockWithDevice(result)
@@ -375,9 +385,11 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun permissionAllowed(permission: String, child: Boolean) =
-        if (child) permission == Manifest.permission.POST_NOTIFICATIONS &&
-            auth.configured && !auth.unlocked && !parent && remote.linked && ScreenTime.allowedDuringTimeout(this) == null
-        else canRequestPermission(permission, auth.configured, auth.unlocked, parent)
+        if (child) auth.configured && !auth.unlocked && !parent && when (permission) {
+            Manifest.permission.RECORD_AUDIO -> ScreenTime.reading(this) != null
+            Manifest.permission.POST_NOTIFICATIONS -> remote.linked && ScreenTime.allowedDuringTimeout(this) == null
+            else -> false
+        } else canRequestPermission(permission, auth.configured, auth.unlocked, parent)
 
     private fun requestAppPermission(permission: String, result: MethodChannel.Result, child: Boolean = false) {
         if (foreground !== this || !permissionAllowed(permission, child) || permissionRequest != null) {
@@ -386,7 +398,7 @@ class MainActivity : FlutterActivity() {
         }
         if ((permission == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < 33) ||
             checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-            result.success(!child || ChildAlerts.enabled(this))
+            result.success(!child || permission != Manifest.permission.POST_NOTIFICATIONS || ChildAlerts.enabled(this))
             return
         }
         permissionRequest = AppPermission(permission, result, child)
@@ -676,7 +688,11 @@ class MainActivity : FlutterActivity() {
                 return TimeoutCalls.place(this, string("number"), allowed)
             }
             if (call.method == "answerExercise") {
-                val message = ScreenTime.answer(this, string("id"), requireNotNull(call.argument<Int>("choice")))
+                check(foreground === this && !auth.unlocked)
+                val message = ScreenTime.answer(
+                    this, string("id"), call.argument<Int>("choice"), call.argument<String>("text"),
+                    call.argument<Boolean>("skipReading") == true,
+                )
                 ScreenTimeService.refresh(this)
                 return message
             }
@@ -845,7 +861,9 @@ class MainActivity : FlutterActivity() {
                 check(queue.list().none { it["id"] == id && it["delivery"] == FamilyLink.MANAGED_PLAY }) {
                     "Cette demande doit être traitée sur le téléphone du parent."
                 }
-                decisions.decide(id, bool("approve"))
+                val approve = bool("approve")
+                check(!approve || policy.guarded) { "Autorisation locale indisponible sur cet appareil." }
+                decisions.decide(id, approve)
             }
             "autoUpdates" -> {
                 policy.setAutomaticUpdates(policy.automaticUpdates.next(bool("allowed")))

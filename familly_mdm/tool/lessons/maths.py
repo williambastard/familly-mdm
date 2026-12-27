@@ -267,12 +267,16 @@ def _secondary(grade, n):
                  b, b - 1, b + 1, b - 2)
 
 
-def exercises(grade: str):
+def exercises(grade: str, *, guided=False):
     """Yield 13 × 200 unique questions in a stable, interleaved order."""
     if grade not in ("CM2", "6e", "CE2", "CM1", "5e", "4e"):
         raise ValueError(f"Niveau inconnu : {grade}")
     families = _secondary if grade in ("5e", "4e") else _elementary
+    from lessons.maths_help import HELP
     for i in range(200):
         batch = list(families(grade, (73 * i + 19) % 200))
+        if guided:
+            assert len(batch) == len(HELP[grade])
+            batch = [(*q, *help_pair) for q, help_pair in zip(batch, HELP[grade])]
         pivot = i % len(batch)
         yield from batch[pivot:] + batch[:pivot]

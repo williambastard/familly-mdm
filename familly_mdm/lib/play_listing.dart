@@ -131,7 +131,12 @@ String? playPackage(String? url) {
   if (uri == null || !_playPage(uri) || uri.path != '/store/apps/details') {
     return null;
   }
-  final ids = uri.queryParametersAll['id'];
+  final List<String>? ids;
+  try {
+    ids = uri.queryParametersAll['id'];
+  } on FormatException {
+    return null;
+  }
   if (ids == null || ids.length != 1) return null;
   final name = ids.single;
   if (name.length > 255 ||
@@ -173,12 +178,13 @@ class _PlayPickerPageState extends State<PlayPickerPage> {
                 : NavigationDecision.prevent;
           },
           onPageStarted: (_) {
-            if (mounted)
+            if (mounted) {
               setState(() {
                 selected = null;
                 loading = true;
                 failed = false;
               });
+            }
           },
           onUrlChange: (change) {
             if (mounted && !loading && !failed) {
@@ -186,19 +192,21 @@ class _PlayPickerPageState extends State<PlayPickerPage> {
             }
           },
           onPageFinished: (url) {
-            if (mounted && !failed)
+            if (mounted && !failed) {
               setState(() {
                 loading = false;
                 selected = playPackage(url);
               });
+            }
           },
           onWebResourceError: (error) {
-            if (mounted && error.isForMainFrame == true)
+            if (mounted && error.isForMainFrame == true) {
               setState(() {
                 selected = null;
                 failed = true;
                 loading = false;
               });
+            }
           },
         ),
       )
@@ -217,10 +225,14 @@ class _PlayPickerPageState extends State<PlayPickerPage> {
     controller.loadRequest(lastSearch);
   }
 
-  Future<void> choose(String name) async {
+  Future<void> choose() async {
+    final name = selected;
+    if (name == null) return;
     final current = playPackage(await controller.currentUrl());
-    if (!mounted || selected != name || current != name || loading || failed)
+    if (!mounted || selected != name || current != name || loading || failed) {
       return;
+    }
+    setState(() => selected = null);
     Navigator.of(context).pop(name);
   }
 
@@ -269,7 +281,7 @@ class _PlayPickerPageState extends State<PlayPickerPage> {
                       const SizedBox(height: 8),
                       FilledButton.icon(
                         icon: const Icon(Icons.send_rounded),
-                        onPressed: () => choose(selected!),
+                        onPressed: choose,
                         label: const Text('Demander à mon parent'),
                       ),
                     ],

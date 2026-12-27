@@ -53,13 +53,13 @@ final _timeout = {
 const _request = {
   'id': '51edb3c9-6785-4c6c-8136-de6cae83881b',
   'packageName': 'org.example.dessin',
+  'source': 'play',
   'label': 'Dessin',
-  'version': '2.1',
-  'size': 1048576,
+  'version': '',
+  'size': 0,
   'createdAt': 1798131600000,
-  'sha256': '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  'signerSha256':
-      'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+  'sha256': '5deeb0184903fb63e47e98fe1acfba3a5750ff3b8fbaef1da1d61d24891de015',
+  'signerSha256': '',
   'status': 'pending',
 };
 
@@ -154,9 +154,6 @@ class _Phone {
       case 'answerExercise':
         state['time'] = {..._time, 'remaining': 420000, 'earned': 420000};
         return 'Bravo ! Tu as gagné 7 min.';
-      case 'pick':
-        state['requests'] = [_request];
-        return true;
       case 'requestAppStore':
         state['requests'] = [
           {..._request, 'source': 'appstore', 'packageName': '12345678'},
@@ -254,7 +251,6 @@ void main() {
       'parent': false,
       'cleanup': true,
     });
-    await _tap(tester, 'Annuler');
     expect(find.text('Applications'), findsWidgets);
     await _tap(tester, 'Réglages');
     expect(find.text('Passer en mode Parent'), findsNothing);
@@ -347,7 +343,7 @@ void main() {
     await _tap(tester, 'Ouvrir les paramètres');
     expect(phone.actions.last.method, 'configureDevice');
     expect(find.text('Espace parent'), findsOneWidget);
-    expect(find.text('Demander une application'), findsOneWidget);
+    expect(find.text('Demander sur Google Play'), findsOneWidget);
   });
 
   testWidgets('Le guide Android se ferme avec la session parent', (
@@ -485,7 +481,7 @@ void main() {
       expect(phone.actions.last.method, 'answerExercise');
       expect(phone.actions.last.arguments, {'id': '123/4', 'choice': 3});
       expect(find.text('Time Out !'), findsNothing);
-      expect(find.text('Demander une application'), findsOneWidget);
+      expect(find.text('Demander sur Google Play'), findsOneWidget);
       expect(find.text('Bravo ! Tu as gagné 7 min.'), findsOneWidget);
     },
   );
@@ -529,7 +525,7 @@ void main() {
       expect(find.textContaining('bonnes réponses'), findsNothing);
       await transition(_time);
       expect(find.text('Time Out !'), findsNothing);
-      expect(find.text('Demander une application'), findsOneWidget);
+      expect(find.text('Demander sur Google Play'), findsOneWidget);
       await _tap(tester, 'Espace parent');
       await transition(_timeout);
       expect(find.byType(TextField), findsNothing);
@@ -636,6 +632,7 @@ void main() {
     await _tap(tester, 'Réglages');
     final button = find.text(_checkUpdates);
     await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
     await tester.tap(button);
     await tester.pump();
     await tester.tapAt(tester.getCenter(find.text('Vérification en cours…')));
@@ -650,7 +647,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(_checkUpdates), findsNothing);
     expect(find.textContaining('0.1.0 (11)'), findsNothing);
-    expect(find.text('Demander une application'), findsOneWidget);
+    expect(find.text('Mon espace'), findsOneWidget);
+    expect(find.text('Demander sur Google Play'), findsNothing);
   });
 
   testWidgets('Le parent retrouve le résultat après une reconnexion rapide', (
@@ -761,7 +759,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Base d’exercices'), findsNothing);
     expect(find.text('Exercices mis à jour.'), findsNothing);
-    expect(find.text('Demander une application'), findsOneWidget);
+    expect(find.text('Demander sur Google Play'), findsOneWidget);
   });
 
   testWidgets(
@@ -831,7 +829,7 @@ void main() {
     });
     _backgroundAndResume(tester, phone);
     await tester.pumpAndSettle();
-    expect(find.text('Demander une application'), findsOneWidget);
+    expect(find.text('Demander sur Google Play'), findsOneWidget);
   });
 
   testWidgets(
@@ -839,7 +837,7 @@ void main() {
     (tester) async {
       final phone = _Phone(owner: false);
       await phone.start(tester);
-      expect(find.text('Demander une application'), findsOneWidget);
+      expect(find.text('Demander sur Google Play'), findsOneWidget);
       expect(find.text('Passer en mode Parent'), findsNothing);
       await _unlock(tester);
       await _tap(tester, 'Réglages');
@@ -967,7 +965,7 @@ void main() {
         await _tap(tester, 'Demandes');
         await _tap(tester, 'Autoriser');
         expect(
-          find.textContaining('Le téléchargement reste manuel'),
+          find.textContaining('Le téléchargement se fait dans l’App Store'),
           findsOneWidget,
         );
         await tester.tap(
@@ -1042,7 +1040,7 @@ void main() {
     expect(phone.actions.last.method, 'import');
     expect(phone.actions.last.arguments, {'token': 'demande chiffrée'});
     expect(find.text('Alice'), findsOneWidget);
-    expect(find.text('Dessin'), findsOneWidget);
+    expect(find.text('Demande Google Play'), findsOneWidget);
     await _tap(tester, 'Refuser');
     await tester.tap(find.widgetWithText(FilledButton, 'Refuser'));
     await tester.pumpAndSettle();
@@ -1116,13 +1114,15 @@ void main() {
   ) async {
     final phone = _Phone();
     await phone.start(tester);
-    await _tap(tester, 'Demander une application');
-    expect(find.text('Dessin'), findsOneWidget);
+    phone.state['requests'] = [_request];
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    expect(find.text('Demande Google Play'), findsOneWidget);
     expect(find.text('En attente'), findsWidgets);
     expect(find.text('Refuser'), findsNothing);
     expect(find.text('Autoriser'), findsNothing);
     expect(find.text('Réglages'), findsNothing);
-    expect(phone.actions.single.method, 'pick');
+    expect(phone.actions, isEmpty);
   });
 
   testWidgets('Un mot de passe refusé laisse les réglages verrouillés', (
@@ -1161,18 +1161,18 @@ void main() {
     expect(find.text('Refuser'), findsOneWidget);
     expect(find.text('Autoriser'), findsOneWidget);
     await _tap(tester, 'Autoriser');
-    expect(find.text('Autoriser cette version ?'), findsOneWidget);
+    expect(find.text('Autoriser cette application ?'), findsOneWidget);
     expect(phone.actions, hasLength(1));
     // MainActivity.onPause closes the native session while a dialog is open.
     _backgroundAndResume(tester, phone);
     await tester.pumpAndSettle();
-    expect(find.text('Autoriser cette version ?'), findsNothing);
+    expect(find.text('Autoriser cette application ?'), findsNothing);
     expect(find.text('Autoriser'), findsNothing);
     expect(find.text('Refuser'), findsNothing);
-    expect(find.text('Demander une application'), findsOneWidget);
+    expect(find.text('Demander sur Google Play'), findsOneWidget);
   });
 
-  testWidgets('Une décision doit être confirmée et viser le bon APK', (
+  testWidgets('Une décision doit être confirmée et viser la bonne fiche', (
     tester,
   ) async {
     final phone = _Phone();
@@ -1195,7 +1195,7 @@ void main() {
     await tester.pump(const Duration(minutes: 2));
     await tester.pumpAndSettle();
     expect(phone.actions.last.method, 'lock');
-    expect(find.text('Demander une application'), findsOneWidget);
+    expect(find.text('Demander sur Google Play'), findsOneWidget);
   });
 
   testWidgets('Le mode limité empêche une autorisation locale', (tester) async {

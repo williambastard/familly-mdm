@@ -40,6 +40,7 @@ void main() {
               'channel': _phone['channel'],
               'child': _phone['name'],
               'id': '51edb3c9-6785-4c6c-8136-de6cae83881b',
+              'source': 'play',
               'label': 'Dessin et coloriage',
               'packageName': 'org.example.dessin.coloriage',
               'version': '2.1',

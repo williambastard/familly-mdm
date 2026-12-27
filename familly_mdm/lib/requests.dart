@@ -105,12 +105,14 @@ class AppRequest extends StatelessWidget {
     this.decide,
     this.share,
     this.openPlay,
+    this.limited = false,
     this.checkDelivery,
   });
   final RowData item;
   final void Function(bool)? decide;
   final VoidCallback? share;
   final VoidCallback? openPlay;
+  final bool limited;
   final VoidCallback? checkDelivery;
 
   @override
@@ -265,7 +267,7 @@ class AppRequest extends StatelessWidget {
                     Text(
                       item['sent'] == true
                           ? 'Accord envoyé. L’enfant peut installer l’application dans le Play Store après synchronisation.'
-                          : 'Accord enregistré. Transmettez la réponse à l’enfant.',
+                          : 'Accord enregistré. En attente de transmission à l’enfant.',
                     ),
                   if (openPlay != null &&
                       !withdrawn &&
@@ -291,7 +293,7 @@ class AppRequest extends StatelessWidget {
                 ],
                 if (!play && !appStore)
                   const Text(
-                    'Ancienne demande de fichier. Partage la fiche Google Play pour faire une nouvelle demande.',
+                    'Ancienne demande de fichier. L’enfant peut refaire sa demande dans Familly avec « Demander sur Google Play ».',
                   ),
                 DefaultTextStyle.merge(
                   style: const TextStyle(
@@ -329,7 +331,7 @@ class AppRequest extends StatelessWidget {
                   );
                   if (unidentified || !play && !appStore) return refuse;
                   final approve = FilledButton(
-                    onPressed: () => decide!(true),
+                    onPressed: limited ? null : () => decide!(true),
                     child: const Text('Autoriser'),
                   );
                   final font = MediaQuery.textScalerOf(context).scale(15);

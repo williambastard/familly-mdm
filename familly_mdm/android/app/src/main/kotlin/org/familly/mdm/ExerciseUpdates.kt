@@ -16,12 +16,12 @@ internal object ExerciseUpdates {
 
     @Synchronized
     private fun store(context: Context): ExerciseStore = instance ?: ExerciseStore(
-        File(context.noBackupFilesDir, "exercises-v2.bin"),
+        File(context.noBackupFilesDir, "exercises-v3.bin"),
         context.assets.open("exercises.zip").use { it.readBytes() },
         expanded = true,
     ).also { instance = it }
 
-    private fun status(context: Context) = context.getSharedPreferences("exercise_updates_v2", Context.MODE_PRIVATE)
+    private fun status(context: Context) = context.getSharedPreferences("exercise_updates_v3", Context.MODE_PRIVATE)
 
     fun catalog(context: Context) = store(context).active.catalog
 

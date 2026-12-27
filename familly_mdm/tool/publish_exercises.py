@@ -123,6 +123,11 @@ def publish(output: Path, source: Path = SOURCE, *, expanded=True, rebuild=False
             bank.validate(packed, raw, check_sources=check_sources)
         packed_metadata = bank.manifest(packed, metadata["version"])
         _check_version(output / bank.ROUTE, packed_metadata)
+        legacy = bank.legacy_archive(packed)
+        bank.validate(legacy, raw, legacy=True)
+        old_metadata = bank.manifest(legacy, metadata["version"], schema=2)
+        _check_version(output / bank.LEGACY_ROUTE, old_metadata)
+        _write_edition(output / bank.LEGACY_ROUTE, "catalog.zip", legacy, old_metadata)
         _write_edition(output / bank.ROUTE, "catalog.zip", packed, packed_metadata)
         if rebuild and source == SOURCE:
             bank.SOURCE.write_bytes(packed)
@@ -139,6 +144,6 @@ if __name__ == "__main__":
     try:
         publish(args.dossier, args.source, rebuild=args.rebuild, check_sources=args.check_sources)
         for grade in bank.GRADES:
-            print(f"{grade} · {len(bank.SUBJECTS) * bank.ROWS} exercices répartis sur six matières")
+            print(f"{grade} · {bank.PER_GRADE} exercices répartis sur sept matières")
     except (ValueError, OSError, RecursionError) as error:
         parser.error(str(error))

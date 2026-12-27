@@ -10,6 +10,15 @@ import org.json.JSONObject
 internal enum class Subject(val key: String, val title: String) {
     MATHS("maths", "Mathématiques"), GEOGRAPHY("geography", "Géographie"), LIFE("svt", "SVT"),
     PHYSICS("physics", "Sciences physiques"), HISTORY("history", "Histoire"), ENGLISH("english", "Anglais"),
+    FRENCH("french", "Français"), EQUATIONS("equations", "Mathématiques · Équations"),
+    READING("reading", "Français · Lecture");
+
+    val written get() = this == FRENCH || this == EQUATIONS
+    val rows get() = if (this == READING) 5 else ExerciseBank.ROWS
+
+    companion object {
+        val legacy = entries.filterNot { it.written || it == READING }
+    }
 }
 
 private data class Card(val question: String, val answer: String)
@@ -32,7 +41,7 @@ private class Deck(val cards: List<Card>, val templates: List<CalculationTemplat
     fun draw(subject: Subject, seed: Long, round: Int, random: Random, bank: ExerciseBank?, grade: String): Problem {
         // A single shuffle per subject and seed, independent of the order of the source rows.
         val original = cards.size + templates.size
-        val size = original + if (bank == null) 0 else ExerciseBank.ROWS
+        val size = original + if (bank == null) 0 else subject.rows
         val order = lastOrder?.takeIf { it.seed == seed } ?: Order(
             seed, IntArray(size) { it }.apply { shuffle(Random(seed xor subject.ordinal.toLong())) },
         ).also { lastOrder = it }
@@ -55,16 +64,22 @@ internal class ExerciseCatalog private constructor(
     private val decks: Map<Subject, List<Deck>>,
     private val bank: ExerciseBank? = null,
 ) {
-    val bankSizePerGrade get() = if (bank == null) 0 else ExerciseBank.ROWS * Subject.entries.size
+    val bankSizePerGrade get() = if (bank == null) 0 else Subject.entries.sumOf { it.rows }
+    private val regular = decks.keys.filterNot { it == Subject.READING }
 
     fun generate(level: Int, seed: Long, index: Int): Exercise {
         require(level in grades.indices && index >= 0) { "Niveau ou numéro d’exercice invalide." }
-        // Keep a stable order within the session, independent of JSON object key order.
-        val subjects = Subject.entries.shuffled(Random(seed))
-        val subject = subjects[index % subjects.size]
+        // Insert a story in the first five turns, then once every two rotations.
+        // Each deck advances independently, including after a daily reset.
+        val cycle = regular.size * 2 + 1
+        val slot = index % cycle
+        val story = bank != null && slot == 3
+        val position = if (bank == null) index else index - index / cycle - (if (slot > 3) 1 else 0)
+        val subject = if (story) Subject.READING else regular.shuffled(Random(seed))[position % regular.size]
+        val round = if (story) index / cycle else position / regular.size
         val random = Random(seed + index + 1)
-        val problem = decks.getValue(subject)[level].draw(subject, seed, index / subjects.size, random, bank, grades[level])
-        return problem.shuffled(subject.title, random)
+        val problem = decks.getValue(subject)[level].draw(subject, seed, round, random, bank, grades[level])
+        return problem.shuffled(subject, random)
     }
 
     companion object {
@@ -74,7 +89,10 @@ internal class ExerciseCatalog private constructor(
         fun parseArchive(bytes: ByteArray, validate: Boolean = true): ExerciseCatalog {
             val bank = ExerciseBank(bytes)
             val original = parse(bank.catalog(validate))
-            return ExerciseCatalog(original.version, original.decks, bank)
+            val decks = Subject.entries.associateWith { subject ->
+                original.decks[subject] ?: grades.map { Deck(emptyList(), emptyList()) }
+            }
+            return ExerciseCatalog(original.version, decks, bank)
         }
 
         fun parse(bytes: ByteArray): ExerciseCatalog {
@@ -85,8 +103,8 @@ internal class ExerciseCatalog private constructor(
                 val version = root.integer("version")
                 require(version > 0)
                 val subjects = root.getJSONObject("subjects")
-                require(subjects.fields() == Subject.entries.map { it.key }.toSet())
-                val decks = Subject.entries.associateWith { subject ->
+                require(subjects.fields() == Subject.legacy.map { it.key }.toSet())
+                val decks = Subject.legacy.associateWith { subject ->
                     val levels = subjects.getJSONObject(subject.key)
                     require(levels.fields() == grades.toSet())
                     grades.map { grade -> levels.getJSONObject(grade).deck(subject) }

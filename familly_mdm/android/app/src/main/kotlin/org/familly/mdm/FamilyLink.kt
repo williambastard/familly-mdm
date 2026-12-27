@@ -409,8 +409,8 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val protocol = if (body.has("groupStore")) {
             require(body.opt("groupStore") == "play" && body.opt("managedTarget") == target &&
                 body.opt("packageName") == name) { invalid }
-            "managed-play/group/v1"
-        } else "managed-play/v1"
+            "managed-play/group/v2"
+        } else "managed-play/v2"
         val message = listOf(protocol, channel, id.replace("-", ""), target, name, issued.toString(), answer)
             .joinToString("\n")
         return issued to hmac(approvalKey, message).hex()

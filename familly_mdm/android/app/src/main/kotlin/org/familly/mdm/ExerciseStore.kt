@@ -12,7 +12,7 @@ internal class ExerciseStore(private val cache: File, bundled: ByteArray, privat
         const val DIGEST_BYTES = 32
     }
 
-    private val schema = if (expanded) 2L else 1L
+    private val schema = if (expanded) 3L else 1L
     private val path = "/exercises/v$schema"
     private val maxBytes = if (expanded) ExerciseBank.MAX_BYTES else ExerciseCatalog.MAX_BYTES
 

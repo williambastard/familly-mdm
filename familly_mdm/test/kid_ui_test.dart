@@ -84,14 +84,19 @@ void main() {
     'Android compact, les actions restent accessibles en gros texte',
     (tester) async {
       await start(tester);
-      await tapCard(tester, 'Demander sur Google Play');
-      expect(find.byType(TextField), findsOneWidget);
-      await tester.tap(find.text('Annuler'));
-      await tester.pumpAndSettle();
-      await tapCard(tester, 'Demander une application');
+      await tester.scrollUntilVisible(
+        find.text('Demander sur Google Play'),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.text('Demander sur Google Play').hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.textContaining('APK'), findsNothing);
       await tapCard(tester, 'Partager mon écran');
       expect(find.text('Partager mon écran ?'), findsOneWidget);
-      expect(actions, ['pick']);
+      expect(actions, isEmpty);
     },
   );
 
@@ -117,6 +122,6 @@ void main() {
     await start(tester, paused: true);
     await tapCard(tester, 'Appel d’urgence');
     expect(actions, ['emergency']);
-    expect(find.text('Demander une application'), findsNothing);
+    expect(find.text('Demander sur Google Play'), findsNothing);
   });
 }

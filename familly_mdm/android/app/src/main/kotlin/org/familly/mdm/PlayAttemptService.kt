@@ -48,12 +48,12 @@ class PlayAttemptService : AccessibilityService() {
                 return@execute
             }
             val queue = PlayRequests(context)
-            val latest = queue.list().firstOrNull { it["packageName"] == name }
-            if (latest != null && ApprovedPlay.history(context, listOf(latest), false).single()["playAction"] == "open") {
-                toast("Application autorisée. Ouvre-la depuis Familly pour l’installer.")
-                return@execute
-            }
             try {
+                val latest = queue.list().firstOrNull { it["packageName"] == name }
+                if (latest != null && ApprovedPlay.history(context, listOf(latest), false).single()["playAction"] == "open") {
+                    toast("Application autorisée. Ouvre-la depuis Familly pour l’installer.")
+                    return@execute
+                }
                 queue.submitPlay(name)
             } catch (_: IllegalArgumentException) {
                 toast("Demande déjà en attente dans Familly.")

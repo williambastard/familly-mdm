@@ -4,13 +4,14 @@ import java.text.Normalizer
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
-/** The archive stays compressed. Only the six sheets of the current grade are kept in memory. */
+/** The archive stays compressed. Only the sheets of the current grade are kept in memory. */
 internal class ExerciseBank(private val packed: ByteArray) {
     companion object {
         const val ROWS = 2600
         const val MAX_BYTES = 6 * 1024 * 1024
         private const val MAX_SHEET = 1536 * 1024
-        private const val MAX_EXPANDED = 24 * 1024 * 1024
+        private const val MAX_EXPANDED = 32 * 1024 * 1024
+        private val integerAnswer = Regex("-?[0-9]{1,8}")
         private val order = listOf("CM2", "6e", "CE2", "CM1", "5e", "4e")
         private val spaces = Regex("[\\p{Z}\\s]+")
         private fun canonical(text: String) =
@@ -21,18 +22,18 @@ internal class ExerciseBank(private val packed: ByteArray) {
         require(packed.size in 1..MAX_BYTES)
     }
 
-    private class Sheet(private val data: ByteArray) {
-        private val offsets = IntArray(ROWS + 1)
+    private class Sheet(private val subject: Subject, private val data: ByteArray) {
+        private val offsets = IntArray(subject.rows + 1)
 
         init {
             var count = 0
             for (i in data.indices) {
                 if (data[i] == 10.toByte()) {
-                    require(count < ROWS)
+                    require(count < subject.rows)
                     offsets[++count] = i + 1
                 }
             }
-            require(count == ROWS && offsets[count] == data.size)
+            require(count == subject.rows && offsets[count] == data.size)
         }
 
         private fun row(index: Int) = data.decodeToString(
@@ -40,18 +41,33 @@ internal class ExerciseBank(private val packed: ByteArray) {
         ).split('\t')
 
         fun validate(seen: MutableSet<String>) {
-            for (i in 0 until ROWS) {
+            val limits = when (subject) {
+                Subject.EQUATIONS, Subject.FRENCH -> listOf(260, 90, 220, 220)
+                Subject.READING -> listOf(260, 90, 90, 90, 90, 220, 220, 800)
+                Subject.MATHS -> listOf(260, 90, 90, 90, 90, 220, 220)
+                else -> listOf(260, 90, 90, 90, 90)
+            }
+            for (i in 0 until subject.rows) {
                 val fields = row(i)
-                require(fields.size == 5)
-                for ((j, text) in fields.withIndex()) requireExerciseText(text, if (j == 0) 260 else 90)
+                require(fields.size == limits.size)
+                for ((j, text) in fields.withIndex()) requireExerciseText(text, limits[j])
                 require(seen.add(canonical(fields[0]))) { "Énoncé répété dans ce niveau." }
-                require(fields.drop(1).map(::canonical).toSet().size == 4) { "Choix identiques." }
+                if (!subject.written) {
+                    require(fields.subList(1, 5).map(::canonical).toSet().size == 4) { "Choix identiques." }
+                }
+                if (subject == Subject.EQUATIONS) require(fields[1].matches(integerAnswer))
+                if (subject == Subject.READING) ReadingProgress(fields.last())
             }
         }
 
         fun problem(index: Int): Problem {
             val fields = row(index)
-            return Problem(fields[0], fields[1], fields.subList(2, 5))
+            val help = if (subject.written) 2 else 5
+            return Problem(
+                fields[0], fields[1], fields.subList(2, help),
+                if (fields.size > help) ExerciseHelp(fields[help], fields[help + 1]) else null,
+                fields.getOrNull(7),
+            )
         }
     }
 
@@ -85,7 +101,7 @@ internal class ExerciseBank(private val packed: ByteArray) {
                     val data = zip.entry("$grade/${subject.key}.tsv", MAX_SHEET)
                     total += data.size
                     require(total <= MAX_EXPANDED)
-                    Sheet(data).validate(seen)
+                    Sheet(subject, data).validate(seen)
                 }
             }
             require(zip.nextEntry == null)
@@ -105,7 +121,7 @@ internal class ExerciseBank(private val packed: ByteArray) {
                 currentGrade = null
                 currentSheets.clear()
                 for (item in Subject.entries) {
-                    currentSheets[item.key] = Sheet(zip.entry("$grade/${item.key}.tsv", MAX_SHEET))
+                    currentSheets[item.key] = Sheet(item, zip.entry("$grade/${item.key}.tsv", MAX_SHEET))
                 }
                 currentGrade = grade
             }

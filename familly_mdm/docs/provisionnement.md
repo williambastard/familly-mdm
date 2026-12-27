@@ -59,5 +59,5 @@ Si Android refuse le rôle, interrompez ce test et utilisez un émulateur vierge
 - Donnez quatre bonnes réponses, faites une erreur, puis réussissez un cinquième exercice. Vérifiez la durée accordée, la sortie du verrouillage et le retour à **Time Out !** à la fin du bonus. Remettez ensuite la durée souhaitée.
 - Depuis l’espace enfant, essayez de modifier un réglage protégé. Vérifiez qu’un mot de passe incorrect bloque l’accès.
 - Ouvrez un APK de test directement depuis le gestionnaire de fichiers. Vérifiez qu’Android empêche l’installation. Faites le même essai depuis une boutique si elle est disponible.
-- Envoyez une demande dans Familly MDM. Vérifiez que l’application demandée reste absente avant la validation et après un refus. Refaites l’essai avec une autorisation, puis vérifiez que seule l’application approuvée apparaît.
+- Testez une [demande Google Play](../README.md#demandes-google-play-et-notifications). Vérifiez que l’application reste absente avant la validation et après un refus. Après un accord, vérifiez qu’elle apparaît dans **Applications autorisées** sur les Android de cet enfant et que l’installation attend la confirmation manuelle dans le Play Store.
 - Redémarrez le téléphone. Vérifiez que la session parent est verrouillée et que la tentative d’installation directe reste bloquée.

@@ -7,6 +7,21 @@ import java.util.concurrent.TimeUnit.MINUTES
 /** An update must not change the choices or the correction of a question already on screen. */
 internal data class ExerciseTurn(val key: String, val version: Long, val exercise: Exercise) {
     val id get() = "$key/$version"
+    val reading = exercise.story?.let(::ReadingProgress)
+
+    fun snapshot() = buildMap<String, Any> {
+        put("id", id)
+        put("subject", exercise.subject)
+        put("question", exercise.question)
+        put("choices", exercise.choices)
+        put("tip", exercise.help.tip)
+        put("memory", exercise.help.memory)
+        if (exercise.writtenAnswer != null) put("input", if (exercise.numeric) "number" else "text")
+        if (reading != null) {
+            put("story", checkNotNull(exercise.story))
+            put("read", reading.count)
+        }
+    }
 }
 
 internal data class TimeRules(
@@ -43,6 +58,8 @@ internal data class TimeBudget(
     val canEarn get() = !access.blocked && remaining == 0L && rules.bonusMinutes > 0 &&
         (rules.repeatBonus || earned == 0L)
     private val exerciseKey get() = "$renewAt/${rules.level}/$index"
+
+    fun current(turn: ExerciseTurn) = canEarn && turn.key == exerciseKey
 
     fun turn(
         catalog: ExerciseCatalog, previous: ExerciseTurn? = null, drawSeed: Long = seed, position: Int = index,
@@ -90,12 +107,28 @@ internal data class TimeBudget(
         )
     }
 
-    fun answer(id: String, choice: Int, turn: ExerciseTurn?): TimeBudget {
+    fun answer(
+        id: String, choice: Int?, turn: ExerciseTurn?, text: String? = null, skipReading: Boolean = false,
+    ): TimeBudget {
         check(canEarn && turn != null) { "Aucun exercice disponible." }
-        require(turn.key == exerciseKey && id == turn.id && choice in turn.exercise.choices.indices) {
-            "Exercice expiré."
+        require(current(turn) && id == turn.id) { "Exercice expiré." }
+        val exercise = turn.exercise
+        val correct = when {
+            skipReading -> {
+                require(turn.reading != null && choice == null && text == null)
+                false
+            }
+            text != null -> {
+                require(choice == null)
+                exercise.checkWritten(text)
+            }
+            else -> {
+                require(choice != null && choice in exercise.choices.indices) { "Réponse invalide." }
+                require(turn.reading?.complete != false) { "Termine la lecture à voix haute." }
+                choice == exercise.correct
+            }
         }
-        val count = successes + if (choice == turn.exercise.correct) 1 else 0
+        val count = successes + if (correct) 1 else 0
         return if (count < 5) copy(index = index + 1, successes = count)
         else copy(index = index + 1, successes = 0, earned = earned + MINUTES.toMillis(rules.bonusMinutes.toLong()))
     }
