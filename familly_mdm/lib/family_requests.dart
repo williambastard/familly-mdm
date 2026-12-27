@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 typedef _Request = Map<Object?, Object?>;
 typedef _Application = ({
   String source,
-  String? origin,
+  bool fdroid,
   String name,
   String digest,
   String signer,
@@ -25,11 +25,6 @@ final _controls = RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true);
 _Application? _application(_Request row, String? platform) {
   // Android APK requests omit source. A store listing is bound to its exact ID.
   final source = row['source'] ?? 'apk';
-  final origin = row['apkOrigin'];
-  if (origin != null &&
-      (source != 'apk' || (origin != 'fdroid' && origin != 'apkcombo'))) {
-    return null;
-  }
   final managed = row['delivery'] == 'managed-play';
   if (row.containsKey('delivery') && (!managed || source != 'play')) {
     return null;
@@ -79,7 +74,7 @@ _Application? _application(_Request row, String? platform) {
   }
   return (
     source: source,
-    origin: origin as String?,
+    fdroid: row['apkOrigin'] == 'fdroid',
     name: name,
     digest: digest,
     signer: signer,
@@ -96,7 +91,6 @@ bool archiveRequest(
 }) {
   final app = _application(original, 'android');
   return app != null &&
-      app.origin != 'apkcombo' &&
       original['delivery'] == null &&
       (matching == null ||
           matching['delivery'] == null &&

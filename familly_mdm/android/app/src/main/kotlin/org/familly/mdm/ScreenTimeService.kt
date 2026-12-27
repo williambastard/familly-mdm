@@ -143,7 +143,10 @@ class ScreenTimeService : Service() {
             if (intent.action != Intent.ACTION_PACKAGE_ADDED) return
             runCatching {
                 if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) installations.packageAdded(name)
-                else if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
+                else {
+                    if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
+                    installations.closeApprovedPlay(onlyPackage = name)
+                }
                 ArchiveSync.changed(applicationContext, name)
                 MainActivity.foreground?.requestsChanged()
             }.onFailure {
@@ -269,7 +272,7 @@ class ScreenTimeService : Service() {
             val kiosk = b.locked && !configuring
             // Includes service restarts and devices which unlock without USER_PRESENT.
             val ready = interactive && !configuring && !kiosk
-            if (ready) ApprovedPlay.resume(applicationContext) else installations.closeApprovedPlay()
+            if (!ready) installations.closeApprovedPlay()
             if (ready && !canShowMessages) ChildAlerts.resumePending(applicationContext)
             canShowMessages = ready
             val filter = b.locked && TimeoutCalls.hasFilter(this)

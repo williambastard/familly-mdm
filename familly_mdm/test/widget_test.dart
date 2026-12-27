@@ -904,7 +904,7 @@ void main() {
     expect(phone.actions.last.method, 'requestAppStore');
     expect(phone.actions.last.arguments, {'link': url});
     expect(find.text('Identifiant App Store'), findsOneWidget);
-    expect(find.text('Ouvrir dans l’App Store'), findsNothing);
+    expect(find.text('Installer'), findsNothing);
     phone.state['requests'] = [
       {
         ..._request,
@@ -921,7 +921,7 @@ void main() {
       (_) {},
     );
     await tester.pumpAndSettle();
-    await _tap(tester, 'Ouvrir dans l’App Store');
+    await _tap(tester, 'Installer');
     expect(phone.actions.last.method, 'openAppStore');
     expect(phone.actions.last.arguments, {'id': _request['id']});
   });

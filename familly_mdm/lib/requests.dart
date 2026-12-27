@@ -10,9 +10,6 @@ bool managedPlayRequest(RowData item) =>
 bool fdroidRequest(RowData item) =>
     item['source'] == null && item['apkOrigin'] == 'fdroid';
 
-bool apkComboRequest(RowData item) =>
-    item['source'] == null && item['apkOrigin'] == 'apkcombo';
-
 // Older Android entries retain their original status when the grant is revoked.
 Object? requestStatus(RowData item) =>
     item['withdrawn'] == 'true' || item['withdrawn'] == true
@@ -265,7 +262,7 @@ class AppRequest extends StatelessWidget {
                       label: Text(
                         item['child'] != null
                             ? 'Vérifier la fiche App Store'
-                            : 'Ouvrir dans l’App Store',
+                            : 'Installer',
                       ),
                     ),
                 ] else if (unidentified)
@@ -291,23 +288,26 @@ class AppRequest extends StatelessWidget {
                     )
                   else if (!managed && status == 'pending')
                     const Text(
-                      'Après accord, si un téléchargement est nécessaire, la fiche s’ouvre sur le téléphone de l’enfant. Il reste à toucher « Installer ».',
+                      'Après accord, le bouton dans Familly ouvre la fiche Google Play. L’enfant confirme dans la boutique.',
                     )
                   else if (!managed &&
                       status == 'approved' &&
                       item['child'] != null)
                     const Text(
-                      'Accord donné. Si un téléchargement est nécessaire, l’enfant peut toucher « Installer » dans Google Play.',
+                      'Accord envoyé. L’enfant peut installer ou mettre à jour l’application depuis Familly.',
                     ),
                   if (openPlay != null &&
                       !withdrawn &&
                       item['child'] == null &&
-                      item['playAction'] == 'open' &&
-                      installArchive == null)
+                      const {'open', 'update'}.contains(item['playAction']))
                     FilledButton.icon(
                       onPressed: openPlay,
                       icon: const Icon(Icons.download_rounded),
-                      label: const Text('Installer'),
+                      label: Text(
+                        item['playAction'] == 'update'
+                            ? 'Mettre à jour'
+                            : 'Installer',
+                      ),
                     )
                   else if (openPlay != null && (!withdrawn || renew))
                     TextButton.icon(
@@ -317,7 +317,6 @@ class AppRequest extends StatelessWidget {
                       ),
                       label: Text(switch (item['playAction']) {
                         'renew' => 'Redemander l’accord',
-                        'open' => 'Ouvrir Google Play',
                         'check' => 'Vérifier les mises à jour sur Google Play',
                         _ => 'Vérifier la fiche dans Google Play',
                       }),
@@ -338,15 +337,10 @@ class AppRequest extends StatelessWidget {
                       _ => 'Installer',
                     }),
                   ),
-                if (apkComboRequest(item))
-                  const Text(
-                    'Import via APKCombo · éditeur à vérifier',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
                 if (fdroidRequest(item))
                   Text(
                     status == 'pending'
-                        ? 'APK F-Droid vérifié et prêt. Installation automatique dès l’accord du parent.'
+                        ? 'Ancien APK F-Droid. Installation dès l’accord du parent.'
                         : 'Source du fichier · F-Droid',
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),

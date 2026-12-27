@@ -133,7 +133,7 @@ struct ParentInbox: Codable {
       func digest(_ value: String) -> Bool {
         value.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
       }
-      return valid && hasDecisionID && delivery == nil && source != "appstore" && apkOrigin != "apkcombo" &&
+      return valid && hasDecisionID && delivery == nil && source != "appstore" &&
         ParentInbox.playListing(packageName) != nil && digest(key) && digest(sha256) &&
         (source == "play" || digest(signerSha256)) &&
         !["com.android.vending", "com.google.android.apps.work.clouddpc",
@@ -145,7 +145,7 @@ struct ParentInbox: Codable {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      guard apkOrigin == nil || ((apkOrigin == "fdroid" || apkOrigin == "apkcombo") && source == nil && delivery == nil),
+      guard apkOrigin == nil || (apkOrigin == "fdroid" && source == nil && delivery == nil),
         (delivery == nil) == (managedTarget == nil),
         status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
@@ -841,7 +841,8 @@ struct ParentInbox: Codable {
     return (request.id, answer)
   }
 
-  mutating func respond(channel: String, id: String, approve: Bool, archiveKey: String? = nil) throws -> String {
+  mutating func respond(channel: String, id: String, approve: Bool, archiveKey: String? = nil,
+                        archiveReceiver: Bool = false) throws -> String {
     guard var phone = phones[channel],
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
@@ -854,6 +855,10 @@ struct ParentInbox: Codable {
       "id": id, "sha256": request.sha256, "approve": approve,
       "issued": Int64(Date().timeIntervalSince1970 * 1000),
     ]
+    if archiveReceiver {
+      guard archiveKey != nil, request.source == "play" else { throw Self.invalid }
+      body["archiveReceiver"] = true
+    }
     if let archiveKey {
       guard approve, phone.platform != "ios", phone.managedTarget == nil, request.allowsArchive(archiveKey)
       else { throw ParentError("Cet accord ne permet pas la synchronisation de l’application Android.") }

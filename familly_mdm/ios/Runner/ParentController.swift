@@ -382,7 +382,8 @@ final class ParentController {
       } else {
         guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
         id = try string("id")
-        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve, archiveKey: archiveKey)
+        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve,
+          archiveKey: archiveKey, archiveReceiver: arguments["archiveReceiver"] as? Bool == true)
       }
       let managed = try next.data.inbox.managedPlayApproval(channel: channel, id: id, answer: answer)
       guard managed == nil || next.data.relay != nil else {

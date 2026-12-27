@@ -15,6 +15,11 @@ internal fun archiveHttpIssue(status: Int) = ArchiveIssue(when (status) {
     else -> "Le relais ne peut pas transférer la sauvegarde (HTTP $status)."
 })
 
+// Only a signed group grant or a signed secondary decision may deliver a
+// Play backup. The requesting device always uses the store, even on updates.
+internal fun receivesPlayArchive(grant: org.json.JSONObject) =
+    grant.optString("groupStore") == "play" || grant.opt("archiveReceiver") == true
+
 // A group Play approval also allows a peer to supply the first verified Play
 // installation made after that approval. Never seed from an unrelated old app.
 internal fun canSupplyArchive(groupStore: String, hasArchive: Boolean, installedAt: Long, issued: Long) =

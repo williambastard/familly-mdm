@@ -127,18 +127,12 @@ Future<List<MethodCall>> _start(
         state['playShare'] = '';
         if (playResult != null) return playResult;
         state['requests'] = [_play];
-      case 'openApkCombo':
-        state['playShare'] = '';
-        state['apkCombo'] = _package;
-      case 'dismissPlay':
-        state['apkCombo'] = '';
       case 'unlock':
         state['admin'] = true;
       case 'respond':
         return 'message';
       case 'pick':
         state['playShare'] = '';
-        state['apkCombo'] = '';
         return true;
       case 'enablePush':
         state['pushEnabled'] = true;
@@ -149,6 +143,7 @@ Future<List<MethodCall>> _start(
       case 'requestPushPermission':
         return true;
       case 'sync':
+      case 'openApprovedPlay':
       case 'openPlay':
       case 'playClicks':
         break;
@@ -326,32 +321,41 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  testWidgets('Le choix F-Droid prépare l’APK avant la synchronisation', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {
-      'playShare': _package,
-    }, playResult: 'preparing');
-    await _tap(tester, 'Télécharger un APK depuis F-Droid');
-    expect(calls.single.method, 'requestPlay');
-    expect(calls.single.arguments, {'link': _link, 'prepareApk': true});
-    expect(find.text('Demande enregistrée sur ce téléphone.'), findsNothing);
-  });
-
-  testWidgets('L’accord Play seul ne relance pas F-Droid après un échec', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {
-      'fdroid': {
-        'name': _package,
-        'phase': 'error',
-        'error': 'Aucune version compatible.',
+  for (final (action, label, status) in [
+    ('open', 'Installer', 'approved'),
+    ('update', 'Mettre à jour', 'installed'),
+    ('check', 'Vérifier les mises à jour sur Google Play', 'installed'),
+  ]) {
+    testWidgets(
+      'Accord reçu, $label attend le geste de l’enfant et ouvre Play',
+      (tester) async {
+        final calls = await _start(tester, {
+          'requests': [
+            {
+              'id': 'accord',
+              'source': 'play',
+              'packageName': _package,
+              'status': status,
+              'playAction': action,
+              'archiveAction': 'install',
+              'archiveMessage': 'Sauvegarde disponible.',
+            },
+          ],
+        });
+        expect(calls, isEmpty);
+        if (action == 'check') {
+          await tester.scrollUntilVisible(find.text(label), 180);
+          expect(find.text('Mettre à jour'), findsNothing);
+        } else {
+          expect(find.text('Applications autorisées'), findsOneWidget);
+        }
+        expect(find.text(label), findsOneWidget);
+        await _tap(tester, label);
+        expect(calls.single.method, 'openApprovedPlay');
+        expect(calls.single.arguments, {'id': 'accord'});
       },
-    });
-    await _tap(tester, 'Demander seulement l’accord Google Play');
-    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
-    expect(calls.first.arguments, {'link': _link});
-  });
+    );
+  }
 
   testWidgets('Managed Google Play exige un accord sans préparer d’APK', (
     tester,
@@ -362,7 +366,6 @@ void main() {
       'owner': false,
       'guarded': false,
     });
-    expect(find.textContaining('APKCombo'), findsNothing);
     await _tap(tester, 'Demander cette application');
     expect(calls, isEmpty);
     await _tap(tester, 'Demander');
@@ -370,74 +373,15 @@ void main() {
     expect(calls.first.arguments, {'link': _link, 'managedConsent': true});
   });
 
-  for (final shared in [true, false]) {
-    testWidgets('APKCombo attend la sélection du fichier (partage = $shared)', (
-      tester,
-    ) async {
-      final calls = await _start(tester, {if (shared) 'playShare': _package});
-      await _tap(tester, 'Préparer un APK avec APKCombo');
-      expect(calls, isEmpty);
-      if (!shared) await tester.enterText(find.byType(TextField), _link);
-      await _tap(tester, 'Copier le lien et ouvrir APKCombo');
-      expect(calls.single.method, 'openApkCombo');
-      expect(calls.single.arguments, {'link': _link});
-      expect(find.text('Demander cette application'), findsNothing);
-      await _tap(tester, 'Choisir l’APK téléchargé');
-      expect(calls.map((c) => c.method), ['openApkCombo', 'pick', 'sync']);
-      expect(calls[1].arguments, {'packageName': _package, 'apkCombo': true});
-    });
-  }
-
-  testWidgets('Fermer APKCombo ne crée pas de demande', (tester) async {
-    final calls = await _start(tester, {'apkCombo': _package});
-    await _tap(tester, 'Annuler');
-    expect(calls.single.method, 'dismissPlay');
-    expect(find.text('Choisir l’APK téléchargé'), findsNothing);
+  testWidgets('Le partage Play ne propose aucun autre téléchargement', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'playShare': _package});
+    expect(find.textContaining('F-Droid'), findsNothing);
+    expect(find.textContaining('APKCombo'), findsNothing);
+    expect(find.textContaining('Choisir son APK'), findsNothing);
+    expect(calls, isEmpty);
   });
-
-  testWidgets(
-    'Le parent voit le certificat et autorise uniquement le fichier APKCombo',
-    (tester) async {
-      final calls = await _start(tester, {
-        'parent': true,
-        'owner': false,
-        'admin': true,
-        'requests': [
-          {
-            ..._play,
-            'source': null,
-            'apkOrigin': 'apkcombo',
-            'size': 2048,
-            'version': '2.0',
-            'sha256': '1' * 64,
-            'signerSha256': '2' * 64,
-          },
-        ],
-      });
-      expect(find.textContaining('Import via APKCombo'), findsOneWidget);
-      await _tap(tester, 'Autoriser');
-      expect(find.textContaining('2' * 64), findsOneWidget);
-      expect(find.textContaining('Sauvegarder et installer'), findsNothing);
-      await _tap(tester, 'Autoriser');
-      expect(calls.last.method, 'respond');
-      expect(calls.last.arguments, {
-        'channel': _childChannel,
-        'id': _play['id'],
-        'approve': true,
-      });
-    },
-  );
-
-  testWidgets(
-    'Une fiche peut servir à sélectionner un APK précis avant accord',
-    (tester) async {
-      final calls = await _start(tester, {'playShare': _package});
-      await _tap(tester, 'Choisir son APK pour l’installation automatique');
-      expect(calls.map((c) => c.method), ['pick', 'sync']);
-      expect(calls.first.arguments, {'packageName': _package});
-      expect(find.text('Demander cette application'), findsNothing);
-    },
-  );
 
   testWidgets('La surveillance du Play Store exige un accord explicite', (
     tester,

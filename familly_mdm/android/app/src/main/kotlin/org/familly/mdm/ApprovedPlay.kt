@@ -6,51 +6,23 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
-import android.widget.Toast
 
-/** Only a newly approved local request schedules a launch. A relay replay, a shared
- * URL or a Play accessibility event can never open the installation window. */
+// Android reports the installed version. Only a newer verified family backup
+// proves that a newer version exists. Play decides availability for this device.
+internal fun playListingAction(installed: Long?, latest: Long?, canUpdate: Boolean, expired: Boolean): String? =
+    when {
+        installed != null && !canUpdate -> null
+        expired -> if (installed == null || latest != null && latest > installed) "renew" else null
+        installed == null -> "open"
+        latest != null && latest > installed -> "update"
+        else -> "check"
+    }
+
+/** Opening a listing is exclusively a foreground action from Familly. */
 internal object ApprovedPlay {
     private const val WINDOW_MS = 5 * 60_000L
-    private val main = Handler(Looper.getMainLooper())
-    @Volatile private var waiting: String? = null // Written only on MainActivity.worker.
-
-    fun afterApproval(context: Context, id: String) {
-        if (waiting != null) return // Other approvals in the batch remain available in history.
-        waiting = id
-        resume(context)
-    }
-
-    fun resume(context: Context) {
-        val id = waiting ?: return
-        val app = context.applicationContext
-        MainActivity.worker.execute {
-            if (waiting != id) return@execute
-            runCatching {
-                // This worker runs after the encrypted archive grant has been registered.
-                // Keep Play closed even when the first copy is still being transferred.
-                if (ArchiveSync.status(app, id) != null) {
-                    waiting = null
-                    return@execute
-                }
-                if (!ready(app)) return@execute
-                waiting = null
-                open(app, id)
-            }.onFailure {
-                waiting = null
-                Log.w("FamillyMDM", "Ouverture de la fiche Play indisponible.", it)
-                main.post {
-                    Toast.makeText(app, "Accord reçu. Ouvre Google Play depuis l’historique de Familly.",
-                        Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
 
     private fun ready(context: Context) = ScreenTimeService.monitoring && !ScreenTimeService.configuring &&
         ScreenTime.interactive(context) && ScreenTime.allowedDuringTimeout(context) == null &&
@@ -117,21 +89,19 @@ internal object ApprovedPlay {
             result["status"] = if (missing) "approved" else "installed"
             if (archive != null) {
                 result["archiveMessage"] = archive.second
-                if (archive.first > (local ?: 0L) && (missing || updates || admin)) {
+                if (row["source"] != "play" && archive.first > (local ?: 0L) && (missing || updates || admin)) {
                     result["archiveAction"] = if (missing) "install" else "update"
                 }
             }
             if (approved(row, name)) {
-                if (missing || updates || admin) {
-                    val expired = deadline(row, boot, local?.toString() ?: "missing") <= SystemClock.elapsedRealtime()
-                    if (!expired) result["playAction"] = if (missing) "open" else "check"
-                    else if (missing && result["archiveAction"] == null) result["playAction"] = "renew"
-                }
-                result["message"] = when {
-                    result["playAction"] == "renew" -> "Le délai d’installation est écoulé."
-                    !missing -> "Version installée · $local"
-                    result["archiveAction"] != null -> "Application absente de ce téléphone."
-                    else -> "Touche « Installer » dans le Play Store dans les cinq minutes après ouverture."
+                val expired = deadline(row, boot, local?.toString() ?: "missing") <= SystemClock.elapsedRealtime()
+                val action = playListingAction(local, archive?.first, updates || admin, expired)
+                if (action != null) result["playAction"] = action
+                result["message"] = when (action) {
+                    "renew" -> "Le délai d’installation est écoulé."
+                    "open" -> "Touche « Installer », puis confirme dans Google Play."
+                    "update" -> "Une version plus récente existe. Vérifie sa disponibilité dans Google Play."
+                    else -> "Version installée · $local"
                 }
             } else if (missing) {
                 if (archive == null) result["archiveAction"] = "pick"
@@ -172,7 +142,6 @@ internal object ApprovedPlay {
             !pm.isPackageSuspended(PlayStore.STORE)) { "Google Play est indisponible sur ce téléphone." }
 
         val policy = FamilyPolicy(app)
-        if (waiting == id) waiting = null
         policy.openApprovedPlay(id, name, until) {
             check(ready(app)) { "Google Play est indisponible pour le moment." }
             queue.startPlayWindow(id, "$boot:$until", version)

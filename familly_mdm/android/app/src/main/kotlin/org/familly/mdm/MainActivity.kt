@@ -606,7 +606,6 @@ class MainActivity : FlutterActivity() {
         if (resultCode != RESULT_OK || uri == null || ScreenTime.allowedDuringTimeout(this) != null) result.success(false)
         else run(result) {
             val id = queue.submit(uri, name)
-            if (name != null) FdroidRequests.dismiss(name)
             if (name != null && sharedPackage == name) sharedPackage = ""
             if (installer.tryUpdate(id)) return@run "updating"
             PlaySyncJob.refresh(applicationContext)
@@ -653,9 +652,7 @@ class MainActivity : FlutterActivity() {
             "parentOnly" to BuildConfig.PARENT_ONLY,
             "playClicks" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.enabled(this)),
             "playConsent" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.consented(this)),
-            "apkComboDownloads" to (!parent && policy.owner && !managedPlay && ApkComboRequests.enabled(this)),
             "managedPlay" to managedPlay,
-            "fdroid" to if (!admin && !parent && policy.owner) FdroidRequests.snapshot() else emptyMap(),
             "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
             "catalog" to if (admin && policy.owner) ExerciseUpdates.snapshot(this) else emptyMap<String, Any>(),
@@ -744,7 +741,6 @@ class MainActivity : FlutterActivity() {
                     return Unit
                 }
                 "dismissPlay" -> {
-                    call.argument<String>("packageName")?.let { FdroidRequests.dismiss(it) }
                     sharedPackage = ""
                     return Unit
                 }
@@ -769,21 +765,7 @@ class MainActivity : FlutterActivity() {
                         sharedPackage = ""
                         return if (ready) "supervisionReady" else "supervisionApproved"
                     }
-                    if (!managed && policy.alreadyUpdatable(name)) {
-                        sharedPackage = ""
-                        return "alreadyUpdatable"
-                    }
-                    if (!managed && call.argument<Boolean>("prepareApk") == true &&
-                        FdroidRequests.start(applicationContext, name)) {
-                        sharedPackage = ""
-                        return "preparing"
-                    }
-                    val combo = !managed && ApkComboRequests.enabled(this)
-                    check(!combo || call.argument<Boolean>("apkCombo") == true) {
-                        "Actualise la demande pour confirmer la source du téléchargement."
-                    }
-                    queue.submitPlay(name, target, apkCombo = combo)
-                    FdroidRequests.dismiss(name)
+                    queue.submitPlay(name, target)
                     sharedPackage = ""
                     PlaySyncJob.refresh(applicationContext)
                     return Unit
@@ -876,7 +858,8 @@ class MainActivity : FlutterActivity() {
                 "sync" -> remote.syncParent(call.argument<String>("channel"))
                 "addChild" -> remote.addChild(string("name"), string("code"))
                 "import" -> remote.receiveRequest(string("token").trim())
-                "respond" -> remote.respond(string("channel"), string("id"), bool("approve"), call.argument("archiveKey"))
+                "respond" -> remote.respond(string("channel"), string("id"), bool("approve"),
+                    call.argument("archiveKey"), call.argument<Boolean>("archiveReceiver") == true)
                 "shareApproval" -> remote.shareApproval(string("channel"), string("from"), string("id"), bool("managed"), call.argument("archiveKey"))
                 "managedPlayStatus" -> remote.managedPlayStatus(string("channel"), string("id"))
                 "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
@@ -925,10 +908,6 @@ class MainActivity : FlutterActivity() {
                     "Cette demande doit être traitée sur le téléphone du parent."
                 }
                 installer.decide(id, bool("approve"))
-            }
-            "apkComboDownloads" -> {
-                check(policy.owner && !ManagedPlay.enabled(this) && (policy.guarded || !bool("active")))
-                ApkComboRequests.enable(applicationContext, bool("active"))
             }
             "autoUpdates" -> {
                 policy.setAutomaticUpdates(policy.automaticUpdates.next(bool("allowed")))

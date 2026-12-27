@@ -320,20 +320,8 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val ordinary = runCatching { open("request", token) }.getOrNull()
         val request = ordinary ?: open("managed-play-request", token)
         require(request.has("delivery") == (ordinary == null)) { invalid }
-        if (request.opt("apkOrigin") == "apkcombo" && request.opt("source") == "play") {
-            val name = request.optString("packageName")
-            require(!request.has("delivery") && !request.has("managedTarget") &&
-                request.opt("status") == "pending" && managedRequestId.matches(request.optString("id")) &&
-                PlayStore.eligibleForApkCombo(name) && request.opt("sha256") == PlayStore.downloadDigest(name) &&
-                request.optLong("size", -1) == 0L && request.opt("version") == "" &&
-                request.opt("signerSha256") == "" && request.optLong("createdAt", -1L) in 0L..8_640_000_000_000_000L) { invalid }
-            return JSONObject().put("source", "play").put("apkOrigin", "apkcombo")
-                .put("id", request.getString("id")).put("status", "pending").put("label", "APKCombo")
-                .put("packageName", name).put("sha256", PlayStore.downloadDigest(name))
-                .put("createdAt", request.getLong("createdAt")).put("size", 0).put("version", "").put("signerSha256", "")
-        }
         if (request.has("apkOrigin")) {
-            require(request.opt("apkOrigin") in setOf("fdroid", "apkcombo") && !request.has("source") &&
+            require(request.opt("apkOrigin") == "fdroid" && !request.has("source") &&
                 !request.has("delivery") && PlayStore.validPackage(request.optString("packageName")) &&
                 targetDigest.matches(request.optString("sha256")) &&
                 targetDigest.matches(request.optString("signerSha256")) &&
@@ -376,15 +364,17 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     }
 
     fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis(),
-               archiveKey: String? = null): String {
+               archiveKey: String? = null, archiveReceiver: Boolean = false): String {
+        require(!archiveReceiver || archiveKey != null && request.opt("source") == "play" &&
+            request.opt("sha256") == PlayStore.digest(request.optString("packageName"))) { invalid }
         require(!approve || request.optString("source") != "play" ||
             PlayStore.validPackage(request.optString("packageName"))) { "Application non identifiée." }
         val body = JSONObject().put("id", request.getString("id")).put("sha256", request.getString("sha256"))
             .put("approve", approve).put("issued", now)
         if (archiveKey != null) {
             require(approve && !request.has("delivery") && request.optString("source") != "appstore" &&
-                request.opt("apkOrigin") != "apkcombo" &&
                 targetDigest.matches(archiveKey) && validManagedPackage(request.getString("packageName")))
+            if (archiveReceiver) body.put("archiveReceiver", true)
             body.put("archiveKey", archiveKey).put("packageName", request.getString("packageName"))
                 .put("archiveSigner", request.optString("signerSha256"))
         }
@@ -415,6 +405,8 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val name = body.getString("packageName")
         val signer = body.optString("archiveSigner")
         val group = body.optString("groupStore")
+        require(!body.has("archiveReceiver") ||
+            body.opt("archiveReceiver") == true && signer.isEmpty() && group.isEmpty()) { invalid }
         require(body.opt("approve") == true && !body.has("managedTarget") && validManagedPackage(name) &&
             name !in GoogleSupervision.packages && managedRequestId.matches(body.getString("id")) &&
             targetDigest.matches(body.getString("archiveKey")) && targetDigest.matches(body.getString("sha256")) &&

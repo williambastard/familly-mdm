@@ -281,17 +281,6 @@ La [restriction Android sur les installations](https://developer.android.com/ref
 
 Familly rétablit le blocage dès l’ajout d’une application, au retour dans Familly, au verrouillage ou à l’expiration du délai. Les sources inconnues restent bloquées. Pendant ce délai, une autre installation peut démarrer. Familly tente de suspendre les autres nouvelles applications dès leur détection, avec les exceptions prévues pour les composants protégés. Cette suspension intervient après installation et Android peut la refuser. En cas d’arrêt brutal du service, l’alarme de secours peut être retardée. Vérifiez les avertissements dans l’espace parent.
 
-### Préparer un APK avec APKCombo
-
-Sur un Android géré par Familly, cette option suit la [première méthode de wikiHow](https://www.wikihow.com/Download-an-APK-File-from-the-Google-Play-Store). Elle passe par [APKCombo](https://apkcombo.com/fr/apk-downloader/), un service tiers destiné aux applications gratuites. Vérifiez que vous avez le droit de télécharger le fichier et respectez les [conditions du service](https://apkcombo.com/fr/terms). Mettez à jour Familly sur les deux appareils pour que le parent puisse lire ce type de demande.
-
-1. Partagez la fiche Google Play avec Familly ou touchez **Préparer un APK avec APKCombo** et collez le lien. Après confirmation, Familly copie le lien Google Play sans les paramètres de suivi et ouvre le site dans le navigateur.
-2. Collez le lien sur APKCombo, générez le lien de téléchargement et choisissez un APK complet compatible avec ce téléphone, de 200 Mio maximum. Ignorez les fichiers XAPK, les modules séparés et les installateurs proposés par le site.
-3. Revenez dans Familly et touchez **Choisir l’APK téléchargé**. Familly contrôle le nom du paquet, la signature et la compatibilité du fichier. La mention « Import via APKCombo » indique le parcours utilisé. Le navigateur et le sélecteur de fichiers ne permettent pas de certifier la provenance du fichier.
-4. Sur l’appareil parent, comparez le certificat SHA-256 à une empreinte publiée par l’éditeur ou déjà connue. En cas de doute, refusez. L’accord porte sur ce fichier précis et déclenche son installation automatique sur le téléphone géré. Chaque import par ce parcours exige un accord, même pour une mise à jour.
-
-Le relais transmet la demande et la décision chiffrées. Il ne reçoit aucun APK par ce parcours. L’original reste dans les téléchargements du navigateur. Les demandes Google Play classiques et Managed Google Play gardent leur fonctionnement habituel.
-
 ### Sauvegarde et réinstallation
 
 1. Mettez à jour le [relais](relay/README.md#archives-android), le téléphone parent et chaque Android géré par Familly. La sauvegarde s’active lors d’une nouvelle approbation à distance. Les accords précédents ne déclenchent aucun envoi.

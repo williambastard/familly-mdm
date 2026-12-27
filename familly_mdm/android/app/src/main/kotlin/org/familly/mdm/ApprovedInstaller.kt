@@ -38,10 +38,7 @@ class ApprovedInstaller(private val context: Context) {
         } else {
             val policy = FamilyPolicy(context)
             if (!policy.owner || !policy.enabled) return
-            check(policy.tryInstall {
-                check(policy.guarded) { "Protection des installations inactive." }
-                if (queue.acceptGroup(listing)) restore(listing.id, listing.name, policy)
-            }) { "Installation différée pendant l’utilisation de Google Play ou la configuration Google." }
+            queue.acceptGroup(listing)
         }
         // History can be cleared before the relay expires the decision.
         val edit = consumed.edit()
@@ -50,14 +47,6 @@ class ApprovedInstaller(private val context: Context) {
         check(edit.putLong(listing.id, listing.issued).commit())
         queue.list().firstOrNull { it["id"] == listing.id }?.let { row ->
             ChildNotice.decision(row)?.let { ChildAlerts.receive(context, listOf(it)) }
-        }
-    }
-
-    private fun restore(id: String, name: String, policy: FamilyPolicy, openPlay: Boolean = false) {
-        if (policy.restorePlayApp(name)) {
-            queue.transition(id, "approved", "installed", "Application disponible sur ce téléphone.")
-        } else if (openPlay && name !in GoogleSupervision.packages) {
-            ApprovedPlay.afterApproval(context, id)
         }
     }
 
@@ -90,13 +79,11 @@ class ApprovedInstaller(private val context: Context) {
         val request = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" }
             ?: error("Demande déjà traitée.")
         if (request["source"] == "play") {
-            // Validate and consume the exact listing before touching Android. A
-            // Play approval never authorizes an arbitrary downloaded APK.
+            // Grant only the listing. Only a tap in Familly may open Google Play.
             check(queue.transition(id, "pending", "approved",
-                "Ouvre Google Play et touche « Installer ».")) {
+                "Accord reçu. Choisis l’application dans Familly pour ouvrir Google Play.")) {
                 "Partagez la fiche Google Play avant de donner votre accord."
             }
-            restore(id, request["packageName"] as String, policy, openPlay = true)
             return
         }
         val apk = try {

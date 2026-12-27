@@ -56,11 +56,8 @@ class PlayAttemptService : AccessibilityService() {
             // The grant is opened before showing Play. A click is never an authorization.
             if (!policy.guarded) return@execute
             val message = try {
-                val combo = name.isNotEmpty() && ApkComboRequests.enabled(context)
-                if (combo && !PlayStore.eligibleForApkCombo(name)) return@execute
-                ApkQueue(context).submitPlay(name, apkCombo = combo)
+                ApkQueue(context).submitPlay(name)
                 if (name.isEmpty()) "Tentative enregistrée. Partage la fiche avec Familly MDM pour demander l’accord."
-                else if (combo) "Téléchargement APKCombo demandé au parent."
                 else "Demande Google Play enregistrée."
             } catch (_: IllegalArgumentException) {
                 return@execute // Same pending request. Never send a new push for each tap.

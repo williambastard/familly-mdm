@@ -333,7 +333,8 @@ internal class RemoteApprovals(private val context: Context) {
         return relay.managedPlayStatus(peer(channel), id, relay.server)
     }
 
-    fun respond(channel: String, id: String, approve: Boolean, archiveKey: String? = null): String? {
+    fun respond(channel: String, id: String, approve: Boolean, archiveKey: String? = null,
+                archiveReceiver: Boolean = false): String? {
         val key = "item:$channel:$id"
         val row = JSONObject(prefs.getString(key, null) ?: error("Demande inconnue."))
         check(row.getString("status") == "pending") { "Décision déjà enregistrée." }
@@ -346,7 +347,7 @@ internal class RemoteApprovals(private val context: Context) {
                 "La sauvegarde n’est plus disponible pour cet appareil. Actualisez les demandes."
             }
         }
-        val answer = link.answer(row, approve, archiveKey = archiveKey)
+        val answer = link.answer(row, approve, archiveKey = archiveKey, archiveReceiver = archiveReceiver)
         row.put("status", if (approve) "approved" else "denied")
             .put(if (managed) "managedAnswer" else "answer", answer)
         check(prefs.edit().putString(key, row.toString()).commit())

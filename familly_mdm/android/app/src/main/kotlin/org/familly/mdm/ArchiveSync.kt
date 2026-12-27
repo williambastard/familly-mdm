@@ -229,6 +229,7 @@ internal object ArchiveSync {
     fun manual(context: Context, id: String, auth: AdminAuth) {
         val row = checkNotNull(ApkQueue(context).list().firstOrNull { it["id"] == id })
         val name = row["packageName"] as String
+        check(row["source"] != "play") { "Utilise la fiche Google Play pour cette application." }
         check(current(context, name, id) != null && id == prefs(context).getString("app:$name", null) &&
             !prefs(context).contains("removed:$name") && ScreenTime.managed(context) && ScreenTime.allowedDuringTimeout(context) == null &&
             FamilyPolicy(context).guarded) { "Cette installation n’est pas disponible." }
@@ -310,7 +311,8 @@ internal object ArchiveSync {
             synchronized(grants) { forget(context, name, setOf(id)) }
             return
         }
-        val groupStore = grant.optString("groupStore")
+        val playReceiver = receivesPlayArchive(grant)
+        val groupStore = if (playReceiver) "play" else grant.optString("groupStore")
         fun allowed() = !p.contains("removed:$name") && p.getString("app:$name", null) == id && p.getString("server:$id", null) == server &&
             remote.linked && remote.local().channel == link.channel && remote.relay.configured &&
             remote.relay.server == server && policy.enabled && current(context, name, id) != null
@@ -378,8 +380,6 @@ internal object ArchiveSync {
             }
             p.edit().putLong("next:$id", now + delay).apply()
             message(context, id, if (groupStore.isNotEmpty()) "En attente de la sauvegarde du premier appareil."
-                else if (row["source"] == "play" && local == null)
-                    "Aucune sauvegarde disponible. Pour la première installation, touche « Installer » dans l’historique."
                 else "La sauvegarde commencera après l’installation.")
             return
         }
@@ -387,9 +387,12 @@ internal object ArchiveSync {
             message(context, id, "Sauvegarde à jour sur le relais.")
             return
         }
+        if (row["source"] == "play" && !playReceiver) {
+            message(context, id, if (local == null) "Installation manuelle dans Google Play."
+                else "Mise à jour à effectuer dans Google Play.")
+            return
+        }
         val update = local != null
-        // Two children can have matching pending requests of their own.
-        // Either can be the first to install and supply the approved files.
         val required = !update && !p.getBoolean("seen:$id", false)
         val automatic = required || update && policy.automaticUpdates.allowed
         val inFlight = p.getInt("session:$id", -1)

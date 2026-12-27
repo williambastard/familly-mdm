@@ -704,7 +704,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         );
       }
       if (method == 'answerExercise') notify(result as String);
-      if (method == 'requestPlay' && result == 'preparing') return;
       if (method == 'pick' && result == 'updating') {
         notify('Mise à jour lancée. Le résultat apparaîtra dans l’historique.');
       }
@@ -715,12 +714,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'requestPlay' && result == 'supervisionApproved') {
         notify(
           'Family Link est autorisé. Un parent peut terminer le téléchargement dans l’historique.',
-        );
-        return;
-      }
-      if (method == 'requestPlay' && result == 'alreadyUpdatable') {
-        notify(
-          'Cette application est déjà installée. Google Play peut la mettre à jour pendant la charge, écran éteint.',
         );
         return;
       }
@@ -975,7 +968,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         archiveRequest(item) &&
         item['platform'] != 'ios';
     final others = <String, String>{
-      if (eligible)
+      if (eligible && !play)
         for (final device in children)
           if (device['platform'] == 'android' &&
               device['managedPlay'] != true &&
@@ -983,7 +976,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               !peers.contains(device['channel']))
             device['channel'] as String: device['name'] as String,
     };
-    var archive = false;
+    final playBackup = eligible && play;
+    var archive = playBackup;
     final choice = await prompt(
       Prompt(
         !approve
@@ -995,21 +989,20 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             (managed > 0 && approve
                 ? "${item['packageName']}\n\nLe relais transmettra l’identifiant de l’application à Google. Sur les appareils inscrits, Managed Google Play téléchargera et installera l’application automatiquement. Aucun APK ne transitera par le relais. L’enfant ne pourra pas désinstaller l’application tant que la règle restera active."
                       "${managed < targets.length ? '\n\nSur les autres appareils, l’enfant pourra ouvrir la fiche et toucher « Installer » dans Google Play.' : ''}"
-                : apkComboRequest(item) && approve
-                ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nCe fichier a été sélectionné après ouverture d’APKCombo, un site tiers. Vérifiez l’empreinte du certificat auprès de l’éditeur. Votre accord lance l’installation de ce fichier sur le téléphone.\n\nCertificat SHA-256\n${item['signerSha256']}"
                 : fdroidRequest(item) && approve
-                ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nL’appareil a vérifié et préparé l’APK de F-Droid. Cette version peut différer de celle de Google Play. Votre accord lance automatiquement l’installation de ce fichier."
+                ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nLa demande contient un ancien APK provenant de F-Droid. Cette version peut différer de celle de Google Play. Votre accord lance automatiquement l’installation de ce fichier."
                 : appStore
                 ? "${item['label']} · App Store ${item['packageName']}\n\n"
                       "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
                 : play
                 ? "${item['label']}\n${item['packageName']}\n\n"
-                      "${approve ? 'Si un téléchargement est nécessaire, Familly ouvrira la fiche sur l’appareil de l’enfant. Il lui restera à toucher « Installer ». Android autorise temporairement les installations depuis les boutiques pendant cinq minutes maximum. Familly tente de suspendre les autres nouvelles applications.' : 'La demande sera clôturée sans installation.'}"
+                      "${approve ? 'L’enfant choisira « Installer » ou « Mettre à jour » dans Familly sur ${item['child'] ?? 'ce téléphone'}, puis confirmera dans Google Play. À l’ouverture, les installations depuis les boutiques seront possibles pendant cinq minutes au maximum.' : 'La demande sera clôturée sans installation.'}"
                 : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
                       '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}'),
         const [],
         option: eligible
             ? ArchiveOption(
+                play: playBackup,
                 onChanged: (enabled) => archive = enabled,
                 devices: [
                   for (final target in targets) target.toString(),
@@ -1028,7 +1021,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     String? archiveKey;
     if (archive && eligible) {
       // Play and independently signed APKs can use the same package name.
-      final origin = play ? 'play' : "apk/${item['signerSha256']}";
+      // Never reuse another child's server slot for the same Play package.
+      final group = roster?.assignments[sourceChannel] ?? sourceChannel;
+      final origin = play ? 'play/$group' : "apk/${item['signerSha256']}";
       final scope = "$origin/${item['packageName']}";
       try {
         final account = family;
@@ -1078,6 +1073,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
     }
     if (grouped ||
+        (playBackup && archive && roster != null) ||
         recipients.isNotEmpty ||
         direct.length > 1 ||
         failed.isNotEmpty) {
@@ -1096,12 +1092,25 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         RowData? approved;
         for (final request in direct) {
           if (!active(started) || !admin) return;
+          // A failed primary approval cannot authorize other devices to
+          // fetch a previous copy. Each direct decision keeps its own ID.
+          if (play &&
+              archiveKey != null &&
+              request != item &&
+              approved == null) {
+            failed.add(request['child'].toString());
+            continue;
+          }
           try {
             await channel.invokeMethod<Object?>('respond', {
               'channel': request['channel'],
               'id': request['id'],
               'approve': approve,
               'archiveKey': ?archiveKey,
+              if (play &&
+                  archiveKey != null &&
+                  request['channel'] != sourceChannel)
+                'archiveReceiver': true,
             });
             if (approve) approved ??= request;
           } on PlatformException {
@@ -1538,7 +1547,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'Demander sur Google Play',
         managedPlay
             ? 'Dans le Play Store, ouvre la fiche de l’application, puis choisis Partager et copie le lien.'
-            : 'Colle le lien de la fiche du Play Store. Dès que ton parent accepte, la fiche s’ouvre et tu peux toucher « Installer ».',
+            : 'Colle le lien de la fiche du Play Store. Après l’accord, touche « Installer » ou « Mettre à jour » dans Familly.',
         const ['Lien de la fiche Google Play'],
         allowPaste: true,
         action: managedPlay ? 'Continuer' : 'Demander',
@@ -1549,70 +1558,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> openApkCombo([String? name]) async {
-    final started = epoch;
-    final values = await prompt(
-      Prompt(
-        'Préparer un APK avec APKCombo',
-        '${name ?? 'Colle le lien Google Play d’une application gratuite.'}\n\n'
-            'Familly copiera le lien de la fiche. Colle-le sur APKCombo, un site tiers, puis génère le lien de téléchargement. Aucun compte Google n’est nécessaire.\n\n'
-            'Choisis un APK complet de 200 Mio maximum. Reviens ici pour le faire vérifier par ton parent.',
-        name == null ? const ['Lien de la fiche Google Play'] : const [],
-        allowPaste: true,
-        action: 'Copier le lien et ouvrir APKCombo',
-      ),
-    );
-    if (values == null ||
-        !active(started) ||
-        !childHome ||
-        !guarded ||
-        managedPlay ||
-        timedOut) {
-      return;
-    }
-    await execute('openApkCombo', {
-      'link': name == null
-          ? values.first
-          : 'https://play.google.com/store/apps/details?id=$name',
-    });
-  }
-
-  Widget apkComboImport(String name) => Panel(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text(
-            'Import via APKCombo',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          Text(name),
-          space,
-          const Text(
-            'Choisis le fichier .apk dans Téléchargements. Les fichiers XAPK et les APK fractionnés sont incompatibles. Ton parent devra approuver ce fichier avant son installation.',
-          ),
-          space,
-          FilledButton.icon(
-            onPressed: () =>
-                execute('pick', {'packageName': name, 'apkCombo': true}),
-            icon: const Icon(Icons.file_open_rounded),
-            label: const Text('Choisir l’APK téléchargé'),
-          ),
-          TextButton(
-            onPressed: () => openApkCombo(name),
-            child: const Text('Rouvrir APKCombo'),
-          ),
-          TextButton(
-            onPressed: () => execute('dismissPlay'),
-            child: const Text('Annuler'),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Future<void> submitPlay(String link, {bool fdroid = false}) async {
+  Future<void> submitPlay(String link) async {
     final managed = managedPlay;
     if (managed) {
       final started = epoch;
@@ -1631,7 +1577,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     await execute('requestPlay', {
       'link': link,
       if (managed) 'managedConsent': true,
-      if (!managed && fdroid) 'prepareApk': true,
     });
   }
 
@@ -1653,7 +1598,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               const Prompt(
                 'Signaler les tentatives Google Play',
                 'Le service d’accessibilité de Familly MDM lit les libellés des clics du Play Store pour repérer « Installer ». Il enregistre la tentative et, si disponible, l’identifiant de l’application. Le relais transmet la demande chiffrée au parent associé. Le service ne lit pas les fenêtres et ne clique pas à votre place.\n\n'
-                    'Si vous acceptez une demande identifiée, Familly ouvre la fiche correspondante dans Google Play. L’enfant doit alors toucher « Installer ».\n\n'
+                    'Après votre accord, l’enfant doit ouvrir la fiche depuis Familly et confirmer dans Google Play.\n\n'
                     'Pour accepter, activez « Familly MDM · Demandes Play Store » dans les réglages Android. Vous pourrez désactiver le service au même endroit.',
                 [],
                 action: 'Accepter et continuer',
@@ -1684,7 +1629,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         );
       }
       if (status != 'withdrawn' &&
-          (item['playAction'] == 'open' || item['playAction'] == 'check')) {
+          const {'open', 'update', 'check'}.contains(item['playAction'])) {
         return () => execute('openApprovedPlay', {'id': item['id']});
       }
       return null;
@@ -1709,7 +1654,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   VoidCallback? archiveAction(RowData item) {
-    if (parent || ios || !guarded || managedPlayRequest(item)) return null;
+    if (parent || ios || !guarded || item['source'] == 'play') return null;
     if (item['archiveAction'] == 'pick' && item['source'] == null) {
       return () => execute('pick', {'packageName': item['packageName']});
     }
@@ -1992,7 +1937,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       parent && online ? roster?.assignments ?? {} : {},
       roster?.platforms ?? {},
     );
-    final history = requests.where((r) => requestStatus(r) != 'pending');
+    final ready = [
+      if (childHome && !timedOut && guarded)
+        for (final item in requests)
+          if (item['source'] == 'play' &&
+              !managedPlayRequest(item) &&
+              const {'approved', 'installed'}.contains(requestStatus(item)) &&
+              const {'open', 'update'}.contains(item['playAction']))
+            item,
+    ];
+    final history = requests.where(
+      (r) => requestStatus(r) != 'pending' && !ready.contains(r),
+    );
     final canImport = parent ? children.isNotEmpty : linked && !managedPlay;
     return [
       if (screenInvite case final String id)
@@ -2036,6 +1992,15 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         space,
       ],
       if (time != null) RemainingTime(time!, paused: admin, guarded: guarded),
+      if (ready.isNotEmpty) ...[
+        const SectionTitle('Applications autorisées'),
+        for (final item in ready)
+          AppRequest(
+            item,
+            key: ValueKey(item['id']),
+            openPlay: playListing(item),
+          ),
+      ],
       if (childHome && notices.isNotEmpty) noticeHistory,
       if (childHome &&
           linked &&
@@ -2130,16 +2095,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
           space,
         ],
-        if (state?['fdroid']
-            case {'name': final String name, 'phase': final String phase}
-            when guarded)
-          fdroidProgress(name, phase),
         if (guarded || managedPlay) ...[
-          if (state?['apkCombo'] case final String name
-              when name.isNotEmpty && !managedPlay)
-            apkComboImport(name)
-          else if (state?['playShare'] case final String name
-              when name.isNotEmpty)
+          if (state?['playShare'] case final String name when name.isNotEmpty)
             Panel(
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -2153,7 +2110,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     Text(name),
                     if (!managedPlay)
                       const Text(
-                        'Quand ton parent accepte, le Play Store s’ouvre. Tu as cinq minutes pour toucher « Installer ».',
+                        'Après l’accord, touche « Installer » ou « Mettre à jour » dans Familly, puis confirme dans Google Play.',
                       ),
                     space,
                     FilledButton(
@@ -2162,26 +2119,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       ),
                       child: const Text('Demander cette application'),
                     ),
-                    if (!managedPlay)
-                      OutlinedButton(
-                        onPressed: () => execute('pick', {'packageName': name}),
-                        child: const Text(
-                          'Choisir son APK pour l’installation automatique',
-                        ),
-                      ),
-                    if (!managedPlay)
-                      TextButton(
-                        onPressed: () => openApkCombo(name),
-                        child: const Text('Préparer un APK avec APKCombo'),
-                      ),
-                    if (!managedPlay)
-                      TextButton(
-                        onPressed: () => submitPlay(
-                          'https://play.google.com/store/apps/details?id=$name',
-                          fdroid: true,
-                        ),
-                        child: const Text('Télécharger un APK depuis F-Droid'),
-                      ),
                     TextButton(
                       onPressed: () => execute('dismissPlay'),
                       child: const Text('Annuler'),
@@ -2190,7 +2127,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ),
               ),
             )
-          else ...[
+          else
             KidTile(
               title: 'Demander sur Google Play',
               icon: Icons.shop_rounded,
@@ -2198,14 +2135,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               onTap: requestPlay,
               detail: 'Partage la fiche ou colle son lien.',
             ),
-            if (!managedPlay)
-              TextButton(
-                onPressed: () => openApkCombo(),
-                child: const Text('Préparer un APK avec APKCombo'),
-              ),
-          ],
         ],
-        if (!managedPlay && (state?['apkCombo'] ?? '') == '')
+        if (!managedPlay)
           KidTile(
             title: 'Demander une application',
             icon: Icons.extension_rounded,
@@ -2297,60 +2228,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     unread: notices.where((item) => item['read'] != true).length,
     onTap: () => showNotices(history: true),
   );
-
-  Widget fdroidProgress(String name, String phase) {
-    final link = 'https://play.google.com/store/apps/details?id=$name';
-    final details = state!['fdroid'] as RowData;
-    final bytes = int.tryParse(details['bytes'] as String? ?? '') ?? 0;
-    final size = (bytes / (1024 * 1024)).ceil();
-    return Panel(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            if (phase == 'error') ...[
-              Text(details['error'] as String),
-              space,
-              FilledButton(
-                onPressed: () => submitPlay(link, fdroid: true),
-                child: const Text('Réessayer'),
-              ),
-              OutlinedButton(
-                onPressed: () => execute('pick', {'packageName': name}),
-                child: const Text('Choisir un APK de l’éditeur'),
-              ),
-              TextButton(
-                onPressed: () => execute('requestPlay', {'link': link}),
-                child: const Text('Demander seulement l’accord Google Play'),
-              ),
-              const Text(
-                'Après l’accord, touche « Installer » dans Google Play.',
-              ),
-            ] else ...[
-              Text(
-                phase == 'download'
-                    ? 'Téléchargement et vérification de la version F-Droid ($size Mio)…'
-                    : 'Recherche dans le catalogue signé de F-Droid…',
-              ),
-              space,
-              const LinearProgressIndicator(),
-              space,
-              const Text(
-                'La demande sera prête après vérification. Seul ton parent peut autoriser l’installation.',
-              ),
-            ],
-            TextButton(
-              onPressed: () => execute('dismissPlay', {'packageName': name}),
-              child: Text(phase == 'error' ? 'Fermer' : 'Annuler'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 
   Widget pendingCard(List<RowData> batch) {
     final item = batch.first;

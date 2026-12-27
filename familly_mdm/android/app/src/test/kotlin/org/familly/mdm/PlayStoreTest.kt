@@ -13,33 +13,37 @@ class PlayStoreTest {
     private val child = FamilyLink.generate()
     private val parent = FamilyLink.parse(child.code)
 
-    @Test fun apkComboUsesOnlyTheListingAndExcludesProtectedPackages() {
-        assertEquals(name, PlayStore.apkComboPackage("Dessin\n$link&referrer=other"))
-        for (invalid in listOf(
-            "https://example.com/app.apk", "$link&id=org.other.app", "https://apkcombo.com/?id=$name",
-            *listOf(PlayStore.STORE, "org.familly.mdm", "org.familly.mdm.parent",
-                "com.google.android.apps.work.clouddpc", GoogleSupervision.SERVICES,
-                GoogleSupervision.HELPER, GoogleSupervision.SYSTEM).map { link.replace(name, it) }.toTypedArray()
-        )) assertNull(invalid, PlayStore.apkComboPackage(invalid))
+    @Test fun manualInstallAndUpdateUsePlayEvenWithANewerArchive() {
+        assertEquals("open", playListingAction(null, null, false, false))
+        assertEquals("open", playListingAction(null, 42L, true, false))
+        assertEquals("update", playListingAction(41L, 42L, true, false))
+        assertEquals("check", playListingAction(42L, 42L, true, false))
+        assertEquals("check", playListingAction(42L, null, true, false))
+        assertNull(playListingAction(41L, 42L, false, false))
+        assertEquals("renew", playListingAction(41L, 42L, true, true))
+        assertEquals("renew", playListingAction(null, 42L, true, true))
     }
 
-    @Test fun apkComboBindsConsentToOneFileAndNeverToAnArchiveOrListing() {
-        val metadata = mapOf("packageName" to name, "label" to "Dessin", "version" to "1",
-            "signerSha256" to "1".repeat(64), "apkOrigin" to "apkcombo")
-        val id = store.submit({ "file".byteInputStream() }, name) { metadata }
+    @Test fun onlyTheOtherDevicesReceiveAnAutomaticPlayBackup() {
+        val key = "a".repeat(64)
+        store.submitPlay(name)
         val row = store.list().single()
         val request = parent.readRequest(child.request(row))
-        assertEquals("apkcombo", request.getString("apkOrigin"))
-        val approval = parent.answer(request, true)
-        assertEquals(id to true, child.readAnswer(approval, listOf(row)))
+        val answer = parent.answer(request, true, archiveKey = key)
+        assertFalse(receivesPlayArchive(child.archiveGrant(answer)))
+        assertEquals(row["id"] to true, child.readAnswer(answer, listOf(row)))
+        val tablet = FamilyLink.generate()
+        val extra = GroupListing.fromApproval(request.put("status", "approved").put("sent", true), false, null)
+        assertTrue(receivesPlayArchive(tablet.archiveGrant(tablet.groupAnswer(extra, key))))
+        val direct = parent.answer(request, true, archiveKey = key, archiveReceiver = true)
+        assertTrue(receivesPlayArchive(child.archiveGrant(direct)))
+        assertThrows(IllegalArgumentException::class.java) { child.readGroupPlay(direct, null) }
+        assertThrows(IllegalArgumentException::class.java) { parent.answer(request, true, archiveReceiver = true) }
         assertThrows(IllegalArgumentException::class.java) {
-            parent.answer(request, true, archiveKey = "2".repeat(64))
+            parent.answer(request, false, archiveKey = key, archiveReceiver = true)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            child.readAnswer(approval, listOf(row + ("sha256" to PlayStore.digest(name))))
-        }
-        for (change in listOf("source" to "play", "apkOrigin" to "unknown", "signerSha256" to "")) {
-            assertThrows(IllegalArgumentException::class.java) { parent.readRequest(child.request(row + change)) }
+            parent.answer(request.put("source", "apk"), true, archiveKey = key, archiveReceiver = true)
         }
     }
 

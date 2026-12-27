@@ -309,36 +309,6 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
-    /** Restore only an existing system/Play package. Never open an interactive
-     * install window or remove a parent's suspension for a remote decision. */
-    @Suppress("DEPRECATION")
-    internal fun restorePlayApp(name: String): Boolean = synchronized(FamilyPolicy::class.java) {
-        require(PlayStore.validPackage(name))
-        if (!guarded) return@synchronized false
-        try {
-            val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-            if (app.flags and ApplicationInfo.FLAG_SYSTEM == 0 &&
-                pm.getInstallerPackageName(name) != PlayStore.STORE) return@synchronized false
-            val cleanup = InitialCleanup(context)
-            if (cleanup.wasHidden(name) && dpm.isApplicationHidden(admin, name)) {
-                if (!dpm.setApplicationHidden(admin, name, false)) return@synchronized false
-            } else if (app.flags and ApplicationInfo.FLAG_INSTALLED == 0) {
-                val restored = withInstallPermission { dpm.installExistingPackage(admin, name) }
-                if (!restored) return@synchronized false
-            }
-            val installed = pm.getApplicationInfo(name, 0)
-            val available = installed.enabled && installed.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
-                !dpm.isApplicationHidden(admin, name)
-            if (available) cleanup.markRestored(name)
-            available
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
-        } catch (e: RuntimeException) {
-            if (!guarded) throw e
-            false
-        }
-    }
-
     // Called with the ID and package of the same freshly revalidated approval.
     internal fun openApprovedPlay(id: String, name: String, expiresAt: Long, launch: () -> Unit) =
         synchronized(FamilyPolicy::class.java) {
