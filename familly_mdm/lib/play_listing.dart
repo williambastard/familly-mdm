@@ -115,3 +115,168 @@ class _PlayListingPageState extends State<PlayListingPage> {
     ),
   );
 }
+
+bool _playPage(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.host == 'play.google.com' &&
+    uri.userInfo.isEmpty &&
+    uri.port == 443 &&
+    (uri.path == '/store/search' ||
+        uri.path == '/store/apps' ||
+        uri.path == '/store/games' ||
+        uri.path.startsWith('/store/apps/'));
+
+String? playPackage(String? url) {
+  final uri = Uri.tryParse(url ?? '');
+  if (uri == null || !_playPage(uri) || uri.path != '/store/apps/details') {
+    return null;
+  }
+  final ids = uri.queryParametersAll['id'];
+  if (ids == null || ids.length != 1) return null;
+  final name = ids.single;
+  if (name.length > 255 ||
+      name == 'org.familly.mdm' ||
+      !RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
+          .hasMatch(name)) {
+    return null;
+  }
+  return name;
+}
+
+/// Keep the request button outside the website. A page can never send a
+/// decision or request by itself, even when it changes the URL in place.
+class PlayPickerPage extends StatefulWidget {
+  const PlayPickerPage({super.key});
+
+  @override
+  State<PlayPickerPage> createState() => _PlayPickerPageState();
+}
+
+class _PlayPickerPageState extends State<PlayPickerPage> {
+  late final WebViewController controller;
+  String? selected;
+  bool failed = false;
+  bool loading = true;
+  Uri lastSearch = Uri.https('play.google.com', '/store/apps', {'hl': 'fr'});
+
+  @override
+  void initState() {
+    super.initState();
+    controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            final uri = Uri.tryParse(request.url);
+            return uri != null && _playPage(uri)
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
+          },
+          onPageStarted: (_) {
+            if (mounted)
+              setState(() {
+                selected = null;
+                loading = true;
+                failed = false;
+              });
+          },
+          onUrlChange: (change) {
+            if (mounted && !loading && !failed) {
+              setState(() => selected = playPackage(change.url));
+            }
+          },
+          onPageFinished: (url) {
+            if (mounted && !failed)
+              setState(() {
+                loading = false;
+                selected = playPackage(url);
+              });
+          },
+          onWebResourceError: (error) {
+            if (mounted && error.isForMainFrame == true)
+              setState(() {
+                selected = null;
+                failed = true;
+                loading = false;
+              });
+          },
+        ),
+      )
+      ..loadRequest(lastSearch);
+  }
+
+  void search(String text) {
+    final query = text.trim();
+    if (query.isEmpty) return;
+    lastSearch = Uri.https('play.google.com', '/store/search', {
+      'q': query,
+      'c': 'apps',
+      'hl': 'fr',
+    });
+    setState(() => selected = null);
+    controller.loadRequest(lastSearch);
+  }
+
+  Future<void> choose(String name) async {
+    final current = playPackage(await controller.currentUrl());
+    if (!mounted || selected != name || current != name || loading || failed)
+      return;
+    Navigator.of(context).pop(name);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Demander sur Google Play')),
+    body: SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: TextField(
+              textInputAction: TextInputAction.search,
+              onSubmitted: search,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                labelText: 'Rechercher une application',
+              ),
+            ),
+          ),
+          if (loading) const LinearProgressIndicator(),
+          Expanded(
+            child: failed
+                ? Center(
+                    child: TextButton.icon(
+                      onPressed: () => controller.loadRequest(lastSearch),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Réessayer de charger Google Play'),
+                    ),
+                  )
+                : WebViewWidget(controller: controller),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: selected == null
+                ? const Text('Ouvre la fiche de l’appli que tu veux demander.')
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        selected!,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 8),
+                      FilledButton.icon(
+                        icon: const Icon(Icons.send_rounded),
+                        onPressed: () => choose(selected!),
+                        label: const Text('Demander à mon parent'),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    ),
+  );
+}

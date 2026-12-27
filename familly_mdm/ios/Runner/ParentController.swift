@@ -373,10 +373,6 @@ final class ParentController {
       } else {
         guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
         id = try string("id")
-        if approve && !next.data.inbox.requests.contains(where: {
-          $0["channel"] as? String == channel && $0["id"] as? String == id &&
-          ["play", "appstore"].contains($0["source"] as? String ?? "")
-        }) { throw ParentError("Demandez une fiche de la boutique.") }
         answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
       }
       let managed = try next.data.inbox.managedPlayApproval(channel: channel, id: id, answer: answer)

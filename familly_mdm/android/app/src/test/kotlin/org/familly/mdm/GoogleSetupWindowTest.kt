@@ -54,37 +54,20 @@ class GoogleSetupWindowTest {
         assertEquals(2, installs)
     }
 
-    @Test fun deferredAnswersRemainPendingAndRetryExactlyOnceWhileDenialsApplyImmediately() {
-        val store = ApkStore(folder.root)
+    @Test fun playAnswersDoNotStartAnInstallationDuringAccountSetup() {
+        val store = PlayRequests(folder.root)
         val link = FamilyLink.generate()
-        val apk = store.submit({ "abc".byteInputStream() }) { mapOf("packageName" to "org.example.apk") }
         store.submitPlay("org.example.play")
-        val play = store.list().first()["id"] as String
         store.submitPlay("org.example.other")
-        val other = store.list().first()["id"] as String
-        val answers = store.list().reversed().map {
-            link.answer(link.readRequest(link.request(it)), it["id"] != other)
+        val answers = store.list().map {
+            link.answer(link.readRequest(link.request(it)), it["packageName"] == "org.example.play")
         }
-        var google = true
-        val gate = InstallationGate { google }
-        val installed = mutableListOf<String>()
-        fun sync() = applyDecisions(link, answers, store.list()) { id, allowed ->
-            if (!allowed) {
-                assertTrue(store.transition(id, "pending", "denied"))
-            } else {
-                check(gate.tryInstall {
-                    installed.add(id)
-                    assertTrue(store.transition(id, "pending", if (id == apk) "installing" else "approved"))
-                })
+        repeat(2) {
+            applyDecisions(link, answers, store.list()) { id, allowed ->
+                assertTrue(store.transition(id, "pending", if (allowed) "approved" else "denied"))
             }
         }
-        repeat(2) { assertThrows(IllegalStateException::class.java) { sync() } }
-        assertTrue(installed.isEmpty())
-        assertEquals(listOf("denied", "pending", "pending"), store.list().map { it["status"] })
-        assertEquals("abc", store.verifiedFile(apk).readText())
-        google = false
-        repeat(2) { sync() }
-        assertEquals(listOf(apk, play), installed)
-        assertEquals(listOf("denied", "approved", "installing"), store.list().map { it["status"] })
+        assertEquals(listOf("denied", "approved"), store.list().map { it["status"] })
+        assertTrue(store.list().none { it.containsKey("playUntil") })
     }
 }

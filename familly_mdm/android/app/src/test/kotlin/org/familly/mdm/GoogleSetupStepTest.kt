@@ -14,13 +14,12 @@ class GoogleSetupStepTest {
         }
     }
 
-    @Test fun onlyRestoreAnUninstalledSystemStore() {
+    @Test fun onlyRestoreASystemStore() {
         val installed = ApplicationInfo.FLAG_INSTALLED
         for (flags in listOf(ApplicationInfo.FLAG_SYSTEM, ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) {
-            assertTrue(GoogleSupervision.storeNeedsRestore(flags))
-            assertFalse(GoogleSupervision.storeNeedsRestore(flags or installed))
+            assertTrue(GoogleSupervision.system(flags))
         }
-        assertFalse(GoogleSupervision.storeNeedsRestore(0))
-        assertFalse(GoogleSupervision.storeNeedsRestore(installed))
+        assertFalse(GoogleSupervision.system(0))
+        assertFalse(GoogleSupervision.system(installed))
     }
 }

@@ -27,42 +27,31 @@ class GroupListingTest {
     @Test fun acceptsExactlyOnceWithNoLocalRequestAndNeverCreatesAnOutgoingRequest() {
         val listing = GroupListing.fromApproval(original, false, null)
         val token = tablet.groupAnswer(listing)
-        val store = ApkStore(folder.root)
+        val store = PlayRequests(folder.root)
         assertThrows(IllegalArgumentException::class.java) { source.readGroupPlay(token, null) }
         assertThrows(IllegalArgumentException::class.java) {
             tablet.readGroupPlay(token, null, listing.issued + 7 * ChildNotice.DAY + 1)
         }
         val received = tablet.readGroupPlay(token, null)
         assertTrue(store.acceptGroup(received))
-        assertFalse(ApkStore(folder.root).acceptGroup(received))
+        assertFalse(PlayRequests(folder.root).acceptGroup(received))
         val row = store.list().single()
         assertEquals("approved", row["status"])
         assertEquals(name, row["packageName"])
         assertEquals("play", row["source"])
-        assertTrue(store.markPlayInstalled(name))
+        assertTrue(store.transition(listing.id, "approved", "installed"))
         assertFalse(store.acceptGroup(received))
         assertEquals("installed", store.list().single()["status"])
     }
 
-    @Test fun neverUsesAnOrdinaryDecisionAsAGroupOrderOrApprovesAnApk() {
+    @Test fun secondaryGrantCannotReplaceANewerRequestOrActAsAnOrdinaryAnswer() {
         val listing = GroupListing.fromApproval(original, false, null)
         val ordinary = tablet.answer(original.put("id", listing.id), true)
         assertThrows(IllegalArgumentException::class.java) { tablet.readGroupPlay(ordinary, null) }
-        val store = ApkStore(folder.root)
-        store.submit({ "apk".byteInputStream() }) { mapOf("packageName" to name) }
-        store.acceptGroup(listing)
-        assertEquals("pending", store.list().last()["status"])
-        assertTrue(store.verifiedFile(store.list().last()["id"] as String).exists())
-    }
-
-    @Test fun managedPlayNeverGrantsApkArchiveAccess() {
-        val listing = GroupListing.fromApproval(original, false, "a".repeat(64))
-        val direct = JSONObject(listing.row())
-        val key = "b".repeat(64)
-        assertThrows(IllegalArgumentException::class.java) {
-            tablet.answer(direct, true, archiveKey = key)
-        }
-        assertThrows(IllegalArgumentException::class.java) { tablet.groupAnswer(listing, key) }
+        val store = PlayRequests(folder.root)
+        store.submitPlay(name)
+        assertFalse(store.acceptGroup(listing))
+        assertEquals("pending", store.list().single()["status"])
     }
 
     @Test fun managedApprovalIsBoundToTheTabletsPolicyAndRequiresADistinctProof() {
@@ -80,7 +69,7 @@ class GroupListingTest {
         val (issued, proof) = tablet.managedPlayProof(listing.id, target, name, answer)
         assertEquals(listing.issued, issued)
         assertEquals(64, proof.length)
-        val store = ApkStore(folder.root)
+        val store = PlayRequests(folder.root)
         store.acceptGroup(listing)
         assertEquals(target, store.list().single()["managedTarget"])
         assertEquals(FamilyLink.MANAGED_PLAY, store.list().single()["delivery"])

@@ -375,12 +375,7 @@ class _EntryFormState extends State<EntryForm> {
         error = null;
         obscure = true;
       });
-      widget.onSubmit(
-        value,
-        asParent,
-        cleanup,
-        createFamily: createFamily,
-      );
+      widget.onSubmit(value, asParent, cleanup, createFamily: createFamily);
     }
   }
 

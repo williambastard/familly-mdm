@@ -7,44 +7,41 @@ import org.junit.rules.TemporaryFolder
 
 class PlayStoreTest {
     @get:Rule val folder = TemporaryFolder()
-    private val store by lazy { ApkStore(folder.root) }
+    private val store by lazy { PlayRequests(folder.root) }
     private val name = "org.example.dessin"
     private val link = "https://play.google.com/store/apps/details?id=$name"
     private val child = FamilyLink.generate()
     private val parent = FamilyLink.parse(child.code)
 
-    @Test fun manualInstallAndUpdateUsePlayEvenWithANewerArchive() {
-        assertEquals("open", playListingAction(null, null, false, false))
-        assertEquals("open", playListingAction(null, 42L, true, false))
-        assertEquals("update", playListingAction(41L, 42L, true, false))
-        assertEquals("check", playListingAction(42L, 42L, true, false))
-        assertEquals("check", playListingAction(42L, null, true, false))
-        assertNull(playListingAction(41L, 42L, false, false))
-        assertEquals("renew", playListingAction(41L, 42L, true, true))
-        assertEquals("renew", playListingAction(null, 42L, true, true))
+    @Test fun onlyTheMissingApprovedAppIsReadyToInstall() {
+        assertEquals("open", playListingAction(false, false, false))
+        assertEquals("check", playListingAction(true, true, false))
+        assertNull(playListingAction(true, false, false))
+        assertEquals("renew", playListingAction(false, true, true))
+        assertNull(playListingAction(true, true, true))
     }
 
-    @Test fun onlyTheOtherDevicesReceiveAnAutomaticPlayBackup() {
-        val key = "a".repeat(64)
+    @Test fun bothDevicesGetIndependentManualApprovalsForTheSameListing() {
         store.submitPlay(name)
         val row = store.list().single()
         val request = parent.readRequest(child.request(row))
-        val answer = parent.answer(request, true, archiveKey = key)
-        assertFalse(receivesPlayArchive(child.archiveGrant(answer)))
-        assertEquals(row["id"] to true, child.readAnswer(answer, listOf(row)))
+        val answer = parent.answer(request, true)
+        val (id, allowed) = child.readAnswer(answer, listOf(row))
+        assertTrue(allowed && store.transition(id, "pending", "approved"))
         val tablet = FamilyLink.generate()
         val extra = GroupListing.fromApproval(request.put("status", "approved").put("sent", true), false, null)
-        assertTrue(receivesPlayArchive(tablet.archiveGrant(tablet.groupAnswer(extra, key))))
-        val direct = parent.answer(request, true, archiveKey = key, archiveReceiver = true)
-        assertTrue(receivesPlayArchive(child.archiveGrant(direct)))
-        assertThrows(IllegalArgumentException::class.java) { child.readGroupPlay(direct, null) }
-        assertThrows(IllegalArgumentException::class.java) { parent.answer(request, true, archiveReceiver = true) }
-        assertThrows(IllegalArgumentException::class.java) {
-            parent.answer(request, false, archiveKey = key, archiveReceiver = true)
+        val peer = PlayRequests(folder.newFolder("tablet"))
+        assertTrue(peer.acceptGroup(tablet.readGroupPlay(tablet.groupAnswer(extra), null)))
+        for (queue in listOf(store, peer)) {
+            val item = queue.list().single()
+            assertEquals("approved", item["status"])
+            assertEquals(name, item["packageName"])
+            assertNull(item["playUntil"])
         }
-        assertThrows(IllegalArgumentException::class.java) {
-            parent.answer(request.put("source", "apk"), true, archiveKey = key, archiveReceiver = true)
-        }
+        store.startPlayWindow(id, "1:123", "missing")
+        assertNull(peer.list().single()["playUntil"])
+        peer.startPlayWindow(extra.id, "2:456", "missing")
+        assertEquals("1:123", store.list().single()["playUntil"])
     }
 
     @Test fun onlyCanonicalPlayLinksIdentifyAnApp() {
@@ -67,24 +64,18 @@ class PlayStoreTest {
         assertEquals(name, PlayStore.clickedPackage(PlayStore.STORE, listOf("INSTALL", link)))
         val unknown = requireNotNull(PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", "Dessin")))
         assertEquals("", unknown)
-        store.submitPlay(unknown)
-        val row = store.list().single()
-        val id = row["id"] as String
-        val request = parent.readRequest(child.request(row))
-        assertThrows(IllegalArgumentException::class.java) { parent.answer(request, true) }
-        assertFalse(store.transition(id, "pending", "approved"))
-        assertEquals(id to false, child.readAnswer(parent.answer(request, false), listOf(row)))
-        assertTrue(store.transition(id, "pending", "denied"))
+        assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", link, link + "2")))
+        assertThrows(IllegalArgumentException::class.java) { store.submitPlay(unknown) }
+        assertTrue(store.list().isEmpty())
     }
 
     @Test fun decisionsBindTheExactListingAndNeverBecomeAnApkInstall() {
         store.submitPlay(name)
-        val row = ApkStore(folder.root).list().single()
+        val row = PlayRequests(folder.root).list().single()
         val id = row["id"] as String
         assertEquals(0L, row["size"])
         assertEquals("play", row["source"])
         assertTrue(folder.root.listFiles()!!.none { it.extension == "apk" })
-        assertThrows(IllegalStateException::class.java) { store.verifiedFile(id) }
         assertFalse(store.transition(id, "pending", "installing"))
         assertThrows(IllegalArgumentException::class.java) { store.submitPlay(name) }
         assertThrows(IllegalArgumentException::class.java) {
@@ -100,13 +91,4 @@ class PlayStoreTest {
         assertEquals("pending", store.list().single()["status"])
     }
 
-    @Test fun sharesTheSameQueueLimitsWithApks() {
-        store.submit({ "abc".byteInputStream() }) { mapOf("packageName" to name) }
-        val id = store.list().single()["id"] as String
-        assertFalse(store.transition(id, "pending", "approved"))
-        assertThrows(IllegalArgumentException::class.java) { store.submitPlay(name) }
-        repeat(7) { store.submitPlay("$name$it") }
-        assertThrows(IllegalStateException::class.java) { store.submitPlay("com.example.extra") }
-        assertTrue(store.verifiedFile(id).isFile)
-    }
 }

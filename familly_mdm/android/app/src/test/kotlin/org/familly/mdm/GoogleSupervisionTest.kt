@@ -8,7 +8,7 @@ import org.junit.rules.TemporaryFolder
 
 class GoogleSupervisionTest {
     @get:Rule val folder = TemporaryFolder()
-    private val store by lazy { ApkStore(folder.root) }
+    private val store by lazy { PlayRequests(folder.root) }
     private val helper = "com.google.android.apps.kids.familylinkhelper"
     private val system = "com.google.android.gms.supervision"
 
@@ -35,40 +35,13 @@ class GoogleSupervisionTest {
             "com.google.android.youtube", "$helper.fake", system.uppercase(), "org.example.game")) {
             assertFalse(GoogleSupervision.trusted(name, ApplicationInfo.FLAG_SYSTEM) { true })
             assertFalse(GoogleSupervision.trusted(name, 0) { true })
-            assertThrows(IllegalArgumentException::class.java) {
-                store.acceptSupervision(name, available = true, requested = true)
-            }
         }
         assertTrue(store.list().isEmpty())
     }
 
-    @Test fun signInCreatesNoRequestsAndResolvesOnlyExistingSupervisionListings() {
-        store.acceptSupervision(helper, available = false, requested = false)
-        store.acceptSupervision(system, available = true, requested = false)
-        assertTrue(store.list().isEmpty())
-        store.submitPlay(helper)
-        store.submitPlay(system)
-        store.submitPlay("com.google.android.youtube")
-        store.submitPlay("")
-        repeat(2) {
-            store.acceptSupervision(helper, available = false, requested = false)
-            store.acceptSupervision(system, available = true, requested = false)
-        }
-        assertEquals(mapOf(helper to "approved", system to "installed", "com.google.android.youtube" to "pending",
-            "" to "pending"), store.list().associate { it["packageName"] to it["status"] })
-    }
-
-    @Test fun anExplicitPlayRequestNeverApprovesAnApkWithTheSamePackageName() {
-        val apk = store.submit({ "fake".byteInputStream() }) { mapOf("packageName" to helper) }
-        repeat(2) { store.acceptSupervision(helper, available = false, requested = true) }
-        assertEquals(2, store.list().size)
-        val play = store.list().single { it["source"] == "play" }
-        assertEquals("approved", play["status"])
-        assertThrows(IllegalStateException::class.java) { store.verifiedFile(play["id"] as String) }
-        store.acceptSupervision(helper, available = true, requested = false)
-        assertEquals("installed", store.list().single { it["id"] == play["id"] }["status"])
-        assertEquals("pending", store.list().single { it["id"] == apk }["status"])
-        assertTrue(store.verifiedFile(apk).isFile)
+    @Test fun requestsFromTheChildAlwaysWaitForParentApproval() {
+        for (name in listOf(helper, system, "com.google.android.youtube")) store.submitPlay(name)
+        assertTrue(store.list().all { it["status"] == "pending" })
     }
 
     @Test fun onlyGoogleSetupUsesTheStoreAndItEndsLikeOtherParentSessions() {

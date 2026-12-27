@@ -253,7 +253,9 @@ class AppRequest extends StatelessWidget {
                       ),
                     ),
                 ] else if (unidentified)
-                  const Text('Application non identifiée. Choisis sa fiche dans Familly → Demander sur Google Play.')
+                  const Text(
+                    'Application non identifiée. Choisis sa fiche dans Familly → Demander sur Google Play.',
+                  )
                 else if (play) ...[
                   if (status == 'pending')
                     const Text(

@@ -301,16 +301,7 @@ final class ParentRelayTests: XCTestCase {
   @MainActor
   func testRespondSavesAndSendsWithoutSync() async throws {
     let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
-    let payload = try JSONSerialization.data(withJSONObject: [
-      "id": id, "label": "Dessin", "packageName": "org.example.dessin",
-      "version": "1", "status": "pending", "createdAt": 1_800_000_000_000, "size": 20,
-      "sha256": String(repeating: "a", count: 64), "signerSha256": String(repeating: "b", count: 64),
-    ])
-    let box = try AES.GCM.seal(payload, using: SymmetricKey(data: Data(0...15)),
-      authenticating: Data("familly/1/\(pairedChannel)/request".utf8))
-    let token = "F1.\(pairedChannel)." + (try XCTUnwrap(box.combined)).base64EncodedString()
-      .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "=", with: "")
+    let token = androidRequestFixture
     for offline in [false, true] {
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: directory) }
@@ -534,7 +525,7 @@ private final class StubRelay: URLProtocol {
     case "/family/race/v1/\(pairedChannel)/answers":
       let key = Data(0...15)
       let decision = try! ParentInbox.seal(["id": "00f3c78f-b10b-4073-8dbd-90b3423f7f2c",
-        "sha256": String(repeating: "abcd", count: 16), "approve": false,
+        "sha256": playDigest, "approve": false,
         "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: pairedChannel, key: key, purpose: "answer")
       let policy = try! ParentInbox.seal(["version": 1, "packages": [String: Bool]()],
         channel: pairedChannel, key: key, purpose: "app-policy")

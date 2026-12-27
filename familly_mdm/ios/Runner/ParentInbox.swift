@@ -811,6 +811,9 @@ struct ParentInbox: Codable {
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
     guard phone.items[index].approved == nil else { throw ParentError("Décision déjà enregistrée.") }
+    if approve && !["play", "appstore"].contains(phone.items[index].request.source ?? "") {
+      throw ParentError("Demandez une fiche de la boutique.")
+    }
     if approve && phone.items[index].request.packageName.isEmpty {
       throw ParentError("Impossible d’autoriser une application non identifiée.")
     }

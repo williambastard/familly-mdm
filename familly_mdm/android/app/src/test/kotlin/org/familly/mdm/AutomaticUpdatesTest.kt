@@ -17,23 +17,6 @@ class AutomaticUpdatesTest {
         assertTrue(blocked.next(true, 9).permitsStoreUpdates(true, false, true))
     }
 
-    @Test fun onlyNewerVersionsOfTheSameInstalledPackageWithAllCurrentSignersQualify() {
-        for (name in listOf("com.google.android.gm", "com.google.android.gms",
-            "com.android.vending", "com.android.chrome", "org.example.game")) {
-            val installed = UpdateIdentity(name, 7, setOf("first", "second"))
-            val newer = installed.copy(version = 8)
-            assertTrue(defaults.permitsApk(installed, newer))
-            assertFalse(blocked.permitsApk(installed, newer))
-            assertFalse(defaults.permitsApk(null, newer))
-            assertFalse(defaults.permitsApk(installed, newer.copy(name = "com.google.new")))
-            assertFalse(defaults.permitsApk(installed, newer.copy(signers = setOf("first"))))
-            assertFalse(defaults.permitsApk(installed, newer.copy(signers = setOf("other"))))
-            assertFalse(defaults.permitsApk(installed, installed))
-            assertFalse(defaults.permitsApk(newer, installed))
-            assertFalse(defaults.permitsApk(installed.copy(signers = emptySet()), newer.copy(signers = emptySet())))
-        }
-    }
-
     @Test fun onlyTheLatestPairedCommandCanChangeUpdates() {
         val child = FamilyLink.generate()
         val parent = FamilyLink.parse(child.code)

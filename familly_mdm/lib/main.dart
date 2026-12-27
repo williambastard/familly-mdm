@@ -553,7 +553,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
-      if (result['choosePlay'] == true && !choosingPlay && childHome && !timedOut) {
+      if (result['choosePlay'] == true &&
+          !choosingPlay &&
+          childHome &&
+          !timedOut) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && state?['choosePlay'] == true) unawaited(requestPlay());
         });
@@ -605,8 +608,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     // The Android consent dialog may temporarily cover the activity.
     bool current() =>
-        mounted &&
-        (started == epoch || method == 'startScreenShare');
+        mounted && (started == epoch || method == 'startScreenShare');
     setState(() {
       busy = true;
       unlockingDevice = method == 'unlockDevice';
@@ -1412,10 +1414,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         await channel.invokeMethod<void>('consumePlayPicker');
         if (!active(started) || !childHome || timedOut) return;
       }
-      final name = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => const PlayPickerPage()),
-      );
-      if (name != null && active(started) && childHome && canRequestPlay && !timedOut) {
+      final name = await Navigator.of(
+        context,
+      ).push<String>(MaterialPageRoute(builder: (_) => const PlayPickerPage()));
+      if (name != null &&
+          active(started) &&
+          childHome &&
+          canRequestPlay &&
+          !timedOut) {
         await submitPlay(name);
       }
     } finally {
@@ -1446,15 +1452,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   }
 
   Future<void> configurePlayClicks(bool active) async {
-    if (active && await prompt(
-      const Prompt(
-        'Demandes depuis le Play Store',
-        'Avec votre accord, le service d’accessibilité de Familly lit uniquement les libellés des clics dans le Play Store. '
-        'Quand l’enfant touche « Installer », Familly envoie au parent l’identifiant de l’application si Google Play le fournit. Sinon, l’enfant choisit la fiche dans Familly.\n\n'
-        'Pour activer ce raccourci, autorisez « Familly MDM · Demandes Play Store » dans Accessibilité. Vous pouvez le désactiver à tout moment.',
-        [], action: 'Accepter et continuer',
-      ),
-    ) == null) return;
+    if (active &&
+        await prompt(
+              const Prompt(
+                'Demandes depuis le Play Store',
+                'Avec votre accord, le service d’accessibilité de Familly lit uniquement les libellés des clics dans le Play Store. '
+                    'Quand l’enfant touche « Installer », Familly envoie au parent l’identifiant de l’application si Google Play le fournit. Sinon, l’enfant choisit la fiche dans Familly.\n\n'
+                    'Pour activer ce raccourci, autorisez « Familly MDM · Demandes Play Store » dans Accessibilité. Vous pouvez le désactiver à tout moment.',
+                [],
+                action: 'Accepter et continuer',
+              ),
+            ) ==
+            null)
+      return;
     if (mounted && admin) await execute('playClicks', {'active': active});
   }
 
