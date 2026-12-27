@@ -2421,17 +2421,27 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         ),
       if (owner)
         Panel(
-          child: SwitchListTile(
-            title: const Text('Demandes depuis le Play Store'),
-            subtitle: Text(
-              state?['playClicks'] == true
-                  ? 'Un clic sur « Installer » permet de demander cette application.'
-                  : state?['playConsent'] == true
-                  ? 'Service Android inactif. Désactivez puis réactivez ce réglage pour ouvrir Accessibilité.'
-                  : 'Permettre à l’enfant de demander une application depuis le Play Store.',
-            ),
-            value: state?['playConsent'] == true,
-            onChanged: configurePlayClicks,
+          child: Column(
+            children: [
+              SwitchListTile(
+                title: const Text('Demandes depuis le Play Store'),
+                subtitle: Text(
+                  state?['playClicks'] == true
+                      ? 'Un clic sur « Installer » permet de demander cette application.'
+                      : state?['playConsent'] == true
+                      ? 'Service Android inactif. Dans Accessibilité, activez « Familly MDM · Demandes Play Store ».'
+                      : 'Permettre à l’enfant de demander une application depuis le Play Store.',
+                ),
+                value: state?['playConsent'] == true,
+                onChanged: configurePlayClicks,
+              ),
+              if (state?['playConsent'] == true && state?['playClicks'] != true)
+                TextButton.icon(
+                  onPressed: () => execute('playClicks', {'active': true}),
+                  icon: const Icon(Icons.accessibility_new),
+                  label: const Text('Ouvrir les réglages d’accessibilité'),
+                ),
+            ],
           ),
         ),
     ],

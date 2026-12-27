@@ -13,6 +13,18 @@ class PlayStoreTest {
     private val child = FamilyLink.generate()
     private val parent = FamilyLink.parse(child.code)
 
+    @Test fun playClickConsentSurvivesUpgradeWithoutOverridingANewerChoice() {
+        fun consent(vararg entries: Pair<String, Boolean>): Boolean {
+            val settings = mapOf(*entries)
+            return playClickConsent { key, fallback -> settings[key] ?: fallback }
+        }
+        assertFalse(consent())
+        assertFalse(consent("playClicks" to false))
+        assertTrue(consent("playClicks" to true))
+        assertFalse(consent("playClicks" to true, "playRequestClicks" to false))
+        assertTrue(consent("playClicks" to false, "playRequestClicks" to true))
+    }
+
     @Test fun onlyTheMissingApprovedAppIsReadyToInstall() {
         assertEquals("open", playListingAction(false, false, false))
         assertEquals("check", playListingAction(true, true, false))
@@ -67,6 +79,16 @@ class PlayStoreTest {
         assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", link, link + "2")))
         assertThrows(IllegalArgumentException::class.java) { store.submitPlay(unknown) }
         assertTrue(store.list().isEmpty())
+    }
+
+    @Test fun combinedInstallLabelsOnlyOpenThePicker() {
+        for (label in listOf("Installer, Dessin", "Installer\nDessin", "INSTALL Dessin", "Installer : Dessin")) {
+            assertEquals("", PlayStore.clickedPackage(PlayStore.STORE, listOf(label, link)))
+            assertNull(PlayStore.clickedPackage("org.example", listOf(label, link)))
+        }
+        for (label in listOf("Désinstaller Dessin", "Réinstaller", "Installation", "Uninstall Dessin", "Comment installer")) {
+            assertNull(PlayStore.clickedPackage(PlayStore.STORE, listOf(label, link)))
+        }
     }
 
     @Test fun decisionsBindTheExactListingAndNeverBecomeAnApkInstall() {

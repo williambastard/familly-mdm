@@ -401,6 +401,7 @@ void main() {
       find.text('Demandes depuis le Play Store'),
       180,
     );
+    expect(find.text('Ouvrir les réglages d’accessibilité'), findsNothing);
     await _tap(tester, 'Demandes depuis le Play Store');
     await _tap(tester, 'Annuler');
     expect(calls, isEmpty);
@@ -409,6 +410,25 @@ void main() {
     expect(calls.single.method, 'playClicks');
     expect(calls.single.arguments, {'active': true});
   });
+
+  testWidgets(
+    'Le parent peut rouvrir Accessibilité si Android a coupé le service',
+    (tester) async {
+      final calls = await _start(tester, {
+        'admin': true,
+        'playConsent': true,
+        'playClicks': false,
+      });
+      await _tap(tester, 'Réglages');
+      const shortcut = 'Ouvrir les réglages d’accessibilité';
+      await tester.scrollUntilVisible(find.text(shortcut), 180);
+      expect(find.textContaining('Service Android inactif'), findsOneWidget);
+      expect(calls, isEmpty);
+      await _tap(tester, shortcut);
+      expect(calls.single.method, 'playClicks');
+      expect(calls.single.arguments, {'active': true});
+    },
+  );
 
   testWidgets(
     'Un push ne dévoile rien avant déverrouillage et ne prend aucune décision',

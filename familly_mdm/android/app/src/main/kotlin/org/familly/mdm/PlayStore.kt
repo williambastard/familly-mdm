@@ -7,6 +7,7 @@ import java.security.MessageDigest
 internal object PlayStore {
     const val STORE = "com.android.vending"
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    private val installLabel = Regex("^install(?:er)?(?=$|[\\s\\p{Zs},:])", RegexOption.IGNORE_CASE)
 
     fun validPackage(value: String) = value.length in 3..255 &&
         value != "org.familly.mdm" && packagePattern.matches(value)
@@ -30,7 +31,11 @@ internal object PlayStore {
     // A click is only an advisory signal. Some versions expose just the button
     // label. Never infer a package from a display name, search result or previous tap.
     fun clickedPackage(sender: String?, labels: List<String>): String? {
-        if (sender != STORE || labels.none { it.trim().lowercase() in setOf("installer", "install") }) return null
+        if (sender != STORE) return null
+        if (labels.none { it.trim().lowercase() in setOf("installer", "install") }) {
+            // A combined label such as "Installer, Dessin" can only open the picker.
+            return if (labels.any { installLabel.containsMatchIn(it.trim()) }) "" else null
+        }
         val urls = labels.flatMap { it.trim().split(Regex("\\s+")) }
             .filter { it.startsWith("https://") || it.startsWith("market://") }.distinct()
         return urls.singleOrNull()?.let(::packageFromLink).orEmpty()

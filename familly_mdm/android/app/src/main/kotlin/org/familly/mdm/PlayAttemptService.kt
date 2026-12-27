@@ -10,15 +10,22 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 
+private const val PLAY_CLICKS = "playRequestClicks"
+private const val LEGACY_PLAY_CLICKS = "playClicks"
+
+// Upgrades keep the parent's opt-in. An explicit newer refusal always wins.
+internal fun playClickConsent(read: (String, Boolean) -> Boolean) =
+    read(PLAY_CLICKS, read(LEGACY_PLAY_CLICKS, false))
+
 /** Opt-in, Play Store clicks only. No window access, screen captures or automated taps. */
 class PlayAttemptService : AccessibilityService() {
     companion object {
         const val CHOOSE = "org.familly.mdm.CHOOSE_PLAY"
         private fun prefs(context: Context) = context.getSharedPreferences("device", MODE_PRIVATE)
-        fun consented(context: Context) = prefs(context).getBoolean("playRequestClicks", false)
+        fun consented(context: Context) = playClickConsent(prefs(context)::getBoolean)
 
         fun consent(context: Context, enabled: Boolean) {
-            check(prefs(context).edit().putBoolean("playRequestClicks", enabled).commit())
+            check(prefs(context).edit().putBoolean(PLAY_CLICKS, enabled).remove(LEGACY_PLAY_CLICKS).commit())
         }
 
         fun enabled(context: Context) = consented(context) &&
@@ -41,10 +48,12 @@ class PlayAttemptService : AccessibilityService() {
             // Some Play versions expose only the button label. Never use a previous
             // listing, the clipboard or an app title to guess what was clicked.
             if (name.isEmpty()) {
+                // Android can ignore a background activity launch without throwing.
+                toast("Choisis l’application dans Familly → Demander sur Google Play.")
                 runCatching {
                     context.startActivity(Intent(context, MainActivity::class.java)
                         .setAction(CHOOSE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-                }.onFailure { toast("Choisis l’application dans Familly → Demander sur Google Play.") }
+                }
                 return@execute
             }
             val queue = PlayRequests(context)
