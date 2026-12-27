@@ -39,11 +39,6 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <intent-filter android:label="Demander une application">
-                <action android:name="android.intent.action.SEND"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:mimeType="text/plain"/>
-            </intent-filter>
         </activity>
         <activity android:name=".ChildMessageActivity" android:exported="false"
             android:theme="@style/ChildMessageTheme"
@@ -80,18 +75,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <receiver android:name=".ArchiveResultReceiver" android:exported="false"/>
-        <service android:name=".AptoideStoreJob" android:permission="android.permission.BIND_JOB_SERVICE"
-            android:exported="true"/>
-        <receiver android:name=".AptoideStoreResult" android:exported="false"/>
-        <receiver android:name=".InstallResultReceiver" android:exported="false"/>
         <receiver android:name=".PlayInstallGateReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="org.familly.mdm.EXPIRE_PLAY_INSTALL" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_ADDED" />
-                <action android:name="android.intent.action.PACKAGE_REPLACED" />
                 <data android:scheme="package" />
             </intent-filter>
         </receiver>
@@ -102,6 +91,13 @@
             android:foregroundServiceType="mediaProjection" android:stopWithTask="true"/>
         <service android:name=".PlaySyncJob" android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true"/>
+        <service android:name=".PlayAttemptService" android:label="Familly MDM · Demandes Play Store"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/play_attempts"/>
+        </service>
         <service android:name=".TimeoutCallFilter"
             android:permission="android.permission.BIND_CALL_REDIRECTION_SERVICE"
             android:exported="true">

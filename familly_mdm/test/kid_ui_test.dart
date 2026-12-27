@@ -34,7 +34,6 @@ void main() {
         'ios': ios,
         'owner': !ios,
         'guarded': !ios,
-        'aptoide': !ios,
         'linked': true,
         'relay': true,
         'childNotifications': true,
@@ -85,13 +84,14 @@ void main() {
     'Android compact, les actions restent accessibles en gros texte',
     (tester) async {
       await start(tester);
-      await tapCard(tester, 'Demander une application');
+      await tapCard(tester, 'Demander sur Google Play');
       expect(find.byType(TextField), findsOneWidget);
-      await tester.binding.handlePopRoute();
+      await tester.tap(find.text('Annuler'));
       await tester.pumpAndSettle();
+      await tapCard(tester, 'Demander une application');
       await tapCard(tester, 'Partager mon écran');
       expect(find.text('Partager mon écran ?'), findsOneWidget);
-      expect(actions, isEmpty);
+      expect(actions, ['pick']);
     },
   );
 

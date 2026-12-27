@@ -190,37 +190,6 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertEqual(inbox.children[1]["accessPending"] as? Bool, true)
   }
 
-  func testAptoideRequiresActivationAndUsesTheExactFileForTheGroup() throws {
-    var inbox = ParentInbox()
-    try inbox.addChild(name: "Téléphone", code: code)
-    let tablet = "374708fff7719dd5979ec875d56cd228"
-    let tabletKey = Data(repeating: 0, count: 16)
-    try inbox.addChild(name: "Tablette", code: ParentInbox.pairCode(key: tabletKey, channel: tablet))
-    let key = String(repeating: "a", count: 64)
-    let digest = String(repeating: "b", count: 64)
-    let request = try ParentInbox.seal([
-      "id": id, "apkOrigin": "aptoide", "status": "pending", "label": "Dessin",
-      "createdAt": 1_800_000_000_000, "packageName": "org.example.game", "size": 20,
-      "sha256": digest, "signerSha256": String(repeating: "c", count: 64), "version": "2",
-    ], channel: channel, key: Data(0...15), purpose: "request")
-    try inbox.receive(request)
-    XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true, archiveKey: key))
-    try inbox.setChildUpdates(channel: channel, allowed: true, catalog: true)
-    try inbox.setChildUpdates(channel: channel, allowed: false)
-    let command = try XCTUnwrap(inbox.updatesCommand(channel: channel))
-    let policy = try ParentInbox.open(command.message, channel: channel, key: Data(0...15), purpose: "automatic-updates")
-    XCTAssertEqual(policy["aptoide"] as? Bool, true)
-    XCTAssertEqual(policy["allowed"] as? Bool, false)
-    _ = try inbox.respond(channel: channel, id: id, approve: true, archiveKey: key)
-    inbox.markSent(channel: channel, id: id)
-    let peer = try inbox.shareApproval(channel: tablet, from: channel, id: id, managed: false, archiveKey: key)
-    let body = try ParentInbox.open(peer.answer, channel: tablet, key: tabletKey, purpose: "answer")
-    XCTAssertEqual(body["sha256"] as? String, digest)
-    XCTAssertEqual(body["apkOrigin"] as? String, "aptoide")
-    XCTAssertEqual(body["groupStore"] as? String, "apk")
-    XCTAssertEqual(body["archiveKey"] as? String, key)
-  }
-
   func testAutomaticUpdatesAreIndependentAndPersistUntilAndroidConfirms() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "Alice", code: code)
@@ -383,7 +352,7 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertThrowsError(try open(maximum + Data([0xff, 0xd9])))
   }
 
-  func testOnlySecondaryPlayDecisionsAllowAutomaticRestore() throws {
+  func testPlayDecisionOnlyAuthorizesTheListing() throws {
     let name = "org.example.game"
     let digest = SHA256.hash(data: Data("play:\(name)".utf8)).map { String(format: "%02x", $0) }.joined()
     let request = try ParentInbox.seal([
@@ -391,21 +360,13 @@ final class ParentInboxTests: XCTestCase {
       "createdAt": 1_800_000_000_000, "packageName": name, "size": 0,
       "sha256": digest, "signerSha256": "", "version": "",
     ], channel: channel, key: Data(0...15), purpose: "request")
-    let key = String(repeating: "a", count: 64)
-    for receiver in [false, true] {
-      var inbox = ParentInbox()
-      try inbox.addChild(name: "Android", code: code)
-      try inbox.receive(request)
-      XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true, archiveReceiver: true))
-      XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: false, archiveKey: key,
-                                             archiveReceiver: true))
-      let answer = try inbox.respond(channel: channel, id: id, approve: true, archiveKey: key,
-                                     archiveReceiver: receiver)
-      let body = try ParentInbox.open(answer, channel: channel, key: Data(0...15), purpose: "answer")
-      XCTAssertEqual(body["archiveKey"] as? String, key)
-      XCTAssertEqual(body["archiveReceiver"] as? Bool, receiver ? true : nil)
-      XCTAssertNil(body["groupStore"])
-    }
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Android", code: code)
+    try inbox.receive(request)
+    let answer = try inbox.respond(channel: channel, id: id, approve: true)
+    let body = try ParentInbox.open(answer, channel: channel, key: Data(0...15), purpose: "answer")
+    XCTAssertEqual(Set(body.keys), ["id", "sha256", "approve", "issued"])
+    XCTAssertEqual(body["sha256"] as? String, digest)
   }
 
   func testPlayGroupApprovalUsesTabletKeyAndItsOwnPolicy() throws {
@@ -436,6 +397,7 @@ final class ParentInboxTests: XCTestCase {
       XCTAssertNotEqual(result.id, id)
       let body = try ParentInbox.open(result.answer, channel: tablet, key: tabletKey, purpose: "answer")
       XCTAssertEqual(body["groupStore"] as? String, "play")
+      XCTAssertNil(body["archiveKey"])
       XCTAssertEqual(body["packageName"] as? String, name)
       XCTAssertEqual(body["sha256"] as? String, digest)
       XCTAssertEqual(body["managedTarget"] as? String, managed ? target : nil)

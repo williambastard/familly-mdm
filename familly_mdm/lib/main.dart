@@ -7,8 +7,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'aptoide.dart';
-import 'archive_option.dart';
 import 'child_messages.dart';
 import 'components.dart';
 import 'device_access.dart';
@@ -111,6 +109,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool get owner => !ios && state?['owner'] == true;
   bool get guarded => state?['guarded'] == true;
   bool get managedPlay => !parent && !ios && state?['managedPlay'] == true;
+  bool get canRequestPlay => !ios && !parent && (guarded || !owner);
   bool get configured => state?['configured'] == true;
   bool get linked => state?['linked'] == true;
   bool get sharing => !parent && state?['screenSharing'] == true;
@@ -554,6 +553,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
       });
+      if (result['choosePlay'] == true && !choosingPlay && childHome && !timedOut) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && state?['choosePlay'] == true) unawaited(requestPlay());
+        });
+      }
       if (admin && (opening || policyChanged || session == null)) {
         if (policyChanged) activityID++;
         if (parent && !parentAutoLock) {
@@ -573,8 +577,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if ((sharing || screenInvite != null) &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         refresh = Timer(const Duration(seconds: 1), load);
-      } else if (requests.any((r) => requestStatus(r) == 'installing')) {
-        refresh = Timer(const Duration(seconds: 2), load);
       }
     } on MissingPluginException {
       if (mounted && started == epoch) {
@@ -601,10 +603,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       await syncParent(args, manual: true);
       return;
     }
-    // Both Android choosers may temporarily cover the activity.
+    // The Android consent dialog may temporarily cover the activity.
     bool current() =>
         mounted &&
-        (started == epoch || method == 'pick' || method == 'startScreenShare');
+        (started == epoch || method == 'startScreenShare');
     setState(() {
       busy = true;
       unlockingDevice = method == 'unlockDevice';
@@ -670,7 +672,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       if (method == 'managedPlayStatus') {
         notify(switch (result) {
           'queued' => 'Accord reçu. Envoi à Google en cours.',
-          'applied' => 'Google a accepté la règle. L’appareil de l’enfant confirmera l’installation.',
+          'applied' => 'Google a accepté la règle. L’enfant peut installer l’application dans le Play Store après synchronisation.',
           'failed' => 'Échec de l’envoi à Google. Contactez l’administrateur avant une nouvelle demande.',
           _ =>
             'État indisponible ou expiré. Vérifiez le téléphone de l’enfant.',
@@ -705,40 +707,24 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         );
       }
       if (method == 'answerExercise') notify(result as String);
-      if (method == 'pick' && result == 'updating') {
-        notify('Mise à jour lancée. Le résultat apparaîtra dans l’historique.');
-      }
-      if (method == 'requestPlay' && result == 'supervisionReady') {
-        notify('La supervision Google est déjà disponible sur ce téléphone.');
-        return;
-      }
-      if (method == 'requestPlay' && result == 'supervisionApproved') {
-        notify(
-          'Family Link est autorisé. Un parent peut terminer le téléchargement dans l’historique.',
-        );
-        return;
-      }
-      if (method == 'requestAppStore' ||
-          method == 'requestPlay' ||
-          method == 'pick' && result == true) {
+      if (method == 'requestAppStore' || method == 'requestPlay') {
         notify('Demande enregistrée sur ce téléphone.');
       }
       if ([
-            'unlock',
-            'unlockDevice',
-            'relay',
-            'addChild',
-            'requestPlay',
-            'requestAppStore',
-            'autoUpdates',
-            'protection',
-            'setTime',
-            'suspend',
-            'setChildApp',
-            'uninstallChildApp',
-            'setChildSettings',
-          ].contains(method) ||
-          method == 'pick' && result == true) {
+        'unlock',
+        'unlockDevice',
+        'relay',
+        'addChild',
+        'requestPlay',
+        'requestAppStore',
+        'autoUpdates',
+        'protection',
+        'setTime',
+        'suspend',
+        'setChildApp',
+        'uninstallChildApp',
+        'setChildSettings',
+      ].contains(method)) {
         await load();
         loaded = true;
         if (current() && online) {
@@ -918,22 +904,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   List<String> approvalPeers(List<RowData> batch) {
     final current = roster;
     if (!parent || !online || current == null) return [];
-    final peers = additionalApprovalChannels(
+    return additionalApprovalChannels(
       batch,
       current.assignments,
       current.platforms,
     );
-    if (!aptoideRequest(batch.first)) return peers;
-    return peers
-        .where(
-          (id) => children.any(
-            (d) =>
-                d['channel'] == id &&
-                d['platform'] == 'android' &&
-                d['managedPlay'] != true,
-          ),
-        )
-        .toList();
   }
 
   Future<void> decide(List<RowData> batch, bool approve) async {
@@ -951,7 +926,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         : '';
 
     final play = item['source'] == 'play';
-    final aptoide = aptoideRequest(item);
     final appStore = item['source'] == 'appstore';
     final managedChannels = {
       for (final device in children)
@@ -960,141 +934,22 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final managedPeers = peers.where(managedChannels.contains).toSet();
     final managed =
         batch.where(managedPlayRequest).length + managedPeers.length;
-    final sourceChannel = item['channel'] as String?;
-    final eligible =
-        approve &&
-        parent &&
-        online &&
-        sourceChannel != null &&
-        !appStore &&
-        managed == 0 &&
-        // A pending request may predate the device's Managed Play enrollment.
-        !batch.any((r) => managedChannels.contains(r['channel'])) &&
-        archiveRequest(item) &&
-        item['platform'] != 'ios';
-    final others = <String, String>{
-      if (eligible && !play && !aptoide)
-        for (final device in children)
-          if (device['platform'] == 'android' &&
-              device['managedPlay'] != true &&
-              !batch.any((r) => r['channel'] == device['channel']) &&
-              !peers.contains(device['channel']))
-            device['channel'] as String: device['name'] as String,
-    };
-    if (aptoide && approve && parent && !eligible) {
-      notify(
-        'Vérifiez la connexion au relais et le mode de gestion de cet Android.',
-      );
-      return;
-    }
-    final playBackup = eligible && play;
-    var archive = playBackup || aptoide && eligible;
+    final store = appStore ? 'l’App Store' : 'Google Play';
+    final action = approve ? 'Autoriser' : 'Refuser';
     final choice = await prompt(
       Prompt(
-        !approve
-            ? 'Refuser la demande ?'
-            : play || appStore
-            ? 'Autoriser cette application ?'
-            : 'Autoriser cette version ?',
-        devices +
-            (managed > 0 && approve
-                ? "${item['packageName']}\n\nLe relais transmettra l’identifiant de l’application à Google. Sur les appareils inscrits, Managed Google Play téléchargera et installera l’application automatiquement. Aucun APK ne transitera par le relais. L’enfant ne pourra pas désinstaller l’application tant que la règle restera active."
-                      "${managed < targets.length ? '\n\nSur les autres appareils, l’enfant pourra ouvrir la fiche et toucher « Installer » dans Google Play.' : ''}"
-                : aptoide && approve
-                ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nAptoide a fourni ce fichier. Votre accord déclenche son installation automatique sur ${item['child'] ?? 'ce téléphone'}."
-                      "${eligible ? '\n\nFamilly sauvegardera l’APK chiffré sur votre serveur, sans données personnelles de l’application. Les autres Android compatibles indiqués recevront automatiquement cette version. Confirmez uniquement si vous avez le droit de la copier.' : ''}"
-                : fdroidRequest(item) && approve
-                ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nLa demande contient un ancien APK provenant de F-Droid. Cette version peut différer de celle de Google Play. Votre accord lance automatiquement l’installation de ce fichier."
-                : appStore
-                ? "${item['label']} · App Store ${item['packageName']}\n\n"
-                      "${approve ? 'L’enfant recevra votre accord et pourra ouvrir la fiche dans l’App Store. Le téléchargement reste manuel.' : 'La demande sera clôturée sans installation.'}"
-                : play
-                ? "${item['label']}\n${item['packageName']}\n\n"
-                      "${approve ? 'L’enfant choisira « Installer » ou « Mettre à jour » dans Familly sur ${item['child'] ?? 'ce téléphone'}, puis confirmera dans Google Play. À l’ouverture, les installations depuis les boutiques seront possibles pendant cinq minutes au maximum.' : 'La demande sera clôturée sans installation.'}"
-                : '${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\n'
-                      '${approve ? 'Le téléphone géré lancera automatiquement l’installation dès réception de votre accord. Vérifiez la source de l’APK avant de confirmer.' : 'Cette demande sera clôturée sans installation.'}'),
+        approve ? 'Autoriser cette application ?' : 'Refuser la demande ?',
+        "$devices${item['label']}\n${item['packageName']}\n\n"
+        "${approve ? 'L’enfant devra ouvrir la fiche et confirmer l’installation dans $store${grouped ? ' sur chaque appareil' : ''}.' : 'La demande sera clôturée sans installation.'}"
+        "${approve && managed > 0 ? '\n\nSur les appareils inscrits, le relais transmettra l’identifiant de l’application à Google.' : ''}"
+        "${approve && play && managed < targets.length ? '\n\nSur les Android gérés par Familly, les boutiques pourront installer des applications pendant cinq minutes au maximum à l’ouverture de la fiche.' : ''}",
         const [],
-        option: eligible && !aptoide
-            ? ArchiveOption(
-                play: playBackup,
-                onChanged: (enabled) => archive = enabled,
-                devices: [
-                  for (final target in targets) target.toString(),
-                  ...others.values,
-                ],
-              )
-            : null,
-        action: grouped && others.isEmpty
-            ? "${approve ? 'Autoriser' : 'Refuser'} sur ${targets.length} appareils"
-            : approve
-            ? 'Autoriser'
-            : 'Refuser',
+        action: grouped ? '$action sur ${targets.length} appareils' : action,
       ),
     );
     if (choice == null || !active(started) || !admin || busy) return;
-    String? archiveKey;
-    if (archive && eligible) {
-      // Play and independently signed APKs can use the same package name.
-      // Never reuse another child's server slot for the same Play package.
-      final group = roster?.assignments[sourceChannel] ?? sourceChannel;
-      final origin = aptoide
-          ? "aptoide/$group/${item['sha256']}"
-          : play
-          ? 'play/$group'
-          : "apk/${item['signerSha256']}";
-      final scope = "$origin/${item['packageName']}";
-      try {
-        final account = family;
-        if (account?.roster != null) {
-          archiveKey = await _api(account!).archiveKey(account, scope);
-        } else {
-          final paired = await _familyDevices();
-          archiveKey = pairedArchiveKey(
-            paired.singleWhere((d) => d['channel'] == sourceChannel),
-            scope,
-          );
-        }
-      } catch (_) {
-        if (active(started)) {
-          notify('Vérifiez l’association avant de partager une sauvegarde.');
-        }
-        return;
-      }
-      if (!active(started) || !admin || busy || roster?.version != version) {
-        return;
-      }
-    }
-    final recipients = <String>{
-      ...peers,
-      if (archiveKey != null) ...others.keys,
-    };
-    final direct = [...batch];
-    final failed = <String>[];
-    if (archiveKey != null) {
-      for (final peer in recipients.toList()) {
-        final pending = requests
-            .where(
-              (candidate) =>
-                  candidate['channel'] == peer &&
-                  requestStatus(candidate) == 'pending' &&
-                  candidate['packageName'] == item['packageName'],
-            )
-            .toList();
-        if (pending.isEmpty) continue;
-        recipients.remove(peer);
-        if (pending.length == 1 &&
-            archiveRequest(item, matching: pending.single)) {
-          direct.add(pending.single);
-        } else {
-          failed.add(others[peer] ?? roster?.names[peer] ?? 'Appareil');
-        }
-      }
-    }
-    if (grouped ||
-        ((playBackup || aptoide) && archive && roster != null) ||
-        recipients.isNotEmpty ||
-        direct.length > 1 ||
-        failed.isNotEmpty) {
+    if (grouped) {
+      final failed = <String>[];
       setState(() => busy = true);
       try {
         await refreshFamily();
@@ -1108,14 +963,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           return;
         }
         RowData? approved;
-        for (final request in direct) {
+        for (final request in batch) {
           if (!active(started) || !admin) return;
-          // A failed primary approval cannot authorize other devices to
-          // fetch a previous copy. Each direct decision keeps its own ID.
-          if ((play || aptoide) &&
-              archiveKey != null &&
-              request != item &&
-              approved == null) {
+          // Never extend a conflicting first decision to other devices.
+          if (approve && request != item && approved == null) {
             failed.add(request['child'].toString());
             continue;
           }
@@ -1124,11 +975,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               'channel': request['channel'],
               'id': request['id'],
               'approve': approve,
-              'archiveKey': ?archiveKey,
-              if (play &&
-                  archiveKey != null &&
-                  request['channel'] != sourceChannel)
-                'archiveReceiver': true,
             });
             if (approve) approved ??= request;
           } on PlatformException {
@@ -1136,7 +982,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           }
         }
         // Never propagate an unconfirmed decision (e.g. another parent refused).
-        for (final peer in recipients) {
+        for (final peer in peers) {
           if (!active(started) || !admin) return;
           try {
             if (approved != null) {
@@ -1145,19 +991,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 'from': approved['channel'],
                 'id': approved['id'],
                 'managed': managedPeers.contains(peer),
-                'archiveKey': ?archiveKey,
               });
               continue;
             }
           } on PlatformException {
             // Report the affected device and continue with the other peers.
           }
-          failed.add(others[peer] ?? roster?.names[peer] ?? 'Appareil');
+          failed.add(roster?.names[peer] ?? 'Appareil');
         }
         if (active(started)) {
           notify(
             failed.isEmpty
-                ? 'Décision envoyée aux ${direct.length + recipients.length} appareils.'
+                ? 'Décision envoyée aux ${targets.length} appareils.'
                 : 'Décision à vérifier pour ${failed.join(', ')}.',
           );
         }
@@ -1173,7 +1018,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'id': item['id'],
         'approve': approve,
         if (parent) 'channel': item['channel'],
-        'archiveKey': ?archiveKey,
       });
     }
   }
@@ -1184,9 +1028,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         parent ? 'Recevoir une demande' : 'Recevoir une réponse',
         parent
             ? 'Collez le message chiffré envoyé par l’enfant.'
-            : ios
-            ? 'Colle la réponse chiffrée du parent.'
-            : 'Collez la réponse du parent. Un APK approuvé s’installe dès réception sur un téléphone géré.',
+            : 'Colle la réponse chiffrée du parent.',
         const ['Message chiffré'],
         allowPaste: true,
         action: 'Importer',
@@ -1240,7 +1082,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'Désinstaller cette application à distance ?',
         '${child['name']}\n\n${app['label']}\n${app['packageName']}\n\n'
             'À sa prochaine synchronisation, cet appareil supprimera l’application et ses données. '
-            'La sauvegarde partagée sera effacée. L’application restera installée sur les autres appareils. '
+            'L’application restera installée sur les autres appareils. '
             'Toute réinstallation nécessitera un nouvel accord.',
         const [],
         action: 'Désinstaller',
@@ -1559,31 +1401,36 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
+  bool choosingPlay = false;
+
   Future<void> requestPlay() async {
-    final values = await prompt(
-      Prompt(
-        'Demander sur Google Play',
-        managedPlay
-            ? 'Dans le Play Store, ouvre la fiche de l’application, puis choisis Partager et copie le lien.'
-            : 'Colle le lien de la fiche du Play Store. Après l’accord, touche « Installer » ou « Mettre à jour » dans Familly.',
-        const ['Lien de la fiche Google Play'],
-        allowPaste: true,
-        action: managedPlay ? 'Continuer' : 'Demander',
-      ),
-    );
-    if (values != null && mounted && !admin && !timedOut) {
-      await submitPlay(values.first);
+    if (choosingPlay || !childHome || !canRequestPlay || timedOut) return;
+    choosingPlay = true;
+    final started = epoch;
+    try {
+      if (state?['choosePlay'] == true) {
+        await channel.invokeMethod<void>('consumePlayPicker');
+        if (!active(started) || !childHome || timedOut) return;
+      }
+      final name = await Navigator.of(context).push<String>(
+        MaterialPageRoute(builder: (_) => const PlayPickerPage()),
+      );
+      if (name != null && active(started) && childHome && canRequestPlay && !timedOut) {
+        await submitPlay(name);
+      }
+    } finally {
+      choosingPlay = false;
     }
   }
 
-  Future<void> submitPlay(String link) async {
+  Future<void> submitPlay(String name) async {
     final managed = managedPlay;
     if (managed) {
       final started = epoch;
       final result = await prompt(
         Prompt(
-          'Demander l’installation automatique ?',
-          '$link\n\nSi ton parent accepte, le relais recevra l’identifiant de l’application et Google Play l’installera automatiquement. L’accord vaut aussi pour les autres appareils compatibles de ton groupe. Tu ne pourras pas la supprimer tant que ton organisation l’impose.',
+          'Envoyer la demande ?',
+          '$name\n\nAvec l’accord de ton parent, le relais transmettra l’identifiant de l’application à Google. Tu pourras ensuite l’installer dans le Play Store sur chacun de tes appareils compatibles.',
           const [],
           action: 'Demander',
         ),
@@ -1593,9 +1440,22 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
     }
     await execute('requestPlay', {
-      'link': link,
+      'packageName': name,
       if (managed) 'managedConsent': true,
     });
+  }
+
+  Future<void> configurePlayClicks(bool active) async {
+    if (active && await prompt(
+      const Prompt(
+        'Demandes depuis le Play Store',
+        'Avec votre accord, le service d’accessibilité de Familly lit uniquement les libellés des clics dans le Play Store. '
+        'Quand l’enfant touche « Installer », Familly envoie au parent l’identifiant de l’application si Google Play le fournit. Sinon, l’enfant choisit la fiche dans Familly.\n\n'
+        'Pour activer ce raccourci, autorisez « Familly MDM · Demandes Play Store » dans Accessibilité. Vous pouvez le désactiver à tout moment.',
+        [], action: 'Accepter et continuer',
+      ),
+    ) == null) return;
+    if (mounted && admin) await execute('playClicks', {'active': active});
   }
 
   Future<void> push(bool active) async {
@@ -1610,57 +1470,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> browseAptoide({String? packageName}) async {
-    if (state?['aptoide'] != true) {
-      notify('Demande à ton parent d’activer Aptoide pour ce téléphone.');
-      return;
-    }
-    final started = epoch;
-    final submitted = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => AptoideCatalog(
-          channel: channel,
-          initial: packageName ?? state?['aptoideShare'] as String? ?? '',
-        ),
-      ),
-    );
-    if (!active(started) || !childHome) return;
-    await load();
-    if (submitted == true && active(started)) {
-      notify(
-        'Demande enregistrée. L’installation attend l’accord de ton parent.',
-      );
-    }
-  }
-
-  Widget aptoideSwitch(RowData? phone) {
-    final remote = phone != null;
-    final enabled = (phone ?? state)?['aptoide'] == true;
-    final status = remote || !enabled ? null : state?['aptoideStatus'];
-    return SwitchListTile(
-      title: const Text('Activer Aptoide'),
-      value: enabled,
-      subtitle: Text(
-        remote && phone['autoUpdatesPending'] == true
-            ? 'Synchronisation du catalogue en cours.'
-            : switch (status) {
-                'pending' => 'Installation automatique de la boutique en attente ou en cours.',
-                'unprotected' => 'Réactivez le contrôle des installations pour installer la boutique.',
-                'installed' => 'Boutique installée. Les demandes dans Familly restent soumises à votre accord.',
-                'failed' => 'Installation impossible. Vérifiez la connexion et l’espace libre.',
-                'missing' => 'Le catalogue est actif. La boutique est absente.',
-                _ => 'Installe la boutique sur cet Android. Chaque demande nécessite votre accord.',
-              },
-      ),
-      onChanged: remote && !online
-          ? null
-          : (value) => execute(remote ? 'setChildAptoide' : 'aptoide', {
-              'allowed': value,
-              if (remote) 'channel': phone['channel'],
-            }),
-    );
-  }
-
   VoidCallback? playListing(RowData item) {
     final appStore = item['source'] == 'appstore';
     final status = requestStatus(item);
@@ -1672,15 +1481,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         item['source'] == 'play' &&
         (status == 'approved' ||
             status == 'installed' ||
-            status == 'withdrawn') &&
-        !managedPlayRequest(item)) {
-      if (item['playAction'] == 'renew' && childHome && guarded) {
-        return () => submitPlay(
-          'https://play.google.com/store/apps/details?id=${item['packageName']}',
-        );
+            status == 'withdrawn')) {
+      if (item['playAction'] == 'renew' && childHome && canRequestPlay) {
+        return () => submitPlay(item['packageName'] as String);
       }
       if (status != 'withdrawn' &&
-          const {'open', 'update', 'check'}.contains(item['playAction'])) {
+          const {'open', 'check'}.contains(item['playAction'])) {
         return () => execute('openApprovedPlay', {'id': item['id']});
       }
       return null;
@@ -1702,22 +1508,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     if (appStore || managedPlayRequest(item)) return null;
     return () => execute('openPlay', {'packageName': packageName});
-  }
-
-  VoidCallback? archiveAction(RowData item) {
-    if (parent || ios || !guarded || item['source'] == 'play') return null;
-    if (item['archiveAction'] == 'pick' && item['source'] == null) {
-      if (aptoideRequest(item)) {
-        return () => browseAptoide(packageName: item['packageName'] as String);
-      }
-      return () => execute('pick', {'packageName': item['packageName']});
-    }
-    if (requestStatus(item) == 'withdrawn') return null;
-    if (item['archiveAction'] == 'install' ||
-        item['archiveAction'] == 'update') {
-      return () => execute('installArchive', {'id': item['id']});
-    }
-    return null;
   }
 
   Future<void> changePassword() async {
@@ -1992,12 +1782,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       roster?.platforms ?? {},
     );
     final ready = [
-      if (childHome && !timedOut && guarded)
+      if (childHome && !timedOut && canRequestPlay)
         for (final item in requests)
           if (item['source'] == 'play' &&
-              !managedPlayRequest(item) &&
               const {'approved', 'installed'}.contains(requestStatus(item)) &&
-              const {'open', 'update'}.contains(item['playAction']))
+              item['playAction'] == 'open')
             item,
     ];
     final history = requests.where(
@@ -2032,7 +1821,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         BannerPanel(
           'Managed Google Play',
           online
-              ? 'Demande une application. Google Play l’installera automatiquement après l’accord de ton parent.'
+              ? 'Après l’accord de ton parent, ouvre la fiche et touche « Installer » dans le Play Store.'
               : 'Un parent doit associer ce téléphone et configurer le relais familial.',
           icon: Icons.shop_outlined,
           warning: !online,
@@ -2149,67 +1938,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
           space,
         ],
-        if (managedPlay ||
-            guarded &&
-                const {
-                  'com.google.android.apps.kids.familylinkhelper',
-                  'com.google.android.gms.supervision',
-                }.contains(state?['playShare'])) ...[
-          if (state?['playShare'] case final String name when name.isNotEmpty)
-            Panel(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      'Fiche Google Play partagée',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    Text(name),
-                    space,
-                    FilledButton(
-                      onPressed: () => submitPlay(
-                        'https://play.google.com/store/apps/details?id=$name',
-                      ),
-                      child: const Text('Demander cette application'),
-                    ),
-                    TextButton(
-                      onPressed: () => execute('dismissPlay'),
-                      child: const Text('Annuler'),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            KidTile(
-              title: 'Demander sur Google Play',
-              icon: Icons.shop_rounded,
-              color: KidTileColor.lagoon,
-              onTap: requestPlay,
-              detail: 'Partage la fiche ou colle son lien.',
-            ),
-        ],
-        if (guarded && !managedPlay && !ios)
+        if (canRequestPlay)
           KidTile(
-            title: 'Demander une application',
+            title: 'Demander sur Google Play',
             icon: Icons.shop_rounded,
             color: KidTileColor.lagoon,
-            onTap: browseAptoide,
-            detail: state?['aptoide'] == true
-                ? 'Aptoide · Recherche une application et demande-la à ton parent.'
-                : 'Demande à ton parent d’activer Aptoide.',
-          )
-        else if (!managedPlay)
+            onTap: requestPlay,
+            detail: 'Choisis une appli et demande l’accord de ton parent.',
+          ),
+        if (ios)
           KidTile(
             title: 'Demander une application',
             icon: Icons.extension_rounded,
             color: KidTileColor.violet,
-            onTap: ios ? requestAppStore : () => execute('pick'),
-            detail: ios
-                ? 'Colle le lien de l’appli depuis l’App Store.'
-                : 'Choisis un fichier APK sur ton téléphone.',
+            onTap: requestAppStore,
+            detail: 'Colle le lien de l’appli depuis l’App Store.',
           ),
         if (!ios && !sharing && screenInvite == null) ...[
           KidTile(
@@ -2264,7 +2007,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ? ValueKey((item['channel'], item['id']))
               : ValueKey(item['id']),
           openPlay: playListing(item),
-          installArchive: archiveAction(item),
           checkDelivery:
               parent &&
                   online &&
@@ -2306,7 +2048,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       key: parent
           ? ValueKey((item['channel'], item['id']))
           : ValueKey(item['id']),
-      limited: !parent && !guarded && !ios,
       openPlay: playListing(item),
       decide: admin && (parent || !managedPlayRequest(item))
           ? (approve) => decide(batch, approve)
@@ -2428,7 +2169,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     trailing: const Icon(Icons.sync, color: forest),
                     onTap: () => setChildProtection(child),
                   ),
-                if (child['managedPlay'] != true) aptoideSwitch(child),
                 AutomaticUpdatesTile(
                   remote: true,
                   allowed: child['autoUpdates'] != false,
@@ -2657,17 +2397,21 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 execute('autoUpdates', {'allowed': allowed}),
           ),
         ),
-      if (owner && !managedPlay) ...[
-        Panel(child: aptoideSwitch(null)),
-        if (guarded &&
-            state?['aptoide'] == true &&
-            const {'failed', 'missing'}.contains(state?['aptoideStatus']))
-          OutlinedButton.icon(
-            onPressed: () => execute('installAptoide'),
-            icon: const Icon(Icons.download_rounded),
-            label: const Text('Installer Aptoide'),
+      if (owner)
+        Panel(
+          child: SwitchListTile(
+            title: const Text('Demandes depuis le Play Store'),
+            subtitle: Text(
+              state?['playClicks'] == true
+                  ? 'Un clic sur « Installer » permet de demander cette application.'
+                  : state?['playConsent'] == true
+                  ? 'Service Android inactif. Désactivez puis réactivez ce réglage pour ouvrir Accessibilité.'
+                  : 'Permettre à l’enfant de demander une application depuis le Play Store.',
+            ),
+            value: state?['playConsent'] == true,
+            onChanged: configurePlayClicks,
           ),
-      ],
+        ),
     ],
     if (canCheckUpdates)
       AppUpdatePanel(
@@ -2822,30 +2566,19 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   state?['deviceUnlockAvailable'] == true
               ? () => execute('unlockDevice')
               : null,
-          onSubmit:
-              (
-                password,
-                parent,
-                cleanup, {
-                required createFamily,
-                required aptoide,
-              }) {
-                final args = <String, Object?>{
-                  'password': password,
-                  if (!configured) 'parent': parent,
-                  if (!configured && owner) ...{
-                    'cleanup': cleanup,
-                    'aptoide': aptoide,
-                  },
-                  if (!configured && owner && supportsFamily)
-                    'deferFinish': true,
-                };
-                if (!configured && supportsFamily) {
-                  setupFamily(creation: args, create: createFamily);
-                } else {
-                  execute(configured ? 'unlock' : 'create', args);
-                }
-              },
+          onSubmit: (password, parent, cleanup, {required createFamily}) {
+            final args = <String, Object?>{
+              'password': password,
+              if (!configured) 'parent': parent,
+              if (!configured && owner) 'cleanup': cleanup,
+              if (!configured && owner && supportsFamily) 'deferFinish': true,
+            };
+            if (!configured && supportsFamily) {
+              setupFamily(creation: args, create: createFamily);
+            } else {
+              execute(configured ? 'unlock' : 'create', args);
+            }
+          },
         ),
         if (login && !parent && !setupPending)
           TextButton(

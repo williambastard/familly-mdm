@@ -110,12 +110,6 @@ Map<String, String> familyDevice(Map data) {
   };
 }
 
-String pairedArchiveKey(Map device, String name) {
-  final code = familyDevice(device)['code']!.replaceAll('-', '');
-  final bytes = [for (var i = 0; i < 32; i += 2) int.parse(code.substring(i, i + 2), radix: 16)];
-  return hash.Hmac(hash.sha256, bytes).convert(utf8.encode('familly/archive/v1/$name')).toString();
-}
-
 class FamilyRoster {
   FamilyRoster._(
     this.version,
@@ -353,15 +347,6 @@ class FamilyApi {
       );
   Future<SecretKey> _parentKey(String master, String use) =>
       _derive(SecretKey(_decode(master)), use);
-  // A device receives only the capability for the approved app in this family.
-  Future<String> archiveKey(FamilyAccount account, String name) async {
-    if (!account.parent || account.roster == null || account.server != server || account.code != code) {
-      throw const FamilyError('Compte parent indisponible.');
-    }
-    final key = await _parentKey(account._master, 'archive/v1/family/$name');
-    return _digest(await key.extractBytes());
-  }
-
   Future<SimpleKeyPair> _keys(String master) async =>
       _agreement.newKeyPairFromSeed(
         await (await _parentKey(master, 'enrollment')).extractBytes(),

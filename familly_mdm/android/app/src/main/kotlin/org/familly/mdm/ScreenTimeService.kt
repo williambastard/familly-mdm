@@ -147,7 +147,6 @@ class ScreenTimeService : Service() {
                     if (name in GoogleSupervision.packages) installations.restoreGoogleSupervision(name)
                     installations.closeApprovedPlay(onlyPackage = name)
                 }
-                ArchiveSync.changed(applicationContext, name)
                 MainActivity.foreground?.requestsChanged()
             }.onFailure {
                 runCatching { installations.closeApprovedPlay() }
@@ -201,7 +200,7 @@ class ScreenTimeService : Service() {
         runCatching { installations.closeApprovedPlay() }
         running = this
         if (ScreenTime.managed(this)) {
-            ArchiveSync.start(applicationContext)
+            ArchiveSync.recover(applicationContext)
             accounts = runCatching {
                 AccountManager.get(applicationContext).also {
                     it.addOnAccountsUpdatedListener(accountChanges, handler, true, arrayOf(GoogleSupervision.ACCOUNT_TYPE))
@@ -245,7 +244,6 @@ class ScreenTimeService : Service() {
     override fun onDestroy() {
         endConfiguration()
         running = null
-        ArchiveSync.stop()
         runCatching { installations.closeApprovedPlay() }
         updateStores(close = true)
         handler.removeCallbacks(wake)

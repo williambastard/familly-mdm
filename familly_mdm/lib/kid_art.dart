@@ -436,7 +436,7 @@ class KidWelcome extends StatelessWidget {
         Text(
           managedPlay
               ? online
-                    ? 'Quand ton parent dit oui, Google Play installe ton appli.'
+                    ? 'Quand ton parent dit oui, touche « Installer » dans le Play Store.'
                     : 'Demande à ton parent de relier ce téléphone au relais familial.'
               : ios
               ? 'Envoie le lien à ton parent. Sa réponse arrivera ici.'

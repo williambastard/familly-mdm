@@ -1,4 +1,4 @@
-"""Server-only Managed Google Play installs on dedicated AMAPI policies."""
+"""Server-only Managed Google Play approvals on dedicated AMAPI policies."""
 
 import hashlib
 import re
@@ -155,8 +155,8 @@ class AndroidManagement:
             raise ManagementError("device_missing")
         return found
 
-    def force_install(self, device: str, policy: str, package: str) -> None:
-        """Request installation. The result confirms policy acceptance only."""
+    def allow_install(self, device: str, policy: str, package: str) -> None:
+        """Make a listing available for manual installation on this device."""
         if not device:
             raise ManagementError("invalid_binding")
         self.device_for_policy(policy, expected=device)
@@ -166,13 +166,13 @@ class AndroidManagement:
         if target.get("disabled", False) is not False:
             raise ManagementError("app_disabled")
         mode = target.get("installType", "INSTALL_TYPE_UNSPECIFIED")
-        if mode == "FORCE_INSTALLED":
+        if mode == "AVAILABLE":
             return
-        if mode not in ("INSTALL_TYPE_UNSPECIFIED", "AVAILABLE", "PREINSTALLED"):
+        if mode != "INSTALL_TYPE_UNSPECIFIED":
             raise ManagementError("install_conflict")
         # The API replaces the whole repeated field, including managed app
         # configuration. This relay must be the policy's only writer.
-        apps[package] = {**target, "installType": "FORCE_INSTALLED"}
+        apps[package] = {**target, "installType": "AVAILABLE"}
         if len(apps) > 3000:
             raise ManagementError("policy_full")
         result = self._request(
@@ -182,7 +182,7 @@ class AndroidManagement:
         saved = _applications(result, policy)
         if (
             saved.keys() != apps.keys()
-            or saved[package].get("installType") != "FORCE_INSTALLED"
+            or saved[package].get("installType") != "AVAILABLE"
             or saved[package].get("disabled", False) is not False
         ):
             raise ManagementError("policy_not_confirmed")

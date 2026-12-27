@@ -8,7 +8,6 @@ import android.content.ComponentName
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
-import java.io.IOException
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -18,7 +17,6 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
-internal class ArchiveRevoked : IOException()
 
 /** Bind credentials to the original HTTPS origin and approval, including
  * for a deletion retried after a restart. */

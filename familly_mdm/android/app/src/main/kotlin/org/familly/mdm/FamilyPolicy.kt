@@ -71,20 +71,15 @@ class FamilyPolicy(private val context: Context) {
     private val storeUpdates = StoreUpdateWindow(context)
 
     internal val automaticUpdates get() = synchronized(FamilyPolicy::class.java) {
-        AutomaticUpdates(settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true),
-            settings.getBoolean("aptoide", false))
+        AutomaticUpdates(settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true))
     }
 
     internal fun setAutomaticUpdates(rule: AutomaticUpdates) = synchronized(FamilyPolicy::class.java) {
         requireOwner()
-        val previous = automaticUpdates
-        if (rule.version <= previous.version) return@synchronized
+        if (rule.version <= automaticUpdates.version) return@synchronized
         if (!rule.allowed && !ScreenTimeService.googleSetup) closeStoreUpdates()
-        val edit = settings.edit().putLong("autoUpdatesVersion", rule.version)
-            .putBoolean("autoUpdates", rule.allowed).putBoolean("aptoide", rule.aptoide)
-        if (previous.aptoide != rule.aptoide) AptoideStore.recordChoice(edit, rule)
-        check(edit.commit())
-        if (previous.aptoide != rule.aptoide) AptoideStore(context.applicationContext).schedule()
+        check(settings.edit().putLong("autoUpdatesVersion", rule.version)
+            .putBoolean("autoUpdates", rule.allowed).commit())
     }
 
     internal fun refreshStoreUpdates() = synchronized(FamilyPolicy::class.java) {
@@ -191,6 +186,8 @@ class FamilyPolicy(private val context: Context) {
         }.getOrDefault(false)
         return listOfNotNull(
             storeUpdates.warning,
+            if (settings.getBoolean("playUnavailable", false))
+                "Play Store indisponible. Vérifiez son activation dans les applications système." else null,
             if (missing.isEmpty()) null else "Restrictions inactives • ${missing.joinToString()}.",
             if (!dataOff) null else "Les données mobiles sont désactivées. Vérifiez la connexion avant de confier le téléphone.",
         ).joinToString("\n")
@@ -206,10 +203,13 @@ class FamilyPolicy(private val context: Context) {
             } finally {
                 closeApprovedPlay()
                 closeStoreUpdates()
+                // Earlier versions hid or suspended Play independently of cleanup.
+                // Restore only the factory store and leave install restrictions in place.
+                val available = restoreEssentialApp(PlayStore.STORE)
+                settings.edit().putBoolean("playUnavailable", !available).remove("storeVisible").apply()
                 restoreGoogleSupervision()
                 for (name in photoPackages + systemPhotoPackages(pm)) restoreEssentialApp(name)
             }
-            AptoideStore(context.applicationContext).schedule()
         }
     }
 
@@ -221,13 +221,11 @@ class FamilyPolicy(private val context: Context) {
         }
     }
 
-    internal fun restoreGoogleSupervision(name: String, requested: Boolean = false): Boolean =
+    internal fun restoreGoogleSupervision(name: String): Boolean =
         synchronized(FamilyPolicy::class.java) {
             requireOwner()
             require(name in GoogleSupervision.packages)
-            val available = restoreEssentialApp(name)
-            ApkQueue(context).acceptSupervision(name, available, requested)
-            available
+            restoreEssentialApp(name)
         }
 
     @Suppress("DEPRECATION")
@@ -235,12 +233,15 @@ class FamilyPolicy(private val context: Context) {
         val cleanup = InitialCleanup(context)
         val supervision = name in GoogleSupervision.packages
         try {
+            val play = name == PlayStore.STORE
+            if (play && !GoogleSupervision.system(pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES).flags))
+                return false
             if (supervision) {
                 val info = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
                 if (!GoogleSupervision.trusted(pm, name, info.flags)) return false
             }
             // A hidden app can be invisible even to a package query on some phones.
-            if (cleanup.wasHidden(name) && dpm.isApplicationHidden(admin, name)) {
+            if ((play || cleanup.wasHidden(name)) && dpm.isApplicationHidden(admin, name)) {
                 check(dpm.setApplicationHidden(admin, name, false))
             }
             val app = pm.getApplicationInfo(name, PackageManager.MATCH_UNINSTALLED_PACKAGES)
@@ -255,11 +256,11 @@ class FamilyPolicy(private val context: Context) {
                 if (enabled && !storeUpdates.active) withInstallPermission { restore() }
                 else restore()
             }
-            if (!supervision && !dpm.isUninstallBlocked(admin, name)) dpm.setUninstallBlocked(admin, name, true)
+            if (!play && !supervision && !dpm.isUninstallBlocked(admin, name)) dpm.setUninstallBlocked(admin, name, true)
             if (pm.isPackageSuspended(name)) {
                 check(dpm.setPackagesSuspended(admin, arrayOf(name), false).isEmpty())
             }
-            check((supervision || dpm.isUninstallBlocked(admin, name)) &&
+            check((play || supervision || dpm.isUninstallBlocked(admin, name)) &&
                 pm.getApplicationInfo(name, 0).enabled && !pm.isPackageSuspended(name))
             cleanup.markRestored(name)
             return true
@@ -301,7 +302,6 @@ class FamilyPolicy(private val context: Context) {
         closeStoreUpdates()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
-        AptoideStore(context.applicationContext).schedule()
     }
 
     // Called with the ID and package of the same freshly revalidated approval.
@@ -328,16 +328,13 @@ class FamilyPolicy(private val context: Context) {
         }
 
     private fun markPlayInstalled(id: String, name: String) {
-        if (name in GoogleSupervision.packages) restoreGoogleSupervision(name)
-        else if (ApkQueue(context).transition(id, "approved", "installed", "Installée depuis Google Play.")) {
-            ArchiveSync.changed(context, name)
-        }
+        PlayRequests(context).transition(id, "approved", "installed", "Installée depuis Google Play.")
     }
 
-    internal fun closeApprovedPlay(onlyPackage: String? = null, onlyRequest: String? = null) = synchronized(FamilyPolicy::class.java) {
+    internal fun closeApprovedPlay(onlyPackage: String? = null) = synchronized(FamilyPolicy::class.java) {
         val name = playInstall.getString("packageName", null) ?: return@synchronized
         val id = playInstall.getString("requestId", null)
-        if (onlyPackage != null && name != onlyPackage || onlyRequest != null && id != onlyRequest)
+        if (onlyPackage != null && name != onlyPackage)
             return@synchronized
         if (owner) {
             if (storeUpdates.approvedPlay != null) storeUpdates.close(enabled)

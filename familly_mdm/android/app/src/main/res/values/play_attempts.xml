@@ -1,0 +1,3 @@
+<resources>
+    <string name="play_attempts_description">Familly lit uniquement les libellés des clics du Play Store. Un clic sur Installer envoie une demande au parent si la fiche est identifiable. Sinon, choisis l’application dans Familly.</string>
+</resources>

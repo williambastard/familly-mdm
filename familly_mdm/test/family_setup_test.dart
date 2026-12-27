@@ -131,11 +131,6 @@ class _Phone {
           return cameraAllowed;
         case 'create':
           cleanup = call.arguments['cleanup'] == true;
-          if (parent) {
-            expect(call.arguments.containsKey('aptoide'), isFalse);
-          } else {
-            expect(call.arguments['aptoide'], isTrue);
-          }
           created = true;
           managedSetup = call.arguments['deferFinish'] == true;
           expect(call.arguments['parent'], parent);
@@ -311,10 +306,8 @@ void main() {
       final phone = _Phone();
       await phone.start(tester, relay, parent: false);
       expect(
-        tester
-            .widgetList<SwitchListTile>(find.byType(SwitchListTile))
-            .map((tile) => tile.value),
-        [true, true],
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isTrue,
       );
       await _tap(tester, 'Rejoindre');
       expect(find.textContaining('20 caractères.'), findsOneWidget);

@@ -33,15 +33,6 @@ class InitialCleanupTest {
         }
     }
 
-    @Test fun theStoreChosenAtSetupIsKeptDuringCleanup() {
-        assertEquals(CleanupAction.KEEP, cleanupAction(Aptoide.STORE, 0,
-            ApplicationInfo.CATEGORY_GAME, true, essential + Aptoide.STORE))
-        assertEquals(CleanupAction.REMOVE, cleanupAction(Aptoide.STORE, 0,
-            ApplicationInfo.CATEGORY_GAME, true, essential))
-        assertEquals(CleanupAction.REMOVE, cleanupAction("cm.aptoide.pt.fake", 0,
-            ApplicationInfo.CATEGORY_GAME, true, essential + Aptoide.STORE))
-    }
-
     @Test fun removesOrdinaryAppsEvenWithoutALauncher() {
         for (visible in listOf(false, true)) {
             assertEquals(CleanupAction.REMOVE,

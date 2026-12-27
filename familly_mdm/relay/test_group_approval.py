@@ -33,13 +33,13 @@ class GroupApprovalTest(unittest.TestCase):
         headers["X-Familly-Proof"] = hmac.digest(self.binding.key, payload.encode(), "sha256").hex()
         return self.managed.verify(self.channel, self.identifier, headers, self.answer)
 
-    def test_only_explicit_companion_order_installs_once_without_tablet_request(self):
+    def test_only_explicit_companion_approval_is_applied_once_without_tablet_request(self):
         self.assertEqual(self.boxes.put(self.box, self.identifier, self.answer, self.verify(False)), 422)
         for _ in range(2):
             self.assertEqual(self.boxes.put(self.box, self.identifier, self.answer, self.verify(True)), 204)
         self.assertTrue(self.managed.deliver_one())
         self.assertFalse(self.managed.deliver_one())
-        self.client.force_install.assert_called_once_with(self.binding.device, self.binding.policy, self.package)
+        self.client.allow_install.assert_called_once_with(self.binding.device, self.binding.policy, self.package)
         self.assertEqual(self.managed.status(self.channel, self.identifier), "applied")
 
     def test_rejects_mismatched_policy_package_and_existing_request(self):

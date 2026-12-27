@@ -17,7 +17,7 @@ internal object GoogleSupervision {
     const val SYSTEM = "com.google.android.gms.supervision"
     val packages = setOf(HELPER, SYSTEM)
 
-    private fun system(flags: Int) =
+    fun system(flags: Int) =
         flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
 
     // QR provisioning can leave Google Play on the system image only. Restore

@@ -16,7 +16,7 @@ import android.provider.Settings
 import java.util.concurrent.Executors
 
 /** Keep the existing persisted job ID and component across upgrades. The live
- * listener handles both APK and Play decisions while the managed service runs. */
+ * listener handles Play decisions while the managed service runs. */
 class PlaySyncJob : JobService() {
     companion object {
         private const val JOB_ID = 7104
@@ -33,8 +33,8 @@ class PlaySyncJob : JobService() {
 
         private fun pending(context: Context, remote: RemoteApprovals) =
             remote.linked && remote.relay.configured &&
-                (ScreenTime.managed(context) && FamilyPolicy(context).enabled || ManagedPlay.enabled(context)) &&
-                ApkQueue(context).list().any { it["status"] == "pending" }
+                (!ScreenTime.managed(context) || FamilyPolicy(context).enabled) &&
+                PlayRequests(context).list().any { it["status"] == "pending" }
 
         // A limited child has no screen-time service to listen while Familly is closed.
         private fun limitedAlerts(context: Context, remote: RemoteApprovals) =
@@ -103,7 +103,7 @@ class PlaySyncJob : JobService() {
                         main.post { MainActivity.foreground?.requestsChanged() }
                     } else if (success && ManagedPlay.enabled(context)) {
                         runCatching {
-                            if (ManagedPlay.reconcile(context, ApkQueue(context))) {
+                            if (ManagedPlay.reconcile(context, PlayRequests(context))) {
                                 main.post { MainActivity.foreground?.requestsChanged() }
                             }
                             remote.refreshManagedPlay(link)

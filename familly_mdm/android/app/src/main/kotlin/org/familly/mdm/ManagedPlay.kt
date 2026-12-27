@@ -19,7 +19,7 @@ internal object ManagedPlay {
     }.getOrNull()
 
     @Suppress("DEPRECATION")
-    fun reconcile(context: Context, queue: ApkQueue): Boolean {
+    fun reconcile(context: Context, queue: PlayRequests): Boolean {
         var changed = false
         for (row in queue.list()) {
             if (row["status"] != "approved" || row["source"] != "play" ||

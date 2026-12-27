@@ -139,9 +139,6 @@ class _Phone {
           'failed': false,
           'availableVersion': availableVersion,
         };
-      case 'installAptoide':
-        expect(state['admin'], isTrue);
-        state['aptoideStatus'] = 'pending';
       case 'refreshCatalog':
         state['catalog'] = {
           ..._catalog,
@@ -256,9 +253,8 @@ void main() {
       'password': _password,
       'parent': false,
       'cleanup': true,
-      'aptoide': true,
     });
-    expect(find.text('Signaler les tentatives Google Play'), findsNothing);
+    await _tap(tester, 'Annuler');
     expect(find.text('Applications'), findsWidgets);
     await _tap(tester, 'Réglages');
     expect(find.text('Passer en mode Parent'), findsNothing);
@@ -277,43 +273,7 @@ void main() {
     await _tap(tester, 'Nettoyer ce téléphone');
     await _create(tester);
     expect(phone.actions.single.arguments['cleanup'], isFalse);
-    expect(phone.actions.single.arguments['aptoide'], isTrue);
   });
-
-  testWidgets('Un parent peut refuser Aptoide et conserver le nettoyage', (
-    tester,
-  ) async {
-    final phone = _Phone(configured: false);
-    await phone.start(tester);
-    expect(
-      find.textContaining('installera automatiquement la boutique Aptoide'),
-      findsOneWidget,
-    );
-    await _tap(tester, 'Utiliser Aptoide');
-    await _create(tester);
-    expect(phone.actions.single.arguments['cleanup'], isTrue);
-    expect(phone.actions.single.arguments['aptoide'], isFalse);
-  });
-
-  testWidgets(
-    'Le parent peut installer la boutique pour un catalogue déjà actif',
-    (tester) async {
-      final phone = _Phone();
-      phone.state.addAll({'aptoide': true, 'aptoideStatus': 'missing'});
-      await phone.start(tester);
-      expect(find.text('Installer Aptoide'), findsNothing);
-      await _unlock(tester);
-      await _tap(tester, 'Réglages');
-      await tester.scrollUntilVisible(find.text('Installer Aptoide'), 180);
-      await _tap(tester, 'Installer Aptoide');
-      expect(phone.actions.last.method, 'installAptoide');
-      expect(find.text('Installer Aptoide'), findsNothing);
-      expect(
-        find.textContaining('Installation automatique de la boutique'),
-        findsOneWidget,
-      );
-    },
-  );
 
   testWidgets('Les réglages signalent les restrictions Android manquantes', (
     tester,
@@ -676,7 +636,6 @@ void main() {
     await _tap(tester, 'Réglages');
     final button = find.text(_checkUpdates);
     await tester.ensureVisible(button);
-    await tester.pumpAndSettle();
     await tester.tap(button);
     await tester.pump();
     await tester.tapAt(tester.getCenter(find.text('Vérification en cours…')));
@@ -815,7 +774,6 @@ void main() {
       expect(find.text('À qui est ce téléphone ?'), findsNothing);
       expect(find.text('Enfant'), findsNothing);
       expect(find.text('Nettoyer ce téléphone'), findsNothing);
-      expect(find.text('Utiliser Aptoide'), findsNothing);
       await _create(tester);
       expect(phone.actions.single.arguments, {
         'password': _password,
@@ -1033,7 +991,6 @@ void main() {
     expect(find.text('À qui est ce téléphone ?'), findsOneWidget);
     expect(find.text('Enfant'), findsOneWidget);
     expect(find.text('Nettoyer ce téléphone'), findsNothing);
-    expect(find.text('Utiliser Aptoide'), findsNothing);
     await _tap(tester, 'Parent');
     await _create(tester);
     expect(phone.actions.single.method, 'create');
@@ -1154,20 +1111,19 @@ void main() {
     expect(phone.actions, isEmpty);
   });
 
-  testWidgets(
-    'Une demande de fichier en mode limité ne déclenche aucune décision',
-    (tester) async {
-      final phone = _Phone(owner: false);
-      await phone.start(tester);
-      await _tap(tester, 'Demander une application');
-      expect(find.text('Dessin'), findsOneWidget);
-      expect(find.text('En attente'), findsWidgets);
-      expect(find.text('Refuser'), findsNothing);
-      expect(find.text('Autoriser'), findsNothing);
-      expect(find.text('Réglages'), findsNothing);
-      expect(phone.actions.single.method, 'pick');
-    },
-  );
+  testWidgets('Une demande enfant ne déclenche aucune décision', (
+    tester,
+  ) async {
+    final phone = _Phone();
+    await phone.start(tester);
+    await _tap(tester, 'Demander une application');
+    expect(find.text('Dessin'), findsOneWidget);
+    expect(find.text('En attente'), findsWidgets);
+    expect(find.text('Refuser'), findsNothing);
+    expect(find.text('Autoriser'), findsNothing);
+    expect(find.text('Réglages'), findsNothing);
+    expect(phone.actions.single.method, 'pick');
+  });
 
   testWidgets('Un mot de passe refusé laisse les réglages verrouillés', (
     tester,

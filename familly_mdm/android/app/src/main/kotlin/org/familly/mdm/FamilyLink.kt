@@ -104,7 +104,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     fun automaticUpdates(rule: AutomaticUpdates): String {
         require(rule.version > 0)
         return seal("automatic-updates", JSONObject()
-            .put("version", rule.version).put("allowed", rule.allowed).put("aptoide", rule.aptoide))
+            .put("version", rule.version).put("allowed", rule.allowed))
     }
 
     fun latestUpdates(messages: List<String>): AutomaticUpdates? = messages.mapNotNull { token ->
@@ -112,7 +112,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             val body = open("automatic-updates", token)
             val version = body.get("version")
             require(version is Int || version is Long)
-            AutomaticUpdates((version as Number).toLong(), body.get("allowed") as Boolean, body.opt("aptoide") == true)
+            AutomaticUpdates((version as Number).toLong(), body.get("allowed") as Boolean)
                 .takeIf { it.version > 0 }
         }.getOrNull()
     }.maxByOrNull { it.version }
@@ -205,11 +205,11 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         require(numbers.length() <= 20)
         val cleanNumbers = (0 until numbers.length()).map { numbers.getString(it) }
         val updates = if (body.has("autoUpdates")) AutomaticUpdates(
-            body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean, body.opt("aptoide") == true,
+            body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean,
         ) else AutomaticUpdates()
         val nonce = (body.opt("resetNonce") as? String)?.takeIf(resetNonce::matches)
         return mapOf("protected" to body.getBoolean("protected"),
-            "aptoide" to updates.aptoide, "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
+            "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
             "minutes" to time.getInt("minutes"), "numbers" to cleanNumbers,
             "level" to time.getInt("level"), "bonus" to time.getInt("bonus"),
             "repeat" to time.getBoolean("repeat"), "filter" to time.optBoolean("filter", false),
@@ -320,13 +320,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val ordinary = runCatching { open("request", token) }.getOrNull()
         val request = ordinary ?: open("managed-play-request", token)
         require(request.has("delivery") == (ordinary == null)) { invalid }
-        if (request.has("apkOrigin")) {
-            require(request.opt("apkOrigin") in setOf("fdroid", "aptoide") && !request.has("source") &&
-                !request.has("delivery") && PlayStore.validPackage(request.optString("packageName")) &&
-                targetDigest.matches(request.optString("sha256")) &&
-                targetDigest.matches(request.optString("signerSha256")) &&
-                request.optLong("size") in 1..200L * 1024 * 1024) { invalid }
-        }
+        require(!request.has("apkOrigin")) { invalid }
         require(request.opt("status") == "pending") { invalid }
         managedPackage(request)?.let { name ->
             // Only listing metadata crosses into the inbox. Local publish state is private to this parent.
@@ -363,46 +357,24 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         return request
     }
 
-    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis(),
-               archiveKey: String? = null, archiveReceiver: Boolean = false): String {
-        require(!archiveReceiver || archiveKey != null && request.opt("source") == "play" &&
-            request.opt("sha256") == PlayStore.digest(request.optString("packageName"))) { invalid }
+    fun answer(request: JSONObject, approve: Boolean, now: Long = System.currentTimeMillis()): String {
         require(!approve || request.optString("source") != "play" ||
             PlayStore.validPackage(request.optString("packageName"))) { "Application non identifiée." }
         val body = JSONObject().put("id", request.getString("id")).put("sha256", request.getString("sha256"))
             .put("approve", approve).put("issued", now)
-        if (archiveKey != null) {
-            require(approve && !request.has("delivery") && request.optString("source") != "appstore" &&
-                targetDigest.matches(archiveKey) && validManagedPackage(request.getString("packageName")))
-            if (archiveReceiver) body.put("archiveReceiver", true)
-            body.put("archiveKey", archiveKey).put("packageName", request.getString("packageName"))
-                .put("archiveSigner", request.optString("signerSha256"))
-        }
         return seal("answer", body)
     }
 
-    fun groupAnswer(listing: GroupListing, archiveKey: String? = null): String {
-        require(archiveKey == null || listing.store == "play" && listing.target == null && targetDigest.matches(archiveKey))
+    fun groupAnswer(listing: GroupListing): String {
         return seal("answer", JSONObject()
             .put("id", listing.id).put("approve", true).put("issued", listing.issued)
             .put("groupStore", listing.store).put("packageName", listing.name)
-            .put("sha256", listing.digest).put("managedTarget", listing.target)
-            .put("archiveKey", archiveKey))
+            .put("sha256", listing.digest).put("managedTarget", listing.target))
     }
 
-    fun archiveAnswer(row: JSONObject, key: String): String {
-        require(targetDigest.matches(key) && !row.has("source") && validManagedPackage(row.getString("packageName")))
-        return seal("answer", JSONObject().put("groupStore", "apk").put("approve", true)
-            .put("archiveKey", key).put("archiveSigner", row.getString("signerSha256"))
-            .put("apkOrigin", row.optString("apkOrigin").takeIf { it == "aptoide" })
-            .put("id", row.getString("id")).put("issued", row.getLong("createdAt"))
-            .put("packageName", row.getString("packageName")).put("sha256", row.getString("sha256"))
-            .put("version", row.getString("version")).put("size", row.getLong("size")))
-    }
-
-    fun archiveGrant(token: String, stored: Boolean = false): JSONObject {
+    // Read an existing receipt only to delete a pre-upgrade backup on uninstall.
+    fun storedArchiveGrant(token: String): JSONObject {
         val body = open("answer", token)
-        if (!stored) issuedAt(body, System.currentTimeMillis())
         val name = body.getString("packageName")
         val signer = body.optString("archiveSigner")
         val group = body.optString("groupStore")

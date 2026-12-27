@@ -363,27 +363,21 @@ final class ParentController {
       return state
     case "respond", "shareApproval":
       let channel = try string("channel")
-      let archiveKey: String?
-      if let value = arguments["archiveKey"], !(value is NSNull) {
-        guard next.data.relay != nil, let key = value as? String else {
-          throw ParentError("Vérifiez le relais et l’accord de synchronisation.")
-        }
-        archiveKey = key
-      } else {
-        archiveKey = nil
-      }
       let id, answer: String
       if method == "shareApproval" {
         guard next.data.relay != nil, let managed = arguments["managed"] as? Bool else {
           throw ParentError("Synchronisez les appareils du groupe.")
         }
         (id, answer) = try next.data.inbox.shareApproval(channel: channel, from: string("from"),
-          id: string("id"), managed: managed, archiveKey: archiveKey)
+          id: string("id"), managed: managed)
       } else {
         guard let approve = arguments["approve"] as? Bool else { throw ParentError("Décision manquante.") }
         id = try string("id")
-        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve,
-          archiveKey: archiveKey, archiveReceiver: arguments["archiveReceiver"] as? Bool == true)
+        if approve && !next.data.inbox.requests.contains(where: {
+          $0["channel"] as? String == channel && $0["id"] as? String == id &&
+          ["play", "appstore"].contains($0["source"] as? String ?? "")
+        }) { throw ParentError("Demandez une fiche de la boutique.") }
+        answer = try next.data.inbox.respond(channel: channel, id: id, approve: approve)
       }
       let managed = try next.data.inbox.managedPlayApproval(channel: channel, id: id, answer: answer)
       guard managed == nil || next.data.relay != nil else {
@@ -446,12 +440,12 @@ final class ParentController {
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
-    case "setChildUpdates", "setChildAptoide":
+    case "setChildUpdates":
       let channel = try string("channel")
       guard let allowed = arguments["allowed"] as? Bool, let relay = next.data.relay else {
         throw ParentError("Vérifiez le relais familial et le réglage des mises à jour.")
       }
-      try next.data.inbox.setChildUpdates(channel: channel, allowed: allowed, catalog: method == "setChildAptoide")
+      try next.data.inbox.setChildUpdates(channel: channel, allowed: allowed)
       try save(next)
       try await sendUpdates(channel: channel, inbox: next.data.inbox, relay: relay)
       _ = try requireSession(started)

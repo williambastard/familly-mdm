@@ -186,7 +186,7 @@ class ManagedPlay:
             if not binding or binding.fingerprint != target:
                 raise ManagementError("binding_changed")
             # Only one writer. No network calls under the mailbox lock.
-            self.client.force_install(binding.device, binding.policy, package)
+            self.client.allow_install(binding.device, binding.policy, package)
         except ManagementError as error:
             state = "queued" if error.retryable and attempts < 12 else "failed"
             print("Managed Google Play", state, error.code, file=sys.stderr)

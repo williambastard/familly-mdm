@@ -65,7 +65,6 @@ struct ParentInbox: Codable {
     let version: Int64
     let allowed: Bool
     let pending: Bool
-    var aptoide: Bool?
   }
 
   private struct DeviceAccess: Codable, Equatable {
@@ -130,23 +129,11 @@ struct ParentInbox: Codable {
                options: .regularExpression) != nil
     }
 
-    func allowsArchive(_ key: String) -> Bool {
-      func digest(_ value: String) -> Bool {
-        value.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
-      }
-      return valid && hasDecisionID && delivery == nil && source != "appstore" &&
-        ParentInbox.playListing(packageName) != nil && digest(key) && digest(sha256) &&
-        (source == "play" || digest(signerSha256)) &&
-        !["com.android.vending", "com.google.android.apps.work.clouddpc",
-          "com.google.android.apps.kids.familylinkhelper", "com.google.android.gms.supervision"]
-          .contains(packageName)
-    }
-
     var valid: Bool {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      guard apkOrigin == nil || ((apkOrigin == "fdroid" || apkOrigin == "aptoide") && source == nil && delivery == nil),
+      guard apkOrigin == nil,
         (delivery == nil) == (managedTarget == nil),
         status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
@@ -221,7 +208,6 @@ struct ParentInbox: Codable {
         "managedPlay": $0.value.managedTarget != nil,
         "canFactoryReset": $0.value.canFactoryReset,
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
-        "aptoide": $0.value.updates?.aptoide ?? false,
         "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
   }
@@ -369,8 +355,7 @@ struct ParentInbox: Codable {
     if let version = body["autoUpdatesVersion"] as? Int64,
       (1...8_640_000_000_000_000).contains(version), version >= (previous?.version ?? 0),
       let allowed = body["autoUpdates"] as? Bool {
-      phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false,
-        aptoide: body["aptoide"] as? Bool ?? false)
+      phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false)
     }
     let nonce = (body["resetNonce"] as? String).flatMap {
       $0.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) == nil ? nil : $0
@@ -391,19 +376,17 @@ struct ParentInbox: Codable {
     return ("ae000000000000000000000000000001", message)
   }
 
-  mutating func setChildUpdates(channel: String, allowed: Bool, catalog: Bool = false) throws {
+  mutating func setChildUpdates(channel: String, allowed: Bool) throws {
     guard var phone = phones[channel] else { throw Self.invalid }
     let version = max(Int64(Date().timeIntervalSince1970 * 1000), (phone.updates?.version ?? 0) + 1)
-    guard !catalog || (phone.platform != "ios" && phone.managedTarget == nil) else { throw Self.invalid }
-    phone.updates = AutomaticUpdates(version: version, allowed: catalog ? (phone.updates?.allowed ?? true) : allowed,
-      pending: true, aptoide: catalog ? allowed : (phone.updates?.aptoide ?? false))
+    phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: true)
     phones[channel] = phone
   }
 
   func updatesCommand(channel: String) throws -> (id: String, message: String)? {
     guard let phone = phones[channel] else { throw Self.invalid }
     guard let updates = phone.updates, updates.pending else { return nil }
-    let message = try Self.seal(["allowed": updates.allowed, "version": updates.version, "aptoide": updates.aptoide ?? false],
+    let message = try Self.seal(["allowed": updates.allowed, "version": updates.version],
       channel: channel, key: phone.key, purpose: "automatic-updates")
     return ("ad000000000000000000000000000001", message)
   }
@@ -414,7 +397,7 @@ struct ParentInbox: Codable {
       guard let body = try? Self.open(token, channel: channel, key: phone.key, purpose: "automatic-updates"),
         let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
         let allowed = body["allowed"] as? Bool else { return nil }
-      return AutomaticUpdates(version: version, allowed: allowed, pending: true, aptoide: body["aptoide"] as? Bool ?? false)
+      return AutomaticUpdates(version: version, allowed: allowed, pending: true)
     }.max { $0.version < $1.version }
     let previous = phone.updates
     if let sent, sent.version > (previous?.version ?? 0) { phone.updates = sent }
@@ -797,8 +780,7 @@ struct ParentInbox: Codable {
     }
   }
 
-  mutating func shareApproval(channel: String, from: String, id: String, managed: Bool,
-                              archiveKey: String? = nil) throws
+  mutating func shareApproval(channel: String, from: String, id: String, managed: Bool) throws
     -> (id: String, answer: String) {
     guard channel != from, var phone = phones[channel], let sender = phones[from],
       let original = sender.items.first(where: {
@@ -806,40 +788,17 @@ struct ParentInbox: Codable {
     }), managed == (phone.managedTarget != nil), !original.request.packageName.isEmpty else { throw Self.invalid }
     let source = original.request
     let issued = Int64(Date().timeIntervalSince1970 * 1000)
-    let store = source.source ?? "apk"
-    guard store == (phone.platform == "ios" ? "appstore" : "play") ||
-      (store == "apk" && archiveKey != nil) else { throw Self.invalid }
-    if let archiveKey {
-      // Check the original encrypted consent. A sent ordinary approval or an
-      // approval received from another parent cannot grant archive access.
-      guard !managed, phone.platform != "ios", sender.platform != "ios", sender.managedTarget == nil,
-        source.allowsArchive(archiveKey), let token = original.answer else { throw Self.invalid }
-      let grant = try Self.open(token, channel: from, key: sender.key, purpose: "answer")
-      guard let approval = grant["approve"] as? NSNumber, CFGetTypeID(approval) == CFBooleanGetTypeID(),
-        approval.boolValue, let date = grant["issued"] as? Int64,
-        (issued - Self.answerLifetime...issued + 300_000).contains(date),
-        grant["groupStore"] == nil, grant["managedTarget"] == nil,
-        grant["id"] as? String == id, grant["sha256"] as? String == source.sha256,
-        grant["packageName"] as? String == source.packageName,
-        grant["archiveSigner"] as? String == source.signerSha256,
-        grant["archiveKey"] as? String == archiveKey else { throw Self.invalid }
-    }
+    guard let store = source.source, store == (phone.platform == "ios" ? "appstore" : "play")
+      else { throw Self.invalid }
     let request = Request(id: UUID().uuidString.lowercased(), packageName: source.packageName,
       label: source.label, version: source.version, status: "pending", sha256: source.sha256,
-      signerSha256: source.signerSha256, source: store == "apk" ? nil : store,
+      signerSha256: source.signerSha256, source: store,
       delivery: managed ? "managed-play" : nil, managedTarget: phone.managedTarget,
-      apkOrigin: source.apkOrigin == "aptoide" ? "aptoide" : nil, createdAt: issued, size: source.size)
+      apkOrigin: nil, createdAt: issued, size: source.size)
     guard request.valid else { throw Self.invalid }
     var body: [String: Any] = ["id": request.id, "sha256": request.sha256, "approve": true,
       "issued": issued, "groupStore": store, "packageName": request.packageName]
     body["managedTarget"] = phone.managedTarget
-    if let archiveKey { body["archiveKey"] = archiveKey }
-    if store == "apk" {
-      body["apkOrigin"] = request.apkOrigin
-      body["archiveSigner"] = request.signerSha256
-      body["version"] = request.version
-      body["size"] = request.size
-    }
     let answer = try Self.seal(body, channel: channel, key: phone.key, purpose: "answer")
     try Self.makeRoom(&phone)
     phone.items.insert(Item(request: request, answer: answer, approved: true, groupStore: store), at: 0)
@@ -847,8 +806,7 @@ struct ParentInbox: Codable {
     return (request.id, answer)
   }
 
-  mutating func respond(channel: String, id: String, approve: Bool, archiveKey: String? = nil,
-                        archiveReceiver: Bool = false) throws -> String {
+  mutating func respond(channel: String, id: String, approve: Bool) throws -> String {
     guard var phone = phones[channel],
       let index = phone.items.firstIndex(where: { $0.request.id == id })
     else { throw ParentError("Demande inconnue.") }
@@ -857,24 +815,10 @@ struct ParentInbox: Codable {
       throw ParentError("Impossible d’autoriser une application non identifiée.")
     }
     let request = phone.items[index].request
-    var body: [String: Any] = [
+    let body: [String: Any] = [
       "id": id, "sha256": request.sha256, "approve": approve,
       "issued": Int64(Date().timeIntervalSince1970 * 1000),
     ]
-    if approve && request.apkOrigin == "aptoide" && phone.updates?.aptoide != true {
-      throw ParentError("Activez Aptoide pour cet appareil avant de confirmer.")
-    }
-    if archiveReceiver {
-      guard archiveKey != nil, request.source == "play" else { throw Self.invalid }
-      body["archiveReceiver"] = true
-    }
-    if let archiveKey {
-      guard approve, phone.platform != "ios", phone.managedTarget == nil, request.allowsArchive(archiveKey)
-      else { throw ParentError("Cet accord ne permet pas la synchronisation de l’application Android.") }
-      body["archiveKey"] = archiveKey
-      body["packageName"] = request.packageName
-      body["archiveSigner"] = request.signerSha256
-    }
     let answer = try Self.seal(body, channel: channel, key: phone.key, purpose: "answer")
     phone.items[index].answer = answer
     phone.items[index].approved = approve

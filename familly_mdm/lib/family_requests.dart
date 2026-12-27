@@ -3,15 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 typedef _Request = Map<Object?, Object?>;
-typedef _Application = ({
-  String source,
-  String? origin,
-  String name,
-  String digest,
-  String signer,
-  String version,
-  int size,
-});
+typedef _Application = ({String source, String name});
 
 final _channel = RegExp(r'^[0-9a-f]{32}$');
 final _requestId = RegExp(
@@ -19,17 +11,9 @@ final _requestId = RegExp(
 );
 final _package = RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$');
 final _appStoreId = RegExp(r'^[1-9][0-9]{0,17}$');
-final _digest = RegExp(r'^[0-9a-fA-F]{64}$');
-final _controls = RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true);
-
 _Application? _application(_Request row, String? platform) {
-  // Android APK requests omit source. A store listing is bound to its exact ID.
-  final source = row['source'] ?? 'apk';
-  final origin = row['apkOrigin'];
-  if (origin != null &&
-      (source != 'apk' || !const {'aptoide', 'fdroid'}.contains(origin))) {
-    return null;
-  }
+  final source = row['source'];
+  if (row.containsKey('apkOrigin')) return null;
   final managed = row['delivery'] == 'managed-play';
   if (row.containsKey('delivery') && (!managed || source != 'play')) {
     return null;
@@ -54,52 +38,19 @@ _Application? _application(_Request row, String? platform) {
   if (source == 'appstore') {
     if (platform != 'ios' || !_appStoreId.hasMatch(name)) return null;
   } else if (platform != 'android' ||
-      (source != 'play' && source != 'apk') ||
+      source != 'play' ||
       name.length > 255 ||
       name == 'org.familly.mdm' ||
       !_package.hasMatch(name)) {
     return null;
   }
-  if (source == 'apk') {
-    if (!_digest.hasMatch(digest) ||
-        !_digest.hasMatch(signer) ||
-        version.isEmpty ||
-        version.length > 80 ||
-        version != version.trim() ||
-        _controls.hasMatch(version) ||
-        size < 1 ||
-        size > 209715200) {
-      return null;
-    }
-  } else if (signer.isNotEmpty ||
+  if (signer.isNotEmpty ||
       version.isNotEmpty ||
       size != 0 ||
       digest != sha256.convert(utf8.encode('$source:$name')).toString()) {
     return null;
   }
-  return (
-    source: source,
-    origin: origin as String?,
-    name: name,
-    digest: digest,
-    signer: signer,
-    version: version,
-    size: size,
-  );
-}
-
-/// An existing request from another child can only receive the same decision
-/// when the store listing or the exact signed file matches.
-bool archiveRequest(
-  Map<Object?, Object?> original, {
-  Map<Object?, Object?>? matching,
-}) {
-  final app = _application(original, 'android');
-  return app != null &&
-      original['delivery'] == null &&
-      (matching == null ||
-          matching['delivery'] == null &&
-              app == _application(matching, 'android'));
+  return (source: source, name: name);
 }
 
 /// Keep first appearance order, including unmatched requests, and never decide
@@ -140,8 +91,8 @@ List<List<Map<Object?, Object?>>> groupRequests(
   return result;
 }
 
-/// Store approvals and file-bound Aptoide grants only cover the same child.
-/// Local file imports are handled separately.
+/// Devices with their own requests keep their own IDs. Only a verified store
+/// listing can give another device an approval without a local request.
 List<String> additionalApprovalChannels(
   List<Map<Object?, Object?>> batch,
   Map<String, String> groupByChannel,
@@ -158,7 +109,7 @@ List<String> additionalApprovalChannels(
     return [];
   }
   final app = _application(batch.first, platform);
-  if (app == null || app.source == 'apk' && app.origin != 'aptoide') return [];
+  if (app == null) return [];
   final requested = batch.map((row) => row['channel']).toSet();
   return [
     for (final entry in groupByChannel.entries)

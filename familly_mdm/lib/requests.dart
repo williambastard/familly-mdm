@@ -7,12 +7,6 @@ typedef RowData = Map<Object?, Object?>;
 bool managedPlayRequest(RowData item) =>
     item['source'] == 'play' && item['delivery'] == 'managed-play';
 
-bool aptoideRequest(RowData item) =>
-    item['source'] == null && item['apkOrigin'] == 'aptoide';
-
-bool fdroidRequest(RowData item) =>
-    item['source'] == null && item['apkOrigin'] == 'fdroid';
-
 // Older Android entries retain their original status when the grant is revoked.
 Object? requestStatus(RowData item) =>
     item['withdrawn'] == 'true' || item['withdrawn'] == true
@@ -23,7 +17,6 @@ List<RowData> rows(Object? value) => (value as List? ?? []).cast<RowData>();
 
 const _statuses = {
   'pending': ('En attente', amber),
-  'installing': ('Installation en cours', forest),
   'installed': ('Installée', forest),
   'approved': ('Autorisée', forest),
   'withdrawn': ('Accord retiré', amber),
@@ -112,17 +105,13 @@ class AppRequest extends StatelessWidget {
     this.decide,
     this.share,
     this.openPlay,
-    this.installArchive,
     this.checkDelivery,
-    this.limited = false,
   });
   final RowData item;
   final void Function(bool)? decide;
   final VoidCallback? share;
   final VoidCallback? openPlay;
-  final VoidCallback? installArchive;
   final VoidCallback? checkDelivery;
-  final bool limited;
 
   @override
   Widget build(BuildContext context) {
@@ -139,11 +128,6 @@ class AppRequest extends StatelessWidget {
         ? DateTime.fromMillisecondsSinceEpoch(createdAt)
         : null;
     String two(int value) => value.toString().padLeft(2, '0');
-    final bytes = item['size'];
-    final size = bytes is int
-        ? (bytes / (1024 * 1024)).toStringAsFixed(2).replaceAll('.', ',')
-        : null;
-    final pick = item['archiveAction'] == 'pick';
     final renew = item['playAction'] == 'renew';
     return Panel(
       child: Padding(
@@ -269,48 +253,26 @@ class AppRequest extends StatelessWidget {
                       ),
                     ),
                 ] else if (unidentified)
-                  Text(
-                    status != 'pending'
-                        ? 'Tentative Google Play'
-                        : decide != null
-                        ? 'Clic sur « Installer » dans le Play Store. Pour autoriser l’application, demandez à l’enfant de partager sa fiche avec Familly MDM.'
-                        : 'Dans le Play Store, partage la fiche avec Familly MDM pour demander l’accord.',
-                  )
+                  const Text('Application non identifiée. Choisis sa fiche dans Familly → Demander sur Google Play.')
                 else if (play) ...[
-                  if (managed && status == 'pending')
+                  if (status == 'pending')
                     const Text(
-                      'Après accord, Google Play installera automatiquement cette application sur l’appareil géré.',
-                    )
-                  else if (managed &&
-                      status == 'approved' &&
-                      item['child'] != null)
+                      'Après l’accord du parent, l’enfant confirme l’installation dans le Play Store.',
+                    ),
+                  if (status == 'approved' && item['child'] != null)
                     Text(
                       item['sent'] == true
-                          ? 'Le relais a reçu l’accord. Le téléphone de l’enfant confirmera l’installation dans son historique.'
-                          : 'Accord enregistré sur ce téléphone. Synchronisez à nouveau pour lancer l’installation.',
-                    )
-                  else if (!managed && status == 'pending')
-                    const Text(
-                      'Après accord, le bouton dans Familly ouvre la fiche Google Play. L’enfant confirme dans la boutique.',
-                    )
-                  else if (!managed &&
-                      status == 'approved' &&
-                      item['child'] != null)
-                    const Text(
-                      'Accord envoyé. L’enfant peut installer ou mettre à jour l’application depuis Familly.',
+                          ? 'Accord envoyé. L’enfant peut installer l’application dans le Play Store après synchronisation.'
+                          : 'Accord enregistré. Transmettez la réponse à l’enfant.',
                     ),
                   if (openPlay != null &&
                       !withdrawn &&
                       item['child'] == null &&
-                      const {'open', 'update'}.contains(item['playAction']))
+                      item['playAction'] == 'open')
                     FilledButton.icon(
                       onPressed: openPlay,
                       icon: const Icon(Icons.download_rounded),
-                      label: Text(
-                        item['playAction'] == 'update'
-                            ? 'Mettre à jour'
-                            : 'Installer',
-                      ),
+                      label: const Text('Installer'),
                     )
                   else if (openPlay != null && (!withdrawn || renew))
                     TextButton.icon(
@@ -325,36 +287,9 @@ class AppRequest extends StatelessWidget {
                       }),
                     ),
                 ],
-                if (item['archiveMessage'] case final String message
-                    when !withdrawn)
-                  Text(message),
-                if (installArchive != null && (!withdrawn || pick))
-                  FilledButton.icon(
-                    onPressed: installArchive,
-                    icon: Icon(
-                      pick ? Icons.file_open_rounded : Icons.download_rounded,
-                    ),
-                    label: Text(switch (item['archiveAction']) {
-                      'pick' when aptoideRequest(item) =>
-                        'Redemander sur Aptoide',
-                      'pick' => 'Choisir un nouveau fichier APK',
-                      'update' => 'Installer la mise à jour',
-                      _ => 'Installer',
-                    }),
-                  ),
-                if (aptoideRequest(item))
-                  Text(
-                    status == 'pending'
-                        ? 'Aptoide · Installation automatique après accord du parent.'
-                        : 'Source du fichier · Aptoide',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                if (fdroidRequest(item))
-                  Text(
-                    status == 'pending'
-                        ? 'Ancien APK F-Droid. Installation dès l’accord du parent.'
-                        : 'Source du fichier · F-Droid',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                if (!play && !appStore)
+                  const Text(
+                    'Ancienne demande de fichier. Partage la fiche Google Play pour faire une nouvelle demande.',
                   ),
                 DefaultTextStyle.merge(
                   style: const TextStyle(
@@ -366,11 +301,6 @@ class AppRequest extends StatelessWidget {
                     runSpacing: 5,
                     alignment: WrapAlignment.spaceBetween,
                     children: [
-                      if (!play &&
-                          !appStore &&
-                          size != null &&
-                          item['version'] != null)
-                        Text('Version ${item['version']}  ·  $size Mio'),
                       if (date != null)
                         Text(
                           '${two(date.day)}/${two(date.month)} à ${two(date.hour)} h ${two(date.minute)}',
@@ -388,25 +318,6 @@ class AppRequest extends StatelessWidget {
               ],
             ),
             if (decide != null && !withdrawn) ...[
-              if (!play && !appStore)
-                ExpansionTile(
-                  title: const Text(
-                    'Empreintes SHA-256',
-                    style: TextStyle(fontSize: 14),
-                  ),
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(bottom: 12),
-                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Fichier\n${item['sha256']}\n\nCertificat de signature\n${item['signerSha256']}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
               const SizedBox(height: 12),
               LayoutBuilder(
                 builder: (context, constraints) {
@@ -414,9 +325,9 @@ class AppRequest extends StatelessWidget {
                     onPressed: () => decide!(false),
                     child: const Text('Refuser'),
                   );
-                  if (unidentified) return refuse;
+                  if (unidentified || !play && !appStore) return refuse;
                   final approve = FilledButton(
-                    onPressed: limited ? null : () => decide!(true),
+                    onPressed: () => decide!(true),
                     child: const Text('Autoriser'),
                   );
                   final font = MediaQuery.textScalerOf(context).scale(15);

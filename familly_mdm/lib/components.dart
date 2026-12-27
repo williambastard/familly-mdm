@@ -330,7 +330,6 @@ class EntryForm extends StatefulWidget {
     bool parent,
     bool cleanup, {
     required bool createFamily,
-    required bool aptoide,
   })
   onSubmit;
   @override
@@ -346,7 +345,6 @@ class _EntryFormState extends State<EntryForm> {
       widget.parentOnly || (chooseRole && widget.parentChoice == true);
   bool get canCreateFamily => widget.familySetup && asParent;
   bool cleanup = true;
-  bool aptoide = true;
   bool obscure = true;
   String? error;
 
@@ -382,7 +380,6 @@ class _EntryFormState extends State<EntryForm> {
         asParent,
         cleanup,
         createFamily: createFamily,
-        aptoide: aptoide,
       );
     }
   }
@@ -455,16 +452,6 @@ class _EntryFormState extends State<EntryForm> {
             ),
             value: cleanup,
             onChanged: (v) => setState(() => cleanup = v),
-          ),
-        ),
-        Panel(
-          child: SwitchListTile(
-            title: const Text('Utiliser Aptoide'),
-            subtitle: const Text(
-              'Familly installera automatiquement la boutique Aptoide sur ce téléphone. Chaque application demandée par l’enfant nécessitera votre accord.',
-            ),
-            value: aptoide,
-            onChanged: (value) => setState(() => aptoide = value),
           ),
         ),
         const Text(
@@ -563,7 +550,6 @@ class Prompt extends StatefulWidget {
     this.action = 'Valider',
     this.hidden = const {},
     this.allowPaste = false,
-    this.option,
   });
   final String title;
   final String description;
@@ -572,7 +558,6 @@ class Prompt extends StatefulWidget {
   final String action;
   final Set<int> hidden;
   final bool allowPaste;
-  final Widget? option;
   @override
   State<Prompt> createState() => _PromptState();
 }
@@ -606,10 +591,6 @@ class _PromptState extends State<Prompt> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(widget.description),
-        if (widget.option case final option?) ...[
-          const SizedBox(height: 12),
-          option,
-        ],
         for (final (i, label) in widget.fields.indexed) ...[
           space,
           TextField(

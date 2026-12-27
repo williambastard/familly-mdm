@@ -145,21 +145,7 @@ Future<List<MethodCall>> _start(
       case 'sync':
       case 'openApprovedPlay':
       case 'openPlay':
-      case 'aptoide':
-      case 'setChildAptoide':
-        break;
-      case 'searchAptoide':
-        return [
-          {
-            'packageName': _package,
-            'id': 42,
-            'code': 7,
-            'label': 'Dessin',
-            'version': '2.1',
-            'size': 512,
-          },
-        ];
-      case 'requestAptoide':
+      case 'playClicks':
         break;
       default:
         fail('Méthode inattendue ${call.method}');
@@ -183,38 +169,18 @@ Future<void> _tap(WidgetTester tester, String label) async {
 void main() {
   setUpAll(() => WebViewPlatform.instance = _FakeWebViewPlatform());
 
-  testWidgets(
-    'Aptoide remplace Play et prépare la version choisie sans installation',
-    (tester) async {
-      final calls = await _start(tester, {
-        'aptoide': true,
-        'aptoideShare': 'dessin',
-        'playShare': _package,
-      });
-      expect(find.text('Demander sur Google Play'), findsNothing);
-      expect(find.text('Fiche Google Play partagée'), findsNothing);
-      await _tap(tester, 'Demander une application');
-      expect(calls, isEmpty);
-      await _tap(tester, 'Rechercher');
-      expect(calls.single.arguments, {'query': 'dessin'});
-      await _tap(tester, 'Dessin');
-      expect(calls, hasLength(1));
-      await _tap(tester, 'Annuler');
-      expect(calls, hasLength(1));
-      await _tap(tester, 'Dessin');
-      await _tap(tester, 'Demander');
-      expect(calls.map((c) => c.method), ['searchAptoide', 'requestAptoide']);
-      expect(calls.last.arguments, {
-        'id': 42,
-        'code': 7,
-        'packageName': _package,
-      });
-      expect(
-        find.textContaining('attend l’accord de ton parent'),
-        findsOneWidget,
-      );
-    },
-  );
+  testWidgets('Un partage Android attend confirmation puis envoie la demande', (
+    tester,
+  ) async {
+    final calls = await _start(tester, {'playShare': _package});
+    expect(calls, isEmpty);
+    expect(find.text(_package), findsOneWidget);
+    await _tap(tester, 'Demander cette application');
+    expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
+    expect(calls.first.arguments, {'link': _link});
+    expect(find.text('Autoriser'), findsNothing);
+    expect(find.text('Demander cette application'), findsNothing);
+  });
 
   for (final ready in [true, false]) {
     testWidgets(
@@ -236,13 +202,15 @@ void main() {
     );
   }
 
-  testWidgets('Sans activation parentale, aucune recherche et aucun fichier', (
+  testWidgets('Le collage d’une fiche reste possible sans relais', (
     tester,
   ) async {
-    final calls = await _start(tester, {'aptoide': false});
-    await _tap(tester, 'Demander une application');
-    expect(find.byType(TextField), findsNothing);
-    expect(calls, isEmpty);
+    final calls = await _start(tester, {'relay': false, 'server': ''});
+    await _tap(tester, 'Demander sur Google Play');
+    await tester.enterText(find.byType(TextField), _link);
+    await _tap(tester, 'Demander');
+    expect(calls.single.method, 'requestPlay');
+    expect(calls.single.arguments, {'link': _link});
   });
 
   testWidgets('Un accord Play retiré exige une nouvelle demande', (
@@ -266,30 +234,6 @@ void main() {
     await _tap(tester, 'Redemander l’accord');
     expect(calls.map((c) => c.method), ['requestPlay', 'sync']);
     expect(calls.first.arguments, {'link': _link});
-  });
-
-  testWidgets('Une réinstallation Aptoide demande un nouvel accord', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {
-      'aptoide': true,
-      'requests': [
-        {
-          'id': 'ancienne-demande',
-          'packageName': _package,
-          'apkOrigin': 'aptoide',
-          'status': 'withdrawn',
-          'archiveAction': 'pick',
-        },
-      ],
-    });
-    const action = 'Redemander sur Aptoide';
-    await tester.scrollUntilVisible(find.text(action), 200);
-    await _tap(tester, action);
-    expect(calls, isEmpty);
-    await _tap(tester, 'Rechercher');
-    expect(calls.single.method, 'searchAptoide');
-    expect(calls.single.arguments, {'query': _package});
   });
 
   testWidgets('Un APK retiré doit être sélectionné de nouveau', (tester) async {
@@ -439,22 +383,19 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  testWidgets('Le parent active le catalogue à distance sur un seul Android', (
+  testWidgets('La surveillance du Play Store exige un accord explicite', (
     tester,
   ) async {
-    final calls = await _start(tester, {
-      'admin': true,
-      'parent': true,
-      'owner': false,
-      'children': [
-        {..._child, 'platform': 'android'},
-      ],
-    });
-    await _tap(tester, 'Téléphones');
-    await tester.scrollUntilVisible(find.text('Activer Aptoide'), 180);
-    await _tap(tester, 'Activer Aptoide');
-    expect(calls.single.method, 'setChildAptoide');
-    expect(calls.single.arguments, {'channel': _childChannel, 'allowed': true});
+    final calls = await _start(tester, {'admin': true});
+    await _tap(tester, 'Réglages');
+    await tester.scrollUntilVisible(find.text('Tentatives Google Play'), 180);
+    await _tap(tester, 'Tentatives Google Play');
+    await _tap(tester, 'Annuler');
+    expect(calls, isEmpty);
+    await _tap(tester, 'Tentatives Google Play');
+    await _tap(tester, 'Accepter et continuer');
+    expect(calls.single.method, 'playClicks');
+    expect(calls.single.arguments, {'active': true});
   });
 
   testWidgets(
