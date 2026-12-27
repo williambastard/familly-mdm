@@ -7,6 +7,9 @@ typedef RowData = Map<Object?, Object?>;
 bool managedPlayRequest(RowData item) =>
     item['source'] == 'play' && item['delivery'] == 'managed-play';
 
+bool aptoideRequest(RowData item) =>
+    item['source'] == null && item['apkOrigin'] == 'aptoide';
+
 bool fdroidRequest(RowData item) =>
     item['source'] == null && item['apkOrigin'] == 'fdroid';
 
@@ -332,10 +335,19 @@ class AppRequest extends StatelessWidget {
                       pick ? Icons.file_open_rounded : Icons.download_rounded,
                     ),
                     label: Text(switch (item['archiveAction']) {
+                      'pick' when aptoideRequest(item) =>
+                        'Redemander sur Aptoide',
                       'pick' => 'Choisir un nouveau fichier APK',
                       'update' => 'Installer la mise à jour',
                       _ => 'Installer',
                     }),
+                  ),
+                if (aptoideRequest(item))
+                  Text(
+                    status == 'pending'
+                        ? 'Aptoide · Installation automatique après accord du parent.'
+                        : 'Source du fichier · Aptoide',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 if (fdroidRequest(item))
                   Text(

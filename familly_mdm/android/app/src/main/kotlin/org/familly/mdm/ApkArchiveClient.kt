@@ -32,6 +32,7 @@ internal data class ArchiveInfo(
     val signer: String,
     val size: Long,
     internal val envelope: String,
+    val singleApkDigest: String?,
 )
 
 /** One random 32-byte secret per family and package. Only a separate derived
@@ -113,10 +114,11 @@ internal class ApkArchiveClient(
         return manifest(String(bytes, Charsets.UTF_8)).info
     }
 
-    fun upload(release: ArchiveRelease, stillAllowed: () -> Boolean = { true }): Boolean {
+    fun upload(release: ArchiveRelease, approvedDigest: String?, stillAllowed: () -> Boolean = { true }): Boolean {
         require(PlayStore.validPackage(release.name) && release.version > 0 &&
             hex64.matches(release.signer.lowercase()) && release.files.size in 1..MAX_FILES) { INVALID }
         val files = release.files.toList()
+        require(approvedDigest == null || files.size == 1) { INVALID }
         val sizes = files.map {
             val size = it.length()
             require(it.isFile && size in 1L..MAX_SIZE) { INVALID }
@@ -153,6 +155,7 @@ internal class ApkArchiveClient(
             parts += Part(sizes[i], hash.digest())
         }
         check(index == transfer.count && used == 0) { INVALID }
+        check(approvedDigest == null || parts.single().digest.updateHex() == approvedDigest) { INVALID }
         val plain = ByteArrayOutputStream()
         // V1 binary manifest. ASCII strings have a two-byte length. File order
         // is base first, then splits. No device file paths are serialized.
@@ -232,7 +235,7 @@ internal class ApkArchiveClient(
                     Part(length, ByteArray(32).also { input.readFully(it) })
                 }
                 check(input.read() == -1 && chunks(size) == transfer.count) { INVALID }
-                Manifest(ArchiveInfo(name, version, signer, size, envelope), transfer, parts)
+                Manifest(ArchiveInfo(name, version, signer, size, envelope, parts.singleOrNull()?.digest?.updateHex()), transfer, parts)
             }
         } catch (_: Exception) {
             throw IOException(INVALID)

@@ -254,7 +254,7 @@ void main() {
       'parent': false,
       'cleanup': true,
     });
-    await _tap(tester, 'Annuler');
+    expect(find.text('Signaler les tentatives Google Play'), findsNothing);
     expect(find.text('Applications'), findsWidgets);
     await _tap(tester, 'Réglages');
     expect(find.text('Passer en mode Parent'), findsNothing);
@@ -636,6 +636,7 @@ void main() {
     await _tap(tester, 'Réglages');
     final button = find.text(_checkUpdates);
     await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
     await tester.tap(button);
     await tester.pump();
     await tester.tapAt(tester.getCenter(find.text('Vérification en cours…')));
@@ -1111,19 +1112,20 @@ void main() {
     expect(phone.actions, isEmpty);
   });
 
-  testWidgets('Une demande enfant ne déclenche aucune décision', (
-    tester,
-  ) async {
-    final phone = _Phone();
-    await phone.start(tester);
-    await _tap(tester, 'Demander une application');
-    expect(find.text('Dessin'), findsOneWidget);
-    expect(find.text('En attente'), findsWidgets);
-    expect(find.text('Refuser'), findsNothing);
-    expect(find.text('Autoriser'), findsNothing);
-    expect(find.text('Réglages'), findsNothing);
-    expect(phone.actions.single.method, 'pick');
-  });
+  testWidgets(
+    'Une demande de fichier en mode limité ne déclenche aucune décision',
+    (tester) async {
+      final phone = _Phone(owner: false);
+      await phone.start(tester);
+      await _tap(tester, 'Demander une application');
+      expect(find.text('Dessin'), findsOneWidget);
+      expect(find.text('En attente'), findsWidgets);
+      expect(find.text('Refuser'), findsNothing);
+      expect(find.text('Autoriser'), findsNothing);
+      expect(find.text('Réglages'), findsNothing);
+      expect(phone.actions.single.method, 'pick');
+    },
+  );
 
   testWidgets('Un mot de passe refusé laisse les réglages verrouillés', (
     tester,

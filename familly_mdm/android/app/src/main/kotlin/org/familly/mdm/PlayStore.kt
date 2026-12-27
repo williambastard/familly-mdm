@@ -28,13 +28,6 @@ internal object PlayStore {
         return fields.singleOrNull { it.startsWith("id=") }?.substring(3)?.takeIf(::validPackage)
     }
 
-    // A click is only an advisory signal. Some versions expose just the button
-    // label. Never infer a package from a display name, search result or previous tap.
-    fun clickedPackage(sender: String?, labels: List<String>): String? {
-        if (sender != STORE || labels.none { it.trim().lowercase() in setOf("installer", "install") }) return null
-        return labels.mapNotNull(::packageFromLink).distinct().singleOrNull().orEmpty()
-    }
-
     fun digest(name: String) = MessageDigest.getInstance("SHA-256")
         .digest("play:$name".toByteArray()).joinToString("") { "%02x".format(it) }
 }

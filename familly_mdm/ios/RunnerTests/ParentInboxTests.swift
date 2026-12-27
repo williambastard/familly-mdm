@@ -190,6 +190,37 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertEqual(inbox.children[1]["accessPending"] as? Bool, true)
   }
 
+  func testAptoideRequiresActivationAndUsesTheExactFileForTheGroup() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Téléphone", code: code)
+    let tablet = "374708fff7719dd5979ec875d56cd228"
+    let tabletKey = Data(repeating: 0, count: 16)
+    try inbox.addChild(name: "Tablette", code: ParentInbox.pairCode(key: tabletKey, channel: tablet))
+    let key = String(repeating: "a", count: 64)
+    let digest = String(repeating: "b", count: 64)
+    let request = try ParentInbox.seal([
+      "id": id, "apkOrigin": "aptoide", "status": "pending", "label": "Dessin",
+      "createdAt": 1_800_000_000_000, "packageName": "org.example.game", "size": 20,
+      "sha256": digest, "signerSha256": String(repeating: "c", count: 64), "version": "2",
+    ], channel: channel, key: Data(0...15), purpose: "request")
+    try inbox.receive(request)
+    XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true, archiveKey: key))
+    try inbox.setChildUpdates(channel: channel, allowed: true, catalog: true)
+    try inbox.setChildUpdates(channel: channel, allowed: false)
+    let command = try XCTUnwrap(inbox.updatesCommand(channel: channel))
+    let policy = try ParentInbox.open(command.message, channel: channel, key: Data(0...15), purpose: "automatic-updates")
+    XCTAssertEqual(policy["aptoide"] as? Bool, true)
+    XCTAssertEqual(policy["allowed"] as? Bool, false)
+    _ = try inbox.respond(channel: channel, id: id, approve: true, archiveKey: key)
+    inbox.markSent(channel: channel, id: id)
+    let peer = try inbox.shareApproval(channel: tablet, from: channel, id: id, managed: false, archiveKey: key)
+    let body = try ParentInbox.open(peer.answer, channel: tablet, key: tabletKey, purpose: "answer")
+    XCTAssertEqual(body["sha256"] as? String, digest)
+    XCTAssertEqual(body["apkOrigin"] as? String, "aptoide")
+    XCTAssertEqual(body["groupStore"] as? String, "apk")
+    XCTAssertEqual(body["archiveKey"] as? String, key)
+  }
+
   func testAutomaticUpdatesAreIndependentAndPersistUntilAndroidConfirms() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "Alice", code: code)

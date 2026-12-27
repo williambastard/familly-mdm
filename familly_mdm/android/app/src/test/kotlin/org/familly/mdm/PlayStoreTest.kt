@@ -59,14 +59,8 @@ class PlayStoreTest {
         )) assertNull(invalid, PlayStore.packageFromLink(invalid))
     }
 
-    @Test fun onlyPlayInstallClicksAreReportedAndUnknownClicksCannotBeApproved() {
-        assertNull(PlayStore.clickedPackage("org.example", listOf("Installer", link)))
-        for (other in listOf("Mettre à jour", "Acheter", "Désinstaller", "Rechercher", "Uninstall")) {
-            assertNull(PlayStore.clickedPackage(PlayStore.STORE, listOf(other, link)))
-        }
-        assertEquals(name, PlayStore.clickedPackage(PlayStore.STORE, listOf("INSTALL", link)))
-        val unknown = requireNotNull(PlayStore.clickedPackage(PlayStore.STORE, listOf("Installer", "Dessin")))
-        assertEquals("", unknown)
+    @Test fun unidentifiedLegacyRequestsCannotBeApproved() {
+        val unknown = ""
         store.submitPlay(unknown)
         val row = store.list().single()
         val id = row["id"] as String

@@ -71,7 +71,8 @@ class FamilyPolicy(private val context: Context) {
     private val storeUpdates = StoreUpdateWindow(context)
 
     internal val automaticUpdates get() = synchronized(FamilyPolicy::class.java) {
-        AutomaticUpdates(settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true))
+        AutomaticUpdates(settings.getLong("autoUpdatesVersion", 0), settings.getBoolean("autoUpdates", true),
+            settings.getBoolean("aptoide", false))
     }
 
     internal fun setAutomaticUpdates(rule: AutomaticUpdates) = synchronized(FamilyPolicy::class.java) {
@@ -79,7 +80,7 @@ class FamilyPolicy(private val context: Context) {
         if (rule.version <= automaticUpdates.version) return@synchronized
         if (!rule.allowed && !ScreenTimeService.googleSetup) closeStoreUpdates()
         check(settings.edit().putLong("autoUpdatesVersion", rule.version)
-            .putBoolean("autoUpdates", rule.allowed).commit())
+            .putBoolean("autoUpdates", rule.allowed).putBoolean("aptoide", rule.aptoide).commit())
     }
 
     internal fun refreshStoreUpdates() = synchronized(FamilyPolicy::class.java) {
@@ -295,18 +296,6 @@ class FamilyPolicy(private val context: Context) {
         closeStoreUpdates()
         check(settings.edit().putBoolean("enabled", active).commit())
         applyRestrictions()
-    }
-
-    @Suppress("DEPRECATION")
-    internal fun alreadyUpdatable(name: String): Boolean {
-        if (!automaticUpdates.allowed || !guarded || !PlayStore.validPackage(name)) return false
-        return try {
-            val app = pm.getApplicationInfo(name, 0)
-            app.enabled && app.flags and ApplicationInfo.FLAG_INSTALLED != 0 &&
-                !dpm.isApplicationHidden(admin, name) && !pm.isPackageSuspended(name)
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
-        }
     }
 
     // Called with the ID and package of the same freshly revalidated approval.

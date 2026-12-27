@@ -35,8 +35,14 @@ class ApkQueue(private val context: Context) {
         }
     }
 
+    internal fun submitAptoide(apk: File, release: AptoideRelease, allowed: () -> Boolean) =
+        store.submit(apk::inputStream, release.name, allowed) { file ->
+            require(file.length() == release.size)
+            inspect(file, release) + ("apkOrigin" to "aptoide")
+        }
+
     @Suppress("DEPRECATION")
-    private fun inspect(file: File): Map<String, String> {
+    private fun inspect(file: File, release: AptoideRelease? = null): Map<String, String> {
         val manager = context.packageManager
         val info = requireNotNull(
             manager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -48,6 +54,27 @@ class ApkQueue(private val context: Context) {
         val signerSha256 = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hex()
         require(info.packageName != context.packageName) {
             "Le gestionnaire familial ne peut pas se mettre à jour par ce canal."
+        }
+        if (release != null) {
+            // Aptoide publishes a SHA-1 certificate identifier. All family decisions
+            // and archives independently bind the actual APK and signer with SHA-256.
+            require(info.packageName == release.name && info.longVersionCode == release.code &&
+                signers?.size == 1 &&
+                MessageDigest.getInstance("SHA-1").digest(signer.toByteArray()).hex() == release.certificate) {
+                "Le certificat, le paquet ou la version diffère de la fiche Aptoide."
+            }
+            val installed = try {
+                manager.getPackageInfo(release.name, PackageManager.GET_SIGNING_CERTIFICATES)
+            } catch (_: PackageManager.NameNotFoundException) { null }
+            if (installed != null) {
+                require(canManageApp(release.name, requireNotNull(installed.applicationInfo).flags, context.packageName)) {
+                    "Cette application système ou protégée ne peut pas être mise à jour par Aptoide."
+                }
+                require(installed.signingInfo?.apkContentsSigners?.singleOrNull() == signer &&
+                    installed.longVersionCode < info.longVersionCode) {
+                    "L’application est déjà à jour ou utilise un autre certificat."
+                }
+            }
         }
         val app = requireNotNull(info.applicationInfo) { "Application illisible." }
         require(app.minSdkVersion <= Build.VERSION.SDK_INT && app.flags and ApplicationInfo.FLAG_TEST_ONLY == 0 &&
@@ -275,6 +302,7 @@ internal class ApkStore(private val directory: File) {
     fun submit(
         open: () -> InputStream,
         expectedPackage: String? = null,
+        allowed: () -> Boolean = { true },
         inspect: (File) -> Map<String, String>,
     ) = synchronized(importLock) {
         check(directory.isDirectory || directory.mkdirs()) { "Stockage local inaccessible." }
@@ -313,6 +341,7 @@ internal class ApkStore(private val directory: File) {
                 require(rows.none {
                     it["packageName"] == request["packageName"] && it["status"] !in terminal
                 }) { "Une demande est déjà en cours pour cette application." }
+                check(allowed()) { "La demande n’est plus autorisée." }
                 state.save(listOf(request) + rows)
             }
             id

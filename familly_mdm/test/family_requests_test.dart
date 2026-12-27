@@ -32,6 +32,21 @@ Map<Object?, Object?> _request(
 };
 
 void main() {
+  test('Aptoide reste lié au fichier et aux Android du même enfant', () {
+    final first = _request(_a, source: 'apk')..['apkOrigin'] = 'aptoide';
+    final file = _request(_b, source: 'apk');
+    expect(additionalApprovalChannels([first], _groups, _android), [_b]);
+    expect(
+      additionalApprovalChannels([first], _groups, {..._android, _b: 'ios'}),
+      isEmpty,
+    );
+    expect(archiveRequest(first, matching: file), isFalse);
+    file['apkOrigin'] = 'aptoide';
+    expect(archiveRequest(first, matching: file), isTrue);
+    file['sha256'] = '0' * 64;
+    expect(archiveRequest(first, matching: file), isFalse);
+  });
+
   test(
     'extends a single verified listing only within one group and one platform',
     () {

@@ -2,13 +2,16 @@ package org.familly.mdm
 
 /** Separate revision so changing a time budget (including a group edit) never
  * changes another phone's update policy. Version zero is the install default. */
-internal data class AutomaticUpdates(val version: Long = 0, val allowed: Boolean = true) {
+internal data class AutomaticUpdates(val version: Long = 0, val allowed: Boolean = true, val aptoide: Boolean = false) {
     init {
-        require(version in 0..8_640_000_000_000_000L && (version > 0 || allowed))
+        require(version in 0..8_640_000_000_000_000L && (version > 0 || allowed && !aptoide))
     }
 
     fun next(allowed: Boolean, now: Long = System.currentTimeMillis()) =
-        AutomaticUpdates(maxOf(now, version + 1), allowed)
+        copy(version = maxOf(now, version + 1), allowed = allowed)
+
+    fun withAptoide(enabled: Boolean, now: Long = System.currentTimeMillis()) =
+        next(allowed, now).copy(aptoide = enabled)
 
     fun permitsStoreUpdates(protected: Boolean, interactive: Boolean, charging: Boolean) =
         allowed && protected && !interactive && charging

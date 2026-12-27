@@ -1,3 +1,0 @@
-<resources>
-    <string name="play_attempts_description">Signale au parent les clics sur « Installer » dans le Play Store. Quand la fiche est identifiée, le parent peut approuver la demande. Aucun accès au contenu des fenêtres et aucun clic automatique.</string>
-</resources>

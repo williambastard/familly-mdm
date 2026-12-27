@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 typedef _Request = Map<Object?, Object?>;
 typedef _Application = ({
   String source,
-  bool fdroid,
+  String? origin,
   String name,
   String digest,
   String signer,
@@ -25,6 +25,11 @@ final _controls = RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true);
 _Application? _application(_Request row, String? platform) {
   // Android APK requests omit source. A store listing is bound to its exact ID.
   final source = row['source'] ?? 'apk';
+  final origin = row['apkOrigin'];
+  if (origin != null &&
+      (source != 'apk' || !const {'aptoide', 'fdroid'}.contains(origin))) {
+    return null;
+  }
   final managed = row['delivery'] == 'managed-play';
   if (row.containsKey('delivery') && (!managed || source != 'play')) {
     return null;
@@ -74,7 +79,7 @@ _Application? _application(_Request row, String? platform) {
   }
   return (
     source: source,
-    fdroid: row['apkOrigin'] == 'fdroid',
+    origin: origin as String?,
     name: name,
     digest: digest,
     signer: signer,
@@ -135,8 +140,8 @@ List<List<Map<Object?, Object?>>> groupRequests(
   return result;
 }
 
-/// Devices with their own requests keep their own IDs. Only a verified store
-/// listing can give another device an approval without a local request.
+/// Store approvals and file-bound Aptoide grants only cover the same child.
+/// Local file imports are handled separately.
 List<String> additionalApprovalChannels(
   List<Map<Object?, Object?>> batch,
   Map<String, String> groupByChannel,
@@ -153,7 +158,7 @@ List<String> additionalApprovalChannels(
     return [];
   }
   final app = _application(batch.first, platform);
-  if (app == null || app.source == 'apk') return [];
+  if (app == null || app.source == 'apk' && app.origin != 'aptoide') return [];
   final requested = batch.map((row) => row['channel']).toSet();
   return [
     for (final entry in groupByChannel.entries)

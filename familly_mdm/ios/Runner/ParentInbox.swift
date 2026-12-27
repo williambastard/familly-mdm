@@ -65,6 +65,7 @@ struct ParentInbox: Codable {
     let version: Int64
     let allowed: Bool
     let pending: Bool
+    var aptoide: Bool?
   }
 
   private struct DeviceAccess: Codable, Equatable {
@@ -145,7 +146,7 @@ struct ParentInbox: Codable {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      guard apkOrigin == nil || (apkOrigin == "fdroid" && source == nil && delivery == nil),
+      guard apkOrigin == nil || ((apkOrigin == "fdroid" || apkOrigin == "aptoide") && source == nil && delivery == nil),
         (delivery == nil) == (managedTarget == nil),
         status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }
@@ -220,6 +221,7 @@ struct ParentInbox: Codable {
         "managedPlay": $0.value.managedTarget != nil,
         "canFactoryReset": $0.value.canFactoryReset,
         "accessBlocked": $0.value.access?.blocked == true, "accessPending": $0.value.access?.pending == true,
+        "aptoide": $0.value.updates?.aptoide ?? false,
         "autoUpdates": $0.value.updates?.allowed ?? true, "autoUpdatesPending": $0.value.updates?.pending == true,
         "settings": ($0.value.desiredSettings ?? $0.value.reportedSettings)?.row ?? [:]] }
   }
@@ -367,7 +369,8 @@ struct ParentInbox: Codable {
     if let version = body["autoUpdatesVersion"] as? Int64,
       (1...8_640_000_000_000_000).contains(version), version >= (previous?.version ?? 0),
       let allowed = body["autoUpdates"] as? Bool {
-      phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false)
+      phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: false,
+        aptoide: body["aptoide"] as? Bool ?? false)
     }
     let nonce = (body["resetNonce"] as? String).flatMap {
       $0.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) == nil ? nil : $0
@@ -388,17 +391,19 @@ struct ParentInbox: Codable {
     return ("ae000000000000000000000000000001", message)
   }
 
-  mutating func setChildUpdates(channel: String, allowed: Bool) throws {
+  mutating func setChildUpdates(channel: String, allowed: Bool, catalog: Bool = false) throws {
     guard var phone = phones[channel] else { throw Self.invalid }
     let version = max(Int64(Date().timeIntervalSince1970 * 1000), (phone.updates?.version ?? 0) + 1)
-    phone.updates = AutomaticUpdates(version: version, allowed: allowed, pending: true)
+    guard !catalog || (phone.platform != "ios" && phone.managedTarget == nil) else { throw Self.invalid }
+    phone.updates = AutomaticUpdates(version: version, allowed: catalog ? (phone.updates?.allowed ?? true) : allowed,
+      pending: true, aptoide: catalog ? allowed : (phone.updates?.aptoide ?? false))
     phones[channel] = phone
   }
 
   func updatesCommand(channel: String) throws -> (id: String, message: String)? {
     guard let phone = phones[channel] else { throw Self.invalid }
     guard let updates = phone.updates, updates.pending else { return nil }
-    let message = try Self.seal(["allowed": updates.allowed, "version": updates.version],
+    let message = try Self.seal(["allowed": updates.allowed, "version": updates.version, "aptoide": updates.aptoide ?? false],
       channel: channel, key: phone.key, purpose: "automatic-updates")
     return ("ad000000000000000000000000000001", message)
   }
@@ -409,7 +414,7 @@ struct ParentInbox: Codable {
       guard let body = try? Self.open(token, channel: channel, key: phone.key, purpose: "automatic-updates"),
         let version = body["version"] as? Int64, (1...8_640_000_000_000_000).contains(version),
         let allowed = body["allowed"] as? Bool else { return nil }
-      return AutomaticUpdates(version: version, allowed: allowed, pending: true)
+      return AutomaticUpdates(version: version, allowed: allowed, pending: true, aptoide: body["aptoide"] as? Bool ?? false)
     }.max { $0.version < $1.version }
     let previous = phone.updates
     if let sent, sent.version > (previous?.version ?? 0) { phone.updates = sent }
@@ -823,13 +828,14 @@ struct ParentInbox: Codable {
       label: source.label, version: source.version, status: "pending", sha256: source.sha256,
       signerSha256: source.signerSha256, source: store == "apk" ? nil : store,
       delivery: managed ? "managed-play" : nil, managedTarget: phone.managedTarget,
-      apkOrigin: nil, createdAt: issued, size: source.size)
+      apkOrigin: source.apkOrigin == "aptoide" ? "aptoide" : nil, createdAt: issued, size: source.size)
     guard request.valid else { throw Self.invalid }
     var body: [String: Any] = ["id": request.id, "sha256": request.sha256, "approve": true,
       "issued": issued, "groupStore": store, "packageName": request.packageName]
     body["managedTarget"] = phone.managedTarget
     if let archiveKey { body["archiveKey"] = archiveKey }
     if store == "apk" {
+      body["apkOrigin"] = request.apkOrigin
       body["archiveSigner"] = request.signerSha256
       body["version"] = request.version
       body["size"] = request.size
@@ -855,6 +861,9 @@ struct ParentInbox: Codable {
       "id": id, "sha256": request.sha256, "approve": approve,
       "issued": Int64(Date().timeIntervalSince1970 * 1000),
     ]
+    if approve && request.apkOrigin == "aptoide" && phone.updates?.aptoide != true {
+      throw ParentError("Activez Aptoide pour cet appareil avant de confirmer.")
+    }
     if archiveReceiver {
       guard archiveKey != nil, request.source == "play" else { throw Self.invalid }
       body["archiveReceiver"] = true

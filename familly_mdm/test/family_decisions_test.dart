@@ -48,6 +48,7 @@ void main() {
     bool managedTablet = false,
     bool managedPhone = false,
     bool managedRequest = false,
+    bool aptoide = false,
   }) async {
     responses = [];
     api = FamilyApi(
@@ -69,15 +70,16 @@ void main() {
           'child': phone['name'],
           'id': '12345678-1000-4321-8000-01234567890$index',
           'label': 'Agenda',
-          'source': 'play',
+          if (!aptoide) 'source': 'play',
+          if (aptoide) 'apkOrigin': 'aptoide',
           if (managedRequest) 'delivery': 'managed-play',
           'packageName': 'org.example.agenda',
           'sha256': sha256
               .convert(utf8.encode('play:org.example.agenda'))
               .toString(),
-          'size': 0,
-          'signerSha256': '',
-          'version': '',
+          'size': aptoide ? 10000 : 0,
+          'signerSha256': aptoide ? '1' * 64 : '',
+          'version': aptoide ? '2.3' : '',
           'status': 'pending',
           'createdAt': 42,
         },
@@ -157,6 +159,64 @@ void main() {
     await tester.pumpAndSettle();
     expect(count.hitTestable(), findsOneWidget);
   }
+
+  testWidgets(
+    'Un seul accord Aptoide installe sur le téléphone et réplique la sauvegarde',
+    (tester) async {
+      await start(tester, onlyPhone: true, aptoide: true);
+      await tap(tester, 'Autoriser');
+      expect(
+        find.textContaining('Aptoide a fourni ce fichier'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Téléphone · Tablette'), findsOneWidget);
+      expect(
+        find.textContaining('tous les Android de la famille'),
+        findsNothing,
+      );
+      await tap(tester, 'Autoriser sur 2 appareils');
+      expect(responses.map((c) => c.method), ['respond', 'shareApproval']);
+      expect(responses.first.arguments['approve'], true);
+      expect(
+        responses.first.arguments['archiveKey'],
+        matches(RegExp(r'^[0-9a-f]{64}$')),
+      );
+      expect(
+        responses.last.arguments['archiveKey'],
+        responses.first.arguments['archiveKey'],
+      );
+      expect(responses.last.arguments['channel'], _phones.last['channel']);
+    },
+  );
+
+  testWidgets('Aptoide exclut une tablette inscrite à Managed Google Play', (
+    tester,
+  ) async {
+    await start(tester, onlyPhone: true, aptoide: true, managedTablet: true);
+    await tap(tester, 'Autoriser');
+    expect(find.textContaining('Téléphone · Tablette'), findsNothing);
+    await tap(tester, 'Autoriser');
+    expect(responses.single.method, 'respond');
+    expect(responses.single.arguments['channel'], _phones.first['channel']);
+    expect(responses.single.arguments['archiveKey'], isNotNull);
+  });
+
+  testWidgets('Refuser Aptoide ne crée aucune sauvegarde', (tester) async {
+    await start(tester, onlyPhone: true, aptoide: true);
+    await tap(tester, 'Refuser');
+    await tap(tester, 'Refuser');
+    expect(responses.single.method, 'respond');
+    expect(responses.single.arguments['approve'], false);
+    expect(responses.single.arguments.containsKey('archiveKey'), false);
+  });
+
+  testWidgets('Un accord Aptoide en conflit ne se propage pas', (tester) async {
+    await start(tester, onlyPhone: true, aptoide: true, conflict: true);
+    await tap(tester, 'Autoriser');
+    await tap(tester, 'Autoriser sur 2 appareils');
+    expect(responses.single.method, 'respond');
+    expect(find.textContaining('Décision à vérifier pour'), findsOneWidget);
+  });
 
   for (final managed in [false, true]) {
     testWidgets(

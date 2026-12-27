@@ -105,8 +105,11 @@ internal object ApprovedPlay {
                 }
             } else if (missing) {
                 if (archive == null) result["archiveAction"] = "pick"
-                result["message"] = if (archive == null) "Choisis son fichier APK pour demander un nouvel accord."
-                    else "Application absente de ce téléphone."
+                result["message"] = when {
+                    archive != null -> "Application absente de ce téléphone."
+                    row["apkOrigin"] == "aptoide" -> "Retourne sur Aptoide pour demander un nouvel accord."
+                    else -> "Choisis son fichier APK pour demander un nouvel accord."
+                }
             }
             result
         }

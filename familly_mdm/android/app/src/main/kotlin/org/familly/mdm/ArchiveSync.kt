@@ -71,7 +71,9 @@ internal object ArchiveSync {
                 if (size !in 1..209715200L || version.length !in 1..80) continue
                 val consumed = context.getSharedPreferences("group_approvals", Context.MODE_PRIVATE)
                 if (consumed.contains(id) && current(context, name, id) == null) continue
-                ApkQueue(context).acceptArchive(mapOf(
+                val origin = if (grant.opt("apkOrigin") == "aptoide")
+                    mapOf("apkOrigin" to "aptoide") else emptyMap()
+                ApkQueue(context).acceptArchive(origin + mapOf(
                     "id" to id, "packageName" to name, "label" to name, "archiveGroup" to "true",
                     "sha256" to grant.getString("sha256"), "createdAt" to grant.getLong("issued"),
                     "signerSha256" to grant.getString("archiveSigner"), "version" to version, "size" to size,
@@ -336,8 +338,13 @@ internal object ArchiveSync {
                 throw ArchiveIssue("La signature installée diffère de celle de l’application autorisée.")
             p.edit().putBoolean("seen:$id", true).apply()
         }
+        // Each Aptoide approval authorizes one standalone APK. A later update
+        // or a different build signed by the same publisher needs its own grant.
+        val approvedDigest = if (row["apkOrigin"] == "aptoide") grant.getString("sha256") else null
         val latest = client.latest()
         if (!allowed()) return
+        if (latest != null && approvedDigest != null && latest.singleApkDigest != approvedDigest)
+            throw ArchiveIssue("La sauvegarde diffère du fichier Aptoide approuvé.")
         if (latest != null) {
             if (latest.name != name || latest.version < known ||
                 signer.isNotEmpty() && latest.signer != signer || local != null && local.signer != latest.signer)
@@ -345,6 +352,10 @@ internal object ArchiveSync {
             p.edit().putLong("version:$id", latest.version).putString("signer:$id", latest.signer).apply()
         }
         val now = System.currentTimeMillis()
+        if (approvedDigest != null && latest != null && local != null && local.version > latest.version) {
+            message(context, id, "Une version plus récente est déjà installée.")
+            return
+        }
         if (local != null && local.version > (latest?.version ?: 0L) &&
             canSupplyArchive(groupStore, latest != null, local.installedAt, grant.getLong("issued"))) {
             // A Play approval never authorizes an arbitrary APK with the same package name.
@@ -362,7 +373,7 @@ internal object ArchiveSync {
                 throw ArchiveIssue("La sauvegarde dépasse la limite de 512 Mio ou de 128 fichiers.")
             message(context, id, "Sauvegarde chiffrée en cours…")
             check(allowed())
-            if (client.upload(local) { allowed() && installer.installed(name) == local }) {
+            if (client.upload(local, approvedDigest) { allowed() && installer.installed(name) == local }) {
                 if (!allowed()) return
                 p.edit().putLong("version:$id", local.version).putString("signer:$id", local.signer).apply()
                 message(context, id, "Sauvegarde à jour sur le relais.")

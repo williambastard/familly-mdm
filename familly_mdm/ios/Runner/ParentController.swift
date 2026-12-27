@@ -446,12 +446,12 @@ final class ParentController {
       let auth = try next.data.inbox.relayCredential(channel: channel)
       try await relay.put(channel: channel, id: policy.id, message: policy.message, auth: auth, session: network)
       _ = try requireSession(started)
-    case "setChildUpdates":
+    case "setChildUpdates", "setChildAptoide":
       let channel = try string("channel")
       guard let allowed = arguments["allowed"] as? Bool, let relay = next.data.relay else {
         throw ParentError("Vérifiez le relais familial et le réglage des mises à jour.")
       }
-      try next.data.inbox.setChildUpdates(channel: channel, allowed: allowed)
+      try next.data.inbox.setChildUpdates(channel: channel, allowed: allowed, catalog: method == "setChildAptoide")
       try save(next)
       try await sendUpdates(channel: channel, inbox: next.data.inbox, relay: relay)
       _ = try requireSession(started)

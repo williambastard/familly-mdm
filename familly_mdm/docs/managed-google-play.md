@@ -4,7 +4,7 @@ L’enfant demande une application en partageant sa fiche Google Play ou en coll
 
 **Le téléphone télécharge l’application directement depuis Google Play.** Le relais ne reçoit et ne stocke aucun APK pour cette demande. Si Google refuse l’installation, Familly indique l’échec sans essayer une autre source.
 
-Quand un groupe comprend au moins un appareil inscrit à Managed Google Play, Familly ne propose pas de sauvegarde pour cet accord groupé. Sur les appareils du groupe encore gérés par Familly, l’enfant doit toucher « Installer » dans Google Play si Android ne peut pas restaurer l’application. Les sauvegardes autorisées auparavant restent inchangées.
+Quand un groupe comprend au moins un appareil inscrit à Managed Google Play, Familly ne propose pas de sauvegarde pour cet accord groupé. Sur les appareils du groupe gérés par Familly, l’enfant peut ouvrir une fiche Google Play déjà approuvée et confirmer dans la boutique. Les nouvelles demandes [Aptoide](../README.md#demandes-aptoide-et-notifications) restent réservées aux Android gérés par Familly. Les sauvegardes autorisées auparavant restent inchangées.
 
 L’application reste imposée et l’utilisateur ne peut pas la désinstaller tant que cette règle est en vigueur. L’administrateur contrôle son retrait. Voir la [distribution des applications](https://developers.google.com/android/management/apps) et les [types d’installation](https://developers.google.com/android/management/reference/rest/v1/enterprises.policies#InstallType).
 

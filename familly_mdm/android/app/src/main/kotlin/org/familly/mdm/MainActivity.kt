@@ -77,6 +77,7 @@ class MainActivity : FlutterActivity() {
     private var shareRequest: ShareRequest? = null
     private var awaitingConsent = false
     @Volatile private var sharedPackage = ""
+    @Volatile private var sharedAptoide = ""
     private class AppPermission(val permission: String, val result: MethodChannel.Result, val child: Boolean) {
         var expectingPause = true
         var granted: Boolean? = null
@@ -108,7 +109,9 @@ class MainActivity : FlutterActivity() {
     private fun readShare(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
         // Intents are untrusted. Only prefill a proposal, never send a request from an Intent.
-        sharedPackage = PlayStore.packageFromLink(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()).orEmpty()
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        sharedPackage = PlayStore.packageFromLink(text).orEmpty()
+        sharedAptoide = Aptoide.sharedSearch(text).orEmpty()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -237,6 +240,27 @@ class MainActivity : FlutterActivity() {
                 "parentActivity", "parentRemaining" -> result.success(
                     auth.parentRemaining(call.method == "parentActivity" && foreground === this)
                 )
+                "searchAptoide", "requestAptoide" -> {
+                    val started = generation
+                    fun allowed() = !BuildConfig.PARENT_ONLY && started == generation && foreground === this &&
+                        !parent && auth.configured && !auth.unlocked && policy.guarded &&
+                        policy.automaticUpdates.aptoide && !ManagedPlay.enabled(this) &&
+                        ScreenTime.allowedDuringTimeout(this) == null
+                    run(result, Aptoide.network) {
+                        check(allowed()) { "Activez Aptoide sur l’Android géré pour utiliser le catalogue." }
+                        if (call.method == "searchAptoide") {
+                            val rows = Aptoide.search(call.argument<String>("query").orEmpty())
+                            check(allowed()) { "La session a changé." }
+                            rows
+                        } else {
+                            Aptoide.request(applicationContext, requireNotNull(call.argument<Number>("id")).toLong(),
+                                requireNotNull(call.argument<String>("packageName")),
+                                requireNotNull(call.argument<Number>("code")).toLong(), ::allowed)
+                            sharedAptoide = ""
+                            Unit
+                        }
+                    }
+                }
                 "pick" -> pick(result, call.argument<String>("packageName"))
                 "startScreenShare" -> requestScreenShare(result, call.argument<Boolean>("untilLock") == true,
                     call.argument<String>("inviteId"))
@@ -297,7 +321,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
-                "configureDevice", "connectGoogleChild", "playClicks", "callFilter",
+                "configureDevice", "connectGoogleChild", "callFilter",
                 "requestResetPermission" -> openSettings(call, result)
                 "emergency" -> emergency(result)
                 "refreshCatalog", "checkAppUpdate", "forceAppUpdate" -> {
@@ -496,11 +520,6 @@ class MainActivity : FlutterActivity() {
                     return
                 }
                 "callFilter" -> TimeoutCalls.filterIntent(this)
-                "playClicks" -> {
-                    val active = call.argument<Boolean>("active") == true
-                    PlayAttemptService.consent(this, active)
-                    if (active) systemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) else null
-                }
                 else -> error("Réglage inconnu.")
             }
             if (settings != null) {
@@ -650,8 +669,8 @@ class MainActivity : FlutterActivity() {
             "pushEnabled" to (admin && parent && remote.push.enabled),
             "pushStatus" to if (admin && parent) remote.push.status else "",
             "parentOnly" to BuildConfig.PARENT_ONLY,
-            "playClicks" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.enabled(this)),
-            "playConsent" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.consented(this)),
+            "aptoide" to (!parent && policy.owner && !managedPlay && policy.automaticUpdates.aptoide),
+            "aptoideShare" to if (!admin && policy.guarded && !managedPlay) sharedAptoide else "",
             "managedPlay" to managedPlay,
             "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
             "time" to if (auth.configured && policy.owner) ScreenTime.snapshot(this, admin) else emptyMap<String, Any>(),
@@ -742,6 +761,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "dismissPlay" -> {
                     sharedPackage = ""
+                    sharedAptoide = ""
                     return Unit
                 }
                 "requestPlay" -> {
@@ -764,6 +784,13 @@ class MainActivity : FlutterActivity() {
                         val ready = policy.restoreGoogleSupervision(name, requested = true)
                         sharedPackage = ""
                         return if (ready) "supervisionReady" else "supervisionApproved"
+                    } else {
+                        // Only renew a historical Play request on a family-managed phone.
+                        val prior = queue.list().firstOrNull { it["packageName"] == name }
+                        check(prior?.get("source") == "play" && prior["delivery"] == null &&
+                            prior["status"] in setOf("approved", "installed", "withdrawn")) {
+                            "Pour une nouvelle demande, utilise le catalogue Aptoide."
+                        }
                     }
                     queue.submitPlay(name, target)
                     sharedPackage = ""
@@ -865,6 +892,7 @@ class MainActivity : FlutterActivity() {
                 "sendChildMessage" -> remote.sendChildMessage(string("channel"), string("text"))
                 "inviteScreen" -> remote.inviteScreen(string("channel"))
                 "setChildApp" -> remote.setChildApp(string("channel"), string("packageName"), bool("blocked"))
+                "setChildAptoide" -> remote.setChildUpdates(string("channel"), bool("allowed"), catalog = true)
                 "setChildUpdates" -> remote.setChildUpdates(string("channel"), bool("allowed"))
                 "setChildAccess" -> remote.setChildAccess(
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
@@ -908,6 +936,11 @@ class MainActivity : FlutterActivity() {
                     "Cette demande doit être traitée sur le téléphone du parent."
                 }
                 installer.decide(id, bool("approve"))
+            }
+            "aptoide" -> {
+                check(policy.owner && !ManagedPlay.enabled(this))
+                policy.setAutomaticUpdates(policy.automaticUpdates.withAptoide(bool("allowed")))
+                PlaySyncJob.refresh(applicationContext, immediate = true)
             }
             "autoUpdates" -> {
                 policy.setAutomaticUpdates(policy.automaticUpdates.next(bool("allowed")))

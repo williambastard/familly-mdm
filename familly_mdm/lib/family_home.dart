@@ -211,7 +211,6 @@ extension _FamilyManagement on _FamilyHomeState {
       return;
     }
     final started = epoch;
-    var offerPlay = false;
     final isParent = creation == null ? parent : creation['parent'] == true;
     final server = previous?.server ?? state?['server'];
     late FamilyApi api;
@@ -307,13 +306,6 @@ extension _FamilyManagement on _FamilyHomeState {
       } else {
         await refreshFamily(manual: true);
       }
-      offerPlay =
-          creation != null &&
-          !isParent &&
-          active(started) &&
-          owner &&
-          !setupPending &&
-          familyError == null;
     } catch (error) {
       if (active(started)) notify(_familyMessage(error));
     } finally {
@@ -323,7 +315,6 @@ extension _FamilyManagement on _FamilyHomeState {
         listenForRequests();
       }
     }
-    if (offerPlay && active(started) && admin) await configurePlayClicks(true);
   }
 
   Future<void> abandonApplication() async {

@@ -104,7 +104,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
     fun automaticUpdates(rule: AutomaticUpdates): String {
         require(rule.version > 0)
         return seal("automatic-updates", JSONObject()
-            .put("version", rule.version).put("allowed", rule.allowed))
+            .put("version", rule.version).put("allowed", rule.allowed).put("aptoide", rule.aptoide))
     }
 
     fun latestUpdates(messages: List<String>): AutomaticUpdates? = messages.mapNotNull { token ->
@@ -112,7 +112,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             val body = open("automatic-updates", token)
             val version = body.get("version")
             require(version is Int || version is Long)
-            AutomaticUpdates((version as Number).toLong(), body.get("allowed") as Boolean)
+            AutomaticUpdates((version as Number).toLong(), body.get("allowed") as Boolean, body.opt("aptoide") == true)
                 .takeIf { it.version > 0 }
         }.getOrNull()
     }.maxByOrNull { it.version }
@@ -205,11 +205,11 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         require(numbers.length() <= 20)
         val cleanNumbers = (0 until numbers.length()).map { numbers.getString(it) }
         val updates = if (body.has("autoUpdates")) AutomaticUpdates(
-            body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean,
+            body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean, body.opt("aptoide") == true,
         ) else AutomaticUpdates()
         val nonce = (body.opt("resetNonce") as? String)?.takeIf(resetNonce::matches)
         return mapOf("protected" to body.getBoolean("protected"),
-            "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
+            "aptoide" to updates.aptoide, "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version, "time" to mapOf(
             "minutes" to time.getInt("minutes"), "numbers" to cleanNumbers,
             "level" to time.getInt("level"), "bonus" to time.getInt("bonus"),
             "repeat" to time.getBoolean("repeat"), "filter" to time.optBoolean("filter", false),
@@ -321,7 +321,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         val request = ordinary ?: open("managed-play-request", token)
         require(request.has("delivery") == (ordinary == null)) { invalid }
         if (request.has("apkOrigin")) {
-            require(request.opt("apkOrigin") == "fdroid" && !request.has("source") &&
+            require(request.opt("apkOrigin") in setOf("fdroid", "aptoide") && !request.has("source") &&
                 !request.has("delivery") && PlayStore.validPackage(request.optString("packageName")) &&
                 targetDigest.matches(request.optString("sha256")) &&
                 targetDigest.matches(request.optString("signerSha256")) &&
@@ -394,6 +394,7 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         require(targetDigest.matches(key) && !row.has("source") && validManagedPackage(row.getString("packageName")))
         return seal("answer", JSONObject().put("groupStore", "apk").put("approve", true)
             .put("archiveKey", key).put("archiveSigner", row.getString("signerSha256"))
+            .put("apkOrigin", row.optString("apkOrigin").takeIf { it == "aptoide" })
             .put("id", row.getString("id")).put("issued", row.getLong("createdAt"))
             .put("packageName", row.getString("packageName")).put("sha256", row.getString("sha256"))
             .put("version", row.getString("version")).put("size", row.getLong("size")))

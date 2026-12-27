@@ -86,6 +86,10 @@ class ApprovedInstaller(private val context: Context) {
             }
             return
         }
+        if (request["apkOrigin"] == "aptoide" && !policy.automaticUpdates.aptoide) {
+            queue.transition(id, "pending", "failed", "Aptoide a été désactivé par le parent.")
+            return
+        }
         val apk = try {
             queue.verifiedFile(id)
         } catch (e: Exception) {
@@ -115,7 +119,7 @@ class ApprovedInstaller(private val context: Context) {
         val policy = FamilyPolicy(context)
         if (!policy.guarded || !policy.automaticUpdates.allowed) return false
         val row = queue.list().firstOrNull { it["id"] == id && it["status"] == "pending" &&
-            it["source"] != "play" } ?: return false
+            it["source"] != "play" && it["apkOrigin"] != "aptoide" } ?: return false
         val name = row["packageName"] as String
         if (name == context.packageName) return false
         val installed = current(name) ?: return false

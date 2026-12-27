@@ -1,7 +1,5 @@
 package org.familly.mdm
 
-import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -15,64 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityManager
-import android.widget.Toast
 import java.util.concurrent.Executors
-
-/** Opt-in, Play Store clicks only. No window access, screen captures or automated taps. */
-class PlayAttemptService : AccessibilityService() {
-    companion object {
-        private fun prefs(context: Context) = context.getSharedPreferences("device", MODE_PRIVATE)
-        fun consented(context: Context) = prefs(context).getBoolean("playClicks", false)
-
-        fun consent(context: Context, enabled: Boolean) {
-            check(prefs(context).edit().putBoolean("playClicks", enabled).commit())
-        }
-
-        fun enabled(context: Context) = consented(context) &&
-            context.getSystemService(AccessibilityManager::class.java)
-                .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                .any { it.resolveInfo.serviceInfo.packageName == context.packageName &&
-                    it.resolveInfo.serviceInfo.name == PlayAttemptService::class.java.name }
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.eventType != AccessibilityEvent.TYPE_VIEW_CLICKED || !consented(this)) return
-        val name = PlayStore.clickedPackage(event.packageName?.toString(),
-            (event.text + listOfNotNull(event.contentDescription)).map { it.toString() }) ?: return
-        val context = applicationContext
-        MainActivity.worker.execute {
-            if (!consented(context) || !ScreenTime.managed(context) ||
-                ScreenTime.allowedDuringTimeout(context) != null) return@execute
-            val policy = FamilyPolicy(context)
-            runCatching { policy.expirePlayInstallWindow() }
-            if (name in GoogleSupervision.packages) {
-                // Even an approved listing must not let a child open the global install window.
-                if (policy.guarded) runCatching { policy.restoreGoogleSupervision(name, requested = true) }
-                return@execute
-            }
-            if (policy.alreadyUpdatable(name)) return@execute
-            // The grant is opened before showing Play. A click is never an authorization.
-            if (!policy.guarded) return@execute
-            val message = try {
-                ApkQueue(context).submitPlay(name)
-                if (name.isEmpty()) "Tentative enregistrée. Partage la fiche avec Familly MDM pour demander l’accord."
-                else "Demande Google Play enregistrée."
-            } catch (_: IllegalArgumentException) {
-                return@execute // Same pending request. Never send a new push for each tap.
-            } catch (_: Exception) {
-                "Demande impossible. Vérifie la file dans Familly MDM."
-            }
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            }
-            PlaySyncJob.refresh(context, immediate = true)
-        }
-    }
-
-    override fun onInterrupt() = Unit
-}
 
 /** Keep the existing persisted job ID and component across upgrades. The live
  * listener handles both APK and Play decisions while the managed service runs. */
