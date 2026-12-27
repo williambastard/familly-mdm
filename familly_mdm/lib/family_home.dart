@@ -13,6 +13,87 @@ extension _FamilyManagement on _FamilyHomeState {
     transport: widget.familyTransport,
   );
 
+  void stopLiveTime() {
+    timeListener?.cancel();
+    timeListener = null;
+    watchedRoster = null;
+    liveTime = null;
+    timeDisconnected = false;
+  }
+
+  // One read for all children. A roster refresh, dialog or mailbox read must
+  // not restart the subscription or replace a newer live balance.
+  void listenForTime() {
+    final current = family;
+    final r = current?.roster;
+    if (!mounted ||
+        !admin ||
+        !parent ||
+        current == null ||
+        r == null ||
+        !r.assignments.entries.any(
+          (e) =>
+              r.plans.containsKey(e.value) &&
+              r.devices[e.key]?['platform'] == 'android',
+        ) ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      stopLiveTime();
+      return;
+    }
+    if (watchedRoster == r) return;
+    stopLiveTime();
+    watchedRoster = r;
+    final started = epoch;
+    final api = _api(current);
+    void schedule(Duration delay) {
+      late final Timer timer;
+      bool valid() =>
+          active(started) && admin && timeListener == timer && roster == r;
+      timer = Timer(delay, () async {
+        if (!valid()) return;
+        var retry = const Duration(milliseconds: 100);
+        try {
+          final next = await api.watchTime(current, liveTime?.revision);
+          if (!valid()) return;
+          if (next.version != r.version) {
+            // Only the regular authenticated refresh can import a changed plan.
+            if (next.version > r.version &&
+                !busy &&
+                mounted &&
+                ModalRoute.isCurrentOf(context) == true) {
+              await refreshFamily();
+            }
+            retry = const Duration(seconds: 2);
+          } else if (next.revision != liveTime?.revision || timeDisconnected) {
+            familySetState(() {
+              liveTime = next;
+              timeDisconnected = false;
+            });
+          }
+        } catch (error) {
+          if (!valid()) return;
+          // Older relays still provide balances on the regular family read.
+          final legacy =
+              error is FamilyError &&
+              (error.status == 404 || error.status == 405);
+          if (!timeDisconnected || (legacy && liveTime != null)) {
+            familySetState(() {
+              timeDisconnected = true;
+              if (legacy) liveTime = null;
+            });
+          }
+          retry = legacy
+              ? const Duration(minutes: 1)
+              : const Duration(seconds: 2);
+        }
+        if (valid()) schedule(retry);
+      });
+      timeListener = timer;
+    }
+
+    schedule(Duration.zero);
+  }
+
   String _familyMessage(Object error) => switch (error) {
     FamilyError e => e.message,
     PlatformException e => e.message ?? 'Accès à la famille impossible.',
@@ -65,6 +146,7 @@ extension _FamilyManagement on _FamilyHomeState {
       familyLoaded = true;
       familyError = null;
     });
+    listenForTime();
     if (changed || first) await load();
   }
 
@@ -483,11 +565,16 @@ extension _FamilyManagement on _FamilyHomeState {
             if (r.assignments[entry.key] == group.key) entry.value,
         ],
         plan: r.plans[group.key],
-        balance: family?.budgets[group.key],
+        balance: liveTime?.budgets[group.key] ?? family?.budgets[group.key],
+        age: liveTime?.age,
+        disconnected: timeDisconnected,
         appCount: r.allowed[group.key]?.length,
         onEdit: () => editGroup(group.key),
         onRemove: () => deleteGroup(group.key),
         onPlan: () => editChildPlan(group.key),
+        onResetTime: r.plans.containsKey(group.key)
+            ? () => resetSharedTime(group.key)
+            : null,
         onApps: () => editChildApps(group.key),
         onInstall: devicesFor(group.key).isEmpty
             ? null
@@ -500,6 +587,50 @@ extension _FamilyManagement on _FamilyHomeState {
     ),
     space,
   ];
+
+  Future<void> resetSharedTime(String id) async {
+    final account = family;
+    final live = liveTime;
+    final balance = live?.budgets[id] ?? account?.budgets[id];
+    if (account == null || !admin || !parent || busy || balance == null) return;
+    final started = epoch;
+    final name = account.roster!.groups[id]!;
+    final limit = durationLabel(balance['minutes'] as int);
+    final confirmed = await prompt(
+      Prompt(
+        'Réinitialiser le compteur de $name ?',
+        '$name retrouvera $limit à partager entre ses appareils jusqu’à minuit '
+            '(heure de Paris). Le planning, les bonus, les limites des profils '
+            'et les blocages restent inchangés.',
+        const [],
+        action: 'Réinitialiser',
+      ),
+    );
+    if (confirmed == null || !active(started) || !admin || busy) return;
+    if (family != account || familyRefreshing) {
+      notify('Le solde a été actualisé. Vérifiez-le puis réessayez.');
+      return;
+    }
+    familySetState(() => busy = true);
+    try {
+      final next = await _api(account).resetTime(account, id, live: live);
+      if (!active(started) || family != account) return;
+      familySetState(() {
+        stopLiveTime();
+        family = next;
+      });
+      notify('Compteur de $name réinitialisé.');
+    } catch (error) {
+      if (!active(started)) return;
+      notify(_familyMessage(error));
+      if (error is FamilyError && error.status == 409) await refreshFamily();
+    } finally {
+      if (mounted) {
+        familySetState(() => busy = false);
+        listenForRequests();
+      }
+    }
+  }
 
   Future<void> editChildPlan(String id) async {
     final account = family!;

@@ -131,6 +131,13 @@ class _Phone {
         state['parent'] = true;
       case 'setTime':
         state['time'] = {..._time, ...call.arguments as Map};
+      case 'resetTime':
+        expect(state['admin'], isTrue);
+        state['time'] = {
+          ...state['time'] as Map,
+          'remaining': 1800000,
+          'locked': false,
+        };
       case 'restoreAccess':
         expect(state['admin'], isTrue);
         state['time'] = _timeout;
@@ -367,6 +374,65 @@ void main() {
     expect(find.text('Ouvrir les paramètres'), findsNothing);
     expect(find.text('Time Out !'), findsOneWidget);
     expect(phone.actions.map((c) => c.method), ['unlock']);
+  });
+
+  testWidgets('Un parent peut rendre le quota du jour sans changer la durée', (
+    tester,
+  ) async {
+    final phone = _Phone()
+      ..state['time'] = {
+        ..._timeout,
+        'profiles': {'revision': 'v1', 'children': []},
+      };
+    const reset = 'Réinitialiser le compteur';
+    await phone.start(tester);
+    expect(find.text(reset), findsNothing);
+    await _unlock(tester);
+    await _tap(tester, reset);
+    expect(find.textContaining('30 min du jour'), findsOneWidget);
+    await _tap(tester, 'Annuler');
+    expect(phone.actions.map((c) => c.method), ['unlock']);
+    await _tap(tester, reset);
+    await _tap(tester, 'Réinitialiser');
+    expect(phone.actions.map((c) => c.method), ['unlock', 'resetTime']);
+    expect(phone.actions.last.arguments, {'revision': 'v1', 'slot': 0});
+    expect(find.text('30 min 00 s restantes'), findsOneWidget);
+    await tester.tap(find.byTooltip('Verrouiller'));
+    await tester.pumpAndSettle();
+    expect(find.text(reset), findsNothing);
+    expect(find.text('Time Out !'), findsNothing);
+  });
+
+  testWidgets('Verrouiller la session annule la remise à zéro', (tester) async {
+    final phone = _Phone()
+      ..state['time'] = {
+        ..._timeout,
+        'profiles': {'revision': 'v1', 'children': []},
+      };
+    await phone.start(tester);
+    await _unlock(tester);
+    await _tap(tester, 'Réinitialiser le compteur');
+    _backgroundAndResume(tester, phone);
+    await tester.pumpAndSettle();
+    expect(find.text('Réinitialiser'), findsNothing);
+    expect(find.text('Time Out !'), findsOneWidget);
+    expect(phone.actions.map((c) => c.method), ['unlock']);
+  });
+
+  testWidgets('Un appareil avec planning renvoie au compteur commun', (
+    tester,
+  ) async {
+    final phone = _Phone()
+      ..state['time'] = {
+        ..._timeout,
+        'shared': true,
+        'profiles': {'revision': 'v1', 'children': []},
+      };
+    await phone.start(tester);
+    await _unlock(tester);
+    expect(find.textContaining('réinitialiser le temps partagé'), findsOneWidget);
+    expect(find.text('Réinitialiser le compteur'), findsNothing);
+    expect(find.text('Modifier le temps d’écran'), findsNothing);
   });
 
   testWidgets(

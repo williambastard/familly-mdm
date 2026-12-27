@@ -30,6 +30,7 @@ void main() {
     bool cached = false,
     bool relay = true,
     bool iphone = true,
+    Map<String, Object>? profiles,
   }) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1;
@@ -37,7 +38,7 @@ void main() {
     child = {
       'channel': 'alice',
       'name': 'Alice',
-      'settings': cached ? _settings : {},
+      'settings': cached ? {..._settings, 'profiles': ?profiles} : {},
     };
     children = [
       child,
@@ -73,6 +74,7 @@ void main() {
         case 'sync':
           if (call.arguments != null) await refresh();
         case 'setChildSettings':
+        case 'resetChildTime':
           break;
         case 'lock':
           admin = false;
@@ -95,6 +97,58 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Un parent Android réinitialise uniquement le téléphone choisi', (
+    tester,
+  ) async {
+    await start(
+      tester,
+      cached: true,
+      iphone: false,
+      profiles: {'revision': 'v1', 'canResetTime': true, 'children': []},
+    );
+    expect(find.text('Réinitialiser le compteur'), findsOneWidget);
+    await tap(tester, 'Réinitialiser le compteur');
+    expect(find.textContaining('47 min du jour'), findsOneWidget);
+    await tap(tester, 'Réinitialiser');
+    expect(calls.single.method, 'resetChildTime');
+    expect(calls.single.arguments, {
+      'channel': 'alice',
+      'revision': 'v1',
+      'slot': 0,
+    });
+  });
+
+  testWidgets('Le parent choisit un seul profil avant de rendre son quota', (
+    tester,
+  ) async {
+    await start(
+      tester,
+      cached: true,
+      profiles: {
+        'revision': 'v2',
+        'canResetTime': true,
+        'children': [
+          {'name': 'Léa'},
+          {'name': 'Max', 'minutes': 25},
+        ],
+      },
+    );
+    await tap(tester, 'Réinitialiser le compteur d’un profil');
+    final button = find.widgetWithText(FilledButton, 'Réinitialiser');
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await tap(tester, 'Profil enfant');
+    await tester.tap(find.text('Max').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Max reviendra à 25 min'), findsOneWidget);
+    await tap(tester, 'Réinitialiser');
+    expect(calls.single.method, 'resetChildTime');
+    expect(calls.single.arguments, {
+      'channel': 'alice',
+      'revision': 'v2',
+      'slot': 2,
+    });
+  });
 
   testWidgets(
     'Sur iPhone, le premier toucher récupère le bon profil et ouvre le formulaire',

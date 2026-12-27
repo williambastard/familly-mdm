@@ -103,6 +103,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   int activityID = 0;
   Timer? recovery;
   Timer? familyTimer;
+  Timer? timeListener;
+  FamilyRoster? watchedRoster;
+  FamilyTime? liveTime;
+  bool timeDisconnected = false;
   FamilyAccount? family;
   bool familyReading = false;
   bool familyLoaded = false;
@@ -238,13 +242,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     session?.cancel();
     recovery?.cancel();
     familyTimer?.cancel();
+    stopLiveTime();
     stopSubscriptions();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState status) {
-    if (status != AppLifecycleState.resumed) stopSubscriptions();
+    if (status != AppLifecycleState.resumed) {
+      stopLiveTime();
+      stopSubscriptions();
+    }
     if (status == AppLifecycleState.paused ||
         status == AppLifecycleState.hidden) {
       if (admin && parent) {
@@ -378,6 +386,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     familyRefreshing = false;
     familyReading = false;
     familyError = null;
+    stopLiveTime();
     stopSubscriptions();
     session?.cancel();
     session = null;
@@ -420,6 +429,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   // Managed Android children listen in their service, even in lock task mode.
   // Parent reads run concurrently, but only one sync can change the inbox at a time.
   void listenForRequests() {
+    listenForTime();
     if (!mounted ||
         (!parent && !ios) ||
         !online ||
@@ -716,6 +726,12 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         notify('Profils envoyés. La liste sera actualisée après confirmation de l’appareil.');
       }
       if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'resetTime') notify('Compteur réinitialisé.');
+      if (method == 'resetChildTime') {
+        notify(
+          'Demande envoyée. Le compteur sera réinitialisé à la synchronisation.',
+        );
+      }
       if (method == 'installChildApp') {
         notify('Commande envoyée. Vérifiez la liste des applications après synchronisation.');
       }
@@ -988,6 +1004,59 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     icon: const Icon(Icons.lock_outline_rounded),
     label: const Text('Fermer mon profil'),
   );
+
+  Widget resetTimeButton(RowData profiles, int minutes, {RowData? device}) {
+    final children = rows(profiles['children']);
+    return TextButton.icon(
+      icon: const Icon(Icons.restart_alt_rounded),
+      label: Text(
+        children.isEmpty
+            ? 'Réinitialiser le compteur'
+            : 'Réinitialiser le compteur d’un profil',
+      ),
+      onPressed: () async {
+        if (!admin || busy || parent != (device != null)) return;
+        if (device != null && !online) {
+          notify('Configurez le relais familial sur les deux appareils.');
+          return;
+        }
+        final started = epoch;
+        final slot = await showDialog<int>(
+          context: context,
+          builder: (_) => ResetTimeDialog(
+            profiles: children,
+            minutes: minutes,
+            device: device?['name'] as String?,
+          ),
+        );
+        if (slot == null || !active(started) || !admin || busy) return;
+        final id = device?['channel'];
+        if (device != null &&
+            (!online || !managedChildren.any((d) => d['channel'] == id))) {
+          return;
+        }
+        await execute(device == null ? 'resetTime' : 'resetChildTime', {
+          if (device != null) 'channel': id,
+          'revision': profiles['revision'],
+          'slot': slot,
+        });
+      },
+    );
+  }
+
+  Widget get localTimeReset {
+    final current = time!;
+    if (current['shared'] == true && current['needsProfile'] != true) {
+      return const Text(
+        'Pour réinitialiser le temps partagé, ouvrez « Mes enfants » sur le téléphone du parent.',
+      );
+    }
+    if (current['profiles'] case final RowData profiles
+        when current['renewAt'] != 0 || current['needsProfile'] == true) {
+      return resetTimeButton(profiles, current['minutes'] as int);
+    }
+    return const SizedBox.shrink();
+  }
 
   Future<void> configureTime() async {
     final values = await showDialog<Map<String, Object?>>(
@@ -2013,6 +2082,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         profilesOption
       else if (time != null)
         RemainingTime(time!, paused: admin, guarded: guarded),
+      if (admin && !parent && time != null) localTimeReset,
       if (childHome && time?['profileName'] != null) ...[closeProfile, space],
       if (ready.isNotEmpty) ...[
         const SectionTitle('Applications autorisées'),
@@ -2053,15 +2123,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             icon: const Icon(Icons.lock_open_rounded),
             label: const Text('Rétablir l’accès à ce téléphone'),
           ),
-          if (time!['remaining'] == 0) ...[
+          if (time!['remaining'] == 0 && time!['shared'] != true) ...[
             const SizedBox(height: 8),
             const Text(
-              'Le temps est aussi écoulé. Touchez ensuite '
-              '« Modifier le temps d’écran ».',
+              'Le temps est aussi écoulé. Réinitialisez le compteur ou modifiez le temps d’écran.',
             ),
           ],
           space,
-        ] else
+        ] else if (time!['shared'] != true)
           option(
             'Modifier le temps d’écran',
             Icons.more_time_rounded,
@@ -2337,13 +2406,26 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Temps d’écran'),
-                  subtitle: Text(switch (_childSettings(child)) {
-                    _ when roster?.plans[roster?.assignments[child['channel']]] != null =>
-                      'Planning commun de ${roster!.childOf(child['channel'] as String)} · Appels et réglages locaux',
-                    final settings? =>
-                      '${settings.time['minutes']} min par jour',
-                    null => 'Toucher pour charger les réglages',
-                  }),
+                  subtitle: switch (_childSettings(child)) {
+                    _
+                        when roster?.plans[roster
+                                ?.assignments[child['channel']]] !=
+                            null =>
+                      Text(
+                        'Planning commun de ${roster!.childOf(child['channel'] as String)} · Appels et réglages locaux',
+                      ),
+                    final settings? => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${settings.time['minutes']} min par jour'),
+                        if (child['settings'] case {
+                          'localTime': final RowData sample,
+                        })
+                          LocalTimeLabel(sample),
+                      ],
+                    ),
+                    null => const Text('Toucher pour charger les réglages'),
+                  },
                   onTap: () => manageChildTime(child),
                   trailing: IconButton(
                     tooltip: 'Modifier et appliquer à plusieurs téléphones',
@@ -2351,6 +2433,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                     icon: const Icon(Icons.tune_rounded, color: forest),
                   ),
                 ),
+                if (child['settings'] case {
+                  'profiles': final RowData profiles,
+                  'time': {'minutes': final int minutes},
+                } when child['managedPlay'] != true &&
+                        profiles['canResetTime'] == true &&
+                        (rows(profiles['children']).isNotEmpty ||
+                            roster?.plans[roster?.assignments[child['channel']]] == null))
+                  resetTimeButton(profiles, minutes, device: child),
                 if (child['managedPlay'] != true &&
                     (child['settings'] as RowData?)?['profiles'] != null)
                   ListTile(
@@ -2550,6 +2640,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           configureTime,
           '${time!['minutes']} min par jour · Appels et exercices',
         ),
+        localTimeReset,
         if (state?['catalog'] case final RowData catalog
             when admin && catalog.isNotEmpty)
           ExerciseCatalog(

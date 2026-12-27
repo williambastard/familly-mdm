@@ -33,6 +33,26 @@ internal fun closeStoreOnSignal(action: String?, googleSetup: Boolean): Boolean 
     else -> false
 }
 
+// A running local balance has a fixed monotonic deadline. Publish transitions
+// immediately and renew the last encrypted report while the screen stays on.
+internal class LocalTimeReports {
+    private data class State(val running: Boolean, val value: Long, val renewal: Long, val profile: String?)
+    private var last: State? = null
+    private var refreshAt = 0L
+
+    fun changed(budget: TimeBudget, elapsed: Long): Boolean {
+        val running = budget.runningSince >= 0 && !budget.locked
+        val next = if (budget.shared != null || budget.needsProfile) null else State(
+            running, budget.remaining + if (running) budget.runningSince else 0L,
+            budget.renewAt, budget.profileId,
+        )
+        if (next == last && (next?.running != true || elapsed < refreshAt)) return false
+        last = next
+        refreshAt = elapsed + 30_000L
+        return true
+    }
+}
+
 /** Count unlocked screen time even while another app is open. No usage history is collected. */
 class ScreenTimeService : Service() {
     companion object {
@@ -114,6 +134,28 @@ class ScreenTimeService : Service() {
     private var accessBlocked: Boolean? = null
     private var needsProfile: Boolean? = null
     private var lastFilter: Boolean? = null
+    private val reports = LocalTimeReports()
+    private var reporting = false
+    private var reportAgain = false
+
+    private fun reportLocalTime() {
+        if (reporting) {
+            reportAgain = true
+            return
+        }
+        reporting = true
+        val app = applicationContext
+        MainActivity.worker.execute {
+            runCatching { RemoteApprovals(app).reportLocalTime() }
+            handler.post {
+                reporting = false
+                if (running === this && reportAgain) {
+                    reportAgain = false
+                    reportLocalTime()
+                }
+            }
+        }
+    }
     private val wake = Runnable { update() }
     // Account visibility is limited. Ignore account details and always reconcile on
     // package events and startup too, including when no account is visible to us.
@@ -274,6 +316,7 @@ class ScreenTimeService : Service() {
                 b = ScreenTime.sample(this, pause)
             }
             val kiosk = b.locked && !configuring
+            if (reports.changed(b, SystemClock.elapsedRealtime())) reportLocalTime()
             // Includes service restarts and devices which unlock without USER_PRESENT.
             val ready = interactive && !configuring && !kiosk
             if (!ready) installations.closeApprovedPlay()

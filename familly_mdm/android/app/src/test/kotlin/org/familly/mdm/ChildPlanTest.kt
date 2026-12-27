@@ -16,6 +16,23 @@ class ChildPlanTest {
     private val name = "org.test.game"
     private val example = SharedBalance(child, lease, 30_000, 120_000, 2, 200_000)
 
+    @Test fun simultaneousScreensReduceTheDisplayButCannotSpendEachOthersCredit() {
+        val group = example.copy(remaining = 70_000, peers = listOf(20_000, 5_000))
+        val meter = SharedMeter(group)
+        meter.tick(1000, 1000, true)
+        meter.tick(11000, 11000, true)
+        val budget = TimeBudget(shared = meter.balance)
+        assertEquals(70_000L, budget.displayRemaining)
+        assertEquals(20_000L, budget.remaining)
+        assertEquals(20_000L, meter.request().getLong("unused"))
+        val waiting = TimeBudget(shared = group.copy(remaining = 0, credit = 0))
+        assertEquals(25_000L, waiting.displayRemaining)
+        assertTrue(waiting.locked)
+        assertEquals(0L, waiting.remaining)
+        assertEquals(0L, waiting.shared!!.spend(30_000).estimatedRemaining)
+        assertThrows(IllegalArgumentException::class.java) { group.copy(peers = listOf(30_001)) }
+    }
+
     @Test fun reservationChargesDuringNetworkAndNeverSpendsRefundTwice() {
         val meter = SharedMeter(example)
         meter.tick(1000, 1000, true)

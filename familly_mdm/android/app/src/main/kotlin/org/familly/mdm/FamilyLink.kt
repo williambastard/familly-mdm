@@ -206,6 +206,14 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
 
     fun deviceState(state: Map<String, Any>): String = seal("device-state", JSONObject(state))
 
+    fun timeReset(reset: TimeReset): String = seal("time-reset", JSONObject()
+        .put("revision", reset.revision).put("slot", reset.slot).put("issued", reset.issued))
+
+    fun readTimeReset(token: String, now: Long = System.currentTimeMillis()): TimeReset {
+        val body = open("time-reset", token)
+        return TimeReset(body.get("revision") as String, body.get("slot") as Int, issuedAt(body, now))
+    }
+
     fun factoryReset(nonce: String, now: Long = System.currentTimeMillis()): String {
         require(resetNonce.matches(nonce))
         return seal("factory-reset", JSONObject().put("nonce", nonce).put("issued", now))
@@ -242,10 +250,18 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             body.getLong("autoUpdatesVersion"), body.get("autoUpdates") as Boolean,
         ) else AutomaticUpdates()
         val nonce = (body.opt("resetNonce") as? String)?.takeIf(resetNonce::matches)
+        val local = runCatching {
+            val remaining = time.integer("remaining")
+            val sampledAt = time.integer("sampledAt")
+            require(!time.optBoolean("shared") && !time.optBoolean("needsProfile") &&
+                sampledAt > 0 && remaining in 0..172_800_000L)
+            mapOf("localTime" to mapOf("remaining" to remaining, "sampledAt" to sampledAt,
+                "counting" to (time.get("counting") as Boolean)))
+        }.getOrNull().orEmpty()
         return mapOf("protected" to body.getBoolean("protected"),
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
             "time" to (readTimeSettings(time) + ("filter" to time.optBoolean("filter", false))),
-        ) + (if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)) +
+        ) + local + (if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)) +
             (body.optJSONObject("profiles")?.let { mapOf("profiles" to readProfiles(it, command = false)) } ?: emptyMap())
     }
 

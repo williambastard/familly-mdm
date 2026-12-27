@@ -154,7 +154,8 @@ En mode **Jusqu’au verrouillage**, l’envoi des images se suspend quelques se
 Sur l’Android entièrement géré de l’enfant, ouvrez **Espace parent** et saisissez le mot de passe local.
 
 - Si un parent a bloqué le téléphone, touchez **Rétablir l’accès à ce téléphone**. La limite de temps reste en vigueur.
-- Si le temps est écoulé, touchez **Modifier le temps d’écran**. Augmentez **Durée par jour**, puis touchez **Enregistrer**. Le temps déjà utilisé reste décompté et la nouvelle limite s’applique aussi aux jours suivants.
+- Pour rendre le quota du jour, touchez **Réinitialiser le compteur** et confirmez. Sur une tablette à codes, choisissez le profil concerné. Si le temps est partagé entre plusieurs appareils, utilisez la fiche de l’enfant sur le téléphone parent.
+- Pour modifier durablement la limite locale, touchez **Modifier le temps d’écran**. Ajustez **Durée par jour**, puis touchez **Enregistrer**. Le temps déjà utilisé reste décompté et la nouvelle limite s’applique aussi aux jours suivants.
 - Pour changer un réglage du téléphone, choisissez **Réglages → Paramètres Android → Ouvrir les paramètres**. En cas de blocage, **Paramètres Android** est aussi disponible sur l’accueil parent. Cherchez le réglage voulu, par exemple **Wi-Fi** pour choisir un réseau. Familly ne demande aucune confirmation dans Android.
 
 Les paramètres Android s’ouvrent pour **cinq minutes maximum**. L’espace parent se verrouille et le compteur de l’enfant reste en pause. Le contrôle des installations, les suspensions d’applications et les règles d’appel restent en vigueur. Gardez le téléphone en main pendant la configuration.
@@ -215,7 +216,24 @@ Sur l’Android de l’enfant, ouvrez **Espace parent → Applications** pour ut
 
 Les nouveaux enfants commencent avec 30 min par jour. Pour un groupe créé avec une ancienne version, ouvrez **Configurer le planning** et enregistrez-le pour remplacer les compteurs locaux. Le décompte commun commence à la première synchronisation, sans importer la consommation antérieure des appareils. Il mesure tout le temps d’écran déverrouillé, jeux compris. Les bonus et le nombre de séries par jour restent propres à chaque appareil. Dix minutes gagnées sur le téléphone laissent la tablette en pause. L’enfant doit y réussir une autre série pour la débloquer. Pour un plafond strict, laissez les bonus à zéro sur chaque appareil. Un profil de tablette peut imposer un plafond individuel plus court. Les codes locaux de cette tablette consomment tous la réserve de l’enfant auquel elle est affectée.
 
-Une heure sur le téléphone et la tablette permet par exemple 20 min sur le téléphone puis 40 min sur la tablette. Dix minutes simultanées coûtent 20 min. Le renouvellement a lieu à minuit, heure de Paris. Changer de période ou de durée conserve la consommation du jour. Le relais réserve au maximum 30 secondes par appareil actif et récupère le temps inutilisé à la pause. La fiche du parent indique le solde disponible hors réservations, arrondi à la minute supérieure. Une fois le planning reçu, si le relais est inaccessible, chaque Android peut terminer sa réserve puis attend la reconnexion. Une interruption brutale peut coûter le reliquat de la réservation. Les appels d’urgence et l’espace parent restent accessibles.
+Une heure sur le téléphone et la tablette permet par exemple 20 min sur le téléphone puis 40 min sur la tablette. Dix minutes simultanées coûtent 20 min. Le renouvellement a lieu à minuit, heure de Paris. Changer de période ou de durée conserve la consommation du jour. Le relais réserve au maximum 30 secondes par appareil actif et récupère le temps inutilisé à la pause. Une fois le planning reçu, si le relais est inaccessible, chaque Android peut terminer sa réserve puis attend la reconnexion. Une interruption brutale peut coûter le reliquat de la réservation. Les appels d’urgence et l’espace parent restent accessibles.
+
+### Suivre le temps restant en direct
+
+Mettez à jour le relais, les Android gérés et l’application parent. Sur l’iPhone ou l’Android du parent, gardez l’espace parent ouvert et déverrouillé.
+
+- Dans **Demandes → Mes enfants**, le solde partagé s’actualise chaque seconde. Deux appareils actifs consomment deux secondes par seconde. La fiche inclut la part encore inutilisée des réservations. Le relais signale les démarrages, les pauses et les changements du planning. En cas de coupure, l’estimation s’arrête à la fin de chaque réservation. Sur un ancien relais, la fiche conserve son actualisation périodique.
+- Pour un Android sans planning partagé, ouvrez **Téléphones → Temps d’écran**. La fiche indique le temps restant sur l’appareil, bonus compris. L’Android envoie un relevé chiffré au démarrage et à la pause du compteur. Après une minute sans nouvelle mesure, le parent cesse d’afficher un décompte en direct.
+
+Le délai de transmission dépend du réseau et de la mise en veille des appareils. Les limites restent appliquées sur l’Android de l’enfant.
+
+### Réinitialiser le compteur
+
+La remise à zéro rend à l’enfant toute la durée prévue pour la journée en cours. Elle conserve l’heure de renouvellement, les bonus encore disponibles, la progression des exercices et les blocages manuels.
+
+- **Temps partagé** — Dans **Demandes → Mes enfants**, touchez **Réinitialiser le compteur** sous le planning de l’enfant, puis confirmez. Le bouton apparaît après une première consommation ou réservation, si la durée prévue est positive. Le relais rétablit une seule réserve pour tous ses appareils. Ils récupèrent le nouveau solde à la prochaine synchronisation.
+- **Temps local** — Sur l’Android géré, ouvrez **Espace parent**. À distance, sur iPhone ou Android, ouvrez **Téléphones** et repérez l’appareil concerné. Touchez **Réinitialiser le compteur** puis confirmez. Mettez à jour et synchronisez l’Android géré pour afficher ce bouton à distance.
+- **Tablette à codes** — Touchez **Réinitialiser le compteur d’un profil**, sélectionnez le prénom et confirmez. Les autres profils conservent leur temps. Si la tablette utilise aussi un planning partagé, son solde commun et le plafond du profil se réinitialisent séparément.
 
 ### Installer à distance
 

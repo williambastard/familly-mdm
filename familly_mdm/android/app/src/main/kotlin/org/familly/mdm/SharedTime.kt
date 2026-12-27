@@ -15,16 +15,22 @@ internal data class SharedBalance(
     val remaining: Long = 0,
     val minutes: Int = 0,
     val renewal: Long = 0,
+    val peers: List<Long> = emptyList(),
 ) {
     init {
         require(id.matches(Regex("[0-9a-f]{32}")))
         require(lease.isEmpty() || lease.matches(Regex("[0-9a-f]{32}")))
         require(minutes in 0..1440 && remaining in 0..minutes * 60_000L && credit in 0..minOf(remaining, 30_000L))
+        require(peers.size <= 9 && peers.all { it in 0..30_000L })
     }
+
+    // Other screens' unspent seconds are informative only, never local credit.
+    val estimatedRemaining get() = minOf(minutes * 60_000L, remaining + peers.sum())
 
     fun spend(ms: Long): SharedBalance {
         val spent = ms.coerceIn(0L, credit)
-        return copy(credit = credit - spent, remaining = remaining - spent)
+        return copy(credit = credit - spent, remaining = remaining - spent,
+            peers = peers.map { (it - ms.coerceAtLeast(0)).coerceAtLeast(0) })
     }
 }
 
@@ -74,6 +80,10 @@ internal class SharedTime(private val app: Context) {
     private var due = 0L
     private var generation = 0L
     private var offline = true
+    private data class Watch(val relay: FamilyRelay, val link: FamilyLink, val server: String, val revision: String)
+    private var watch: Watch? = null
+    private var listening = false
+    private var interactive = false
     val enabled get() = meter.balance != null
     fun balance(now: Long) = meter.balance?.let { if (it.renewal > now) it else SharedBalance(it.id) }
     val waiting get() = enabled && offline && meter.balance?.credit == 0L
@@ -82,6 +92,8 @@ internal class SharedTime(private val app: Context) {
 
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
+        // A long poll must never delay a pause, a renewal or a lock.
+        private val listener = Executors.newSingleThreadExecutor()
     }
 
     fun clear() {
@@ -90,6 +102,7 @@ internal class SharedTime(private val app: Context) {
         allowed = null
         appsPending = false
         meter.balance = null
+        watch = null
         due = 0
     }
 
@@ -97,6 +110,7 @@ internal class SharedTime(private val app: Context) {
     fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean): TimeBudget {
         val running = active && local.needsLease
         val changed = running != meter.active
+        interactive = active
         meter.tick(now, elapsed, running)
         if (!pending && (elapsed >= due || changed)) {
             pending = true
@@ -104,12 +118,41 @@ internal class SharedTime(private val app: Context) {
             val billed = meter.billed
             val request = meter.request()
             worker.execute { exchange(request, billed, epoch) }
-        }
+        } else if (!pending) listen()
         val b = meter.balance ?: return local
         return local.copy(
             shared = b,
             runningSince = if (running && b.credit > 0) elapsed else local.runningSince,
         )
+    }
+
+    // Called with ScreenTime locked. Each successful PUT replaces the watch,
+    // so a late reply from a previous pairing or reservation is harmless.
+    private fun listen() {
+        val current = watch ?: return
+        if (listening || !interactive || offline || pending) return
+        listening = true
+        listener.execute {
+            val changed = runCatching {
+                current.relay.timeChanged(current.link, current.server, current.revision)
+            }.getOrNull()
+            val refresh = synchronized(ScreenTime) {
+                listening = false
+                if (watch !== current) {
+                    listen()
+                    false
+                } else if (changed == true) {
+                    watch = null
+                    due = 0L
+                    interactive && !pending
+                } else {
+                    // Retry a failed subscription only after the next ordinary exchange.
+                    if (changed == null) watch = null else listen()
+                    false
+                }
+            }
+            if (refresh) ScreenTimeService.accessChanged(app)
+        }
     }
 
     private fun exchange(request: JSONObject, billed: Long, epoch: Long) {
@@ -124,8 +167,10 @@ internal class SharedTime(private val app: Context) {
                 else AppCatalogs(link, response.put("catalogs", JSONObject()))
             val next = group?.budget?.let { id ->
                 require(response.getString("id") == id)
+                val peers = response.optJSONArray("peers")
                 SharedBalance(id, response.getString("lease"), response.integer("credit"),
-                    response.integer("remaining"), response.getInt("minutes"), response.integer("renewAt"))
+                    response.integer("remaining"), response.getInt("minutes"), response.integer("renewAt"),
+                    if (peers == null) emptyList() else List(peers.length()) { peers.getLong(it) })
             }
             synchronized(ScreenTime) {
                 if (epoch != generation || !remote.linked || remote.local().channel != link.channel ||
@@ -145,6 +190,8 @@ internal class SharedTime(private val app: Context) {
                 notify = enabled || next != null || applyApps
                 meter.tick(System.currentTimeMillis(), elapsed, meter.active)
                 meter.accept(next, billed, elapsed)
+                watch = response.optString("watch").takeIf { group != null && it.isNotEmpty() }
+                    ?.let { Watch(remote.relay, link, server, it) }
                 offline = false
             }
         } catch (_: Exception) {
@@ -163,6 +210,7 @@ internal class SharedTime(private val app: Context) {
                     else -> 10_000L
                 }
                 if (changed) notify = true
+                if (!changed && generation == epoch) listen()
                 appsPending && generation == epoch
             }
             if (notify) Handler(Looper.getMainLooper()).post {

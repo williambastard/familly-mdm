@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show min;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +28,100 @@ String _renewal(RowData time, {bool forChild = false}) {
   final prefix = forChild ? 'Ton temps revient' : 'Renouvellement';
   return '$prefix le ${two(date.day)}/${two(date.month)} '
       'à ${date.hour} h ${two(date.minute)}.';
+}
+
+// The local profile may have a shorter allowance. Peer activity only reduces
+// the shared pool, never that local cap or a bonus earned on this phone.
+int displayedTime(RowData time, int elapsed) {
+  final local = (time['remaining'] as int) - elapsed;
+  final group = time['groupRemaining'] as int?;
+  final peers = time['peerCredits'] as List?;
+  if (group == null || peers == null) return local;
+  final bonus = time['bonusRemaining'] as int? ?? 0;
+  final others = peers.cast<int>().fold<int>(
+    0,
+    (used, credit) => used + min(credit, elapsed),
+  );
+  return min(local, bonus + group - elapsed - min(others, group));
+}
+
+String screenTimeLabel(int milliseconds) {
+  final seconds = milliseconds > 0 ? (milliseconds + 999) ~/ 1000 : 0;
+  final hours = seconds ~/ 3600;
+  final minutes = seconds ~/ 60 % 60;
+  final prefix = hours > 0 ? '$hours h ' : '';
+  return '$prefix$minutes min ${(seconds % 60).toString().padLeft(2, '0')} s';
+}
+
+// Local devices publish a fresh encrypted sample on transitions and regularly
+// while counting. Never keep spending a stale sample during a disconnection.
+class LocalTimeLabel extends StatefulWidget {
+  const LocalTimeLabel(this.sample, {super.key, this.now = DateTime.now});
+  final RowData sample;
+  final DateTime Function() now;
+
+  @override
+  State<LocalTimeLabel> createState() => _LocalTimeLabelState();
+}
+
+class _LocalTimeLabelState extends State<LocalTimeLabel> {
+  Timer? ticker;
+  int get age =>
+      widget.now().millisecondsSinceEpoch -
+      (widget.sample['sampledAt'] as int);
+  bool get recent => age >= -10000 && age < 60000;
+
+  @override
+  void initState() {
+    super.initState();
+    restart();
+  }
+
+  @override
+  void didUpdateWidget(LocalTimeLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.sample['sampledAt'] != oldWidget.sample['sampledAt']) restart();
+  }
+
+  void restart() {
+    ticker?.cancel();
+    if (!recent) return;
+    if (widget.sample['counting'] == true) {
+      ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!recent) timer.cancel();
+        setState(() {});
+      });
+    } else {
+      ticker = Timer(
+        Duration(milliseconds: 60000 - age),
+        () => setState(() {}),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final running = widget.sample['counting'] == true;
+    final remaining = widget.sample['remaining'] as int;
+    if (!recent) {
+      return Text(
+        running
+            ? 'En attente d’une mesure récente'
+            : 'Dernière mesure · ${screenTimeLabel(remaining)}',
+      );
+    }
+    final ms = remaining - (running ? age.clamp(0, 60000) : 0);
+    return Text(
+      '${running ? 'En direct' : 'En pause'} · ${screenTimeLabel(ms)}',
+      style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+    );
+  }
 }
 
 /// Only animates the display. Android owns the clock and decides when to lock.
@@ -84,7 +179,7 @@ class _RemainingTimeState extends State<RemainingTime> {
   @override
   Widget build(BuildContext context) {
     final time = widget.time;
-    final ms = (time['remaining'] as int) - elapsed.elapsedMilliseconds;
+    final ms = displayedTime(time, elapsed.elapsedMilliseconds);
     final seconds = ms > 0 ? (ms + 999) ~/ 1000 : 0;
     final bonus = (time['earned'] as int) ~/ 60000;
     if (!widget.paused) {
@@ -211,7 +306,9 @@ class _RemainingTimeState extends State<RemainingTime> {
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         subtitle: Text(
-          '${time['minutes']} min par jour${bonus == 0 ? '' : ' + $bonus min gagnées'}\n${_renewal(time)}',
+          time['shared'] == true
+              ? 'Temps partagé · ${_renewal(time)}'
+              : '${time['minutes']} min par jour${bonus == 0 ? '' : ' + $bonus min gagnées'}\n${_renewal(time)}',
         ),
       ),
     );
@@ -571,6 +668,83 @@ class ExerciseCatalog extends StatelessWidget {
               )
             : null,
       ),
+    );
+  }
+}
+
+class ResetTimeDialog extends StatefulWidget {
+  const ResetTimeDialog({
+    super.key,
+    required this.profiles,
+    required this.minutes,
+    this.device,
+  });
+
+  final List<RowData> profiles;
+  final int minutes;
+  final String? device;
+
+  @override
+  State<ResetTimeDialog> createState() => _ResetTimeDialogState();
+}
+
+class _ResetTimeDialogState extends State<ResetTimeDialog> {
+  // The Android command uses slot zero only when there are no profiles.
+  late int? slot = widget.profiles.length <= 1 ? widget.profiles.length : null;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = slot;
+    final profile = selected == null || selected == 0
+        ? null
+        : widget.profiles[selected - 1];
+    final minutes = profile?['minutes'] ?? widget.minutes;
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Réinitialiser le compteur ?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(widget.device ?? 'Sur cet appareil'),
+          if (widget.profiles.length > 1)
+            DropdownButtonFormField<int>(
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Profil enfant'),
+              items: [
+                for (final (index, child) in widget.profiles.indexed)
+                  DropdownMenuItem(
+                    value: index + 1,
+                    child: Text(child['name'] as String),
+                  ),
+              ],
+              onChanged: (value) => setState(() => slot = value),
+            ),
+          space,
+          if (selected != null)
+            Text(
+              profile == null
+                  ? 'Les $minutes min du jour seront à nouveau disponibles.'
+                  : 'Le compteur de ${profile['name']} reviendra à $minutes min. '
+                      'Un éventuel quota partagé reste applicable.',
+            ),
+          const Text(
+            'L’heure de renouvellement, les bonus restants et les blocages ne changent pas.',
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Annuler'),
+        ),
+        FilledButton(
+          onPressed: selected == null
+              ? null
+              : () => Navigator.pop(context, selected),
+          child: const Text('Réinitialiser'),
+        ),
+      ],
     );
   }
 }

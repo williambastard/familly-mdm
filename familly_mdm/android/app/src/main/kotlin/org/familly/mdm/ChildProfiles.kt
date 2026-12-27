@@ -152,6 +152,7 @@ internal fun readProfiles(json: JSONObject, command: Boolean): Map<String, Any> 
         put("children", children)
         if (!command) {
             put("packages", packages)
+            if (json.opt("canResetTime") == true) put("canResetTime", true)
             if (json.has("error")) put("error", json.getString("error"))
         }
     }

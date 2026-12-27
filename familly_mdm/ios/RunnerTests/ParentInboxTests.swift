@@ -50,6 +50,28 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertThrowsError(try inbox.uninstallCommand(channel: channel, packageName: "org.test.art1"))
   }
 
+  func testTimeResetUsesOnlyTheSelectedProfileOfACompatiblePhone() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Tablette", code: code)
+    let revision = String(repeating: "a", count: 32)
+    let child: [String: Any] = ["name": "Léa", "id": "lea", "allowed": []]
+    let profiles: [String: Any] = ["children": [child], "revision": revision, "packages": [], "canResetTime": true]
+    let state: [String: Any] = ["protected": true, "profiles": profiles,
+      "time": ["minutes": 25, "numbers": [], "level": 1, "bonus": 10, "repeat": false] as [String: Any]]
+    XCTAssertThrowsError(try inbox.timeResetCommand(channel: channel, revision: revision, slot: 1))
+    try inbox.receiveDeviceState(ParentInbox.seal(state, channel: channel, key: Data(0...15), purpose: "device-state"))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    let command = try inbox.timeResetCommand(channel: channel, revision: revision, slot: 1)
+    XCTAssertEqual(command.id, "ab000000000000000000000000000001")
+    let body = try ParentInbox.open(command.message, channel: channel, key: Data(0...15), purpose: "time-reset")
+    XCTAssertEqual(body["revision"] as? String, revision)
+    XCTAssertEqual(body["slot"] as? Int, 1)
+    XCTAssertNotNil(body["issued"] as? Int64)
+    XCTAssertThrowsError(try inbox.timeResetCommand(channel: channel, revision: "stale", slot: 1))
+    XCTAssertThrowsError(try inbox.timeResetCommand(channel: channel, revision: revision, slot: 0))
+    XCTAssertThrowsError(try inbox.timeResetCommand(channel: channel, revision: revision, slot: 2))
+  }
+
   func testProfileCommandTargetsOneRevisionAndNeverPersistsCodes() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "Tablette", code: code)
@@ -159,6 +181,30 @@ final class ParentInboxTests: XCTestCase {
     let body = try ParentInbox.open(updated.message, channel: channel, key: key, purpose: "app-policy")
     XCTAssertEqual(body["packages"] as? [String: Bool], ["org.example.game": true, "org.example.maps": false])
     XCTAssertTrue(try inbox.syncPolicies(channel: channel, answers: [policy]).retryPolicy)
+  }
+
+  func testLiveBalanceRemainsSeparateFromDesiredSettings() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "École", code: code)
+    let key = Data(0...15)
+    let settings: [String: Any] = ["minutes": 45, "numbers": [], "level": 1, "bonus": 10, "repeat": false]
+    func report(_ extra: [String: Any]) throws -> String {
+      try ParentInbox.seal(["time": settings.merging(extra) { _, value in value }, "protected": true],
+        channel: channel, key: key, purpose: "device-state")
+    }
+    let sample: [String: Any] = ["remaining": 9000, "sampledAt": 1_800_000_000_000, "counting": true]
+    XCTAssertTrue(try inbox.receiveDeviceState(report(sample)))
+    XCTAssertFalse(try inbox.receiveDeviceState(report(sample)))
+    var desired = settings
+    desired["protected"] = true
+    try inbox.setDeviceSettings(channels: [channel], values: desired)
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    let row = try XCTUnwrap(inbox.children.first?["settings"] as? [String: Any])
+    let local = try XCTUnwrap(row["localTime"] as? [String: Any])
+    XCTAssertEqual(local["remaining"] as? Int64, 9000)
+    XCTAssertNil((row["time"] as? [String: Any])?["remaining"])
+    XCTAssertTrue(try inbox.receiveDeviceState(report(["shared": true])))
+    XCTAssertNil((inbox.children.first?["settings"] as? [String: Any])?["localTime"])
   }
 
   func testExerciseLimitsSurviveReportsStorageAndCommands() throws {

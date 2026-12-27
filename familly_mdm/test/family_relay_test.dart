@@ -119,7 +119,8 @@ void main() {
       }
 
       final reservations = await Future.wait([reserve(0), reserve(16)]);
-      final balance = (await api.refresh(parent)).budgets[group]!;
+      parent = await api.refresh(parent);
+      final balance = parent.budgets[group]!;
       expect(balance['minutes'], 30);
       expect(reservations.map((r) => r['id']), everyElement(group));
       expect(reservations.map((r) => r['lease']).toSet(), hasLength(2));
@@ -129,6 +130,16 @@ void main() {
       expect(balance['charged'], reserved);
       expect(reservations.map((r) => r['credit']), everyElement(isPositive));
 
+      final live = await api.watchTime(parent);
+      final reset = await api.resetTime(parent, group, live: live);
+      expect(reset.save(), parent.save());
+      expect(reset.budgets[group], {...balance, 'charged': 0});
+      expect((await api.refresh(reset)).budgets, reset.budgets);
+      final after = await api.watchTime(reset, live.revision);
+      expect(after.revision, isNot(live.revision));
+      expect(after.budgets[group]!['charged'], 0);
+      expect(after.budgets[group]!['running'], isEmpty);
+
       parent = await api.edit(
         parent,
         (r) => r.editGroup(null, 'Sam', {tablet}),
@@ -136,6 +147,10 @@ void main() {
       expect((await familyHttp(route, auth(16), null))['catalogs'], isEmpty);
       expect((await familyHttp(route, auth(0), null))['catalogs'], isEmpty);
       expect((await api.refresh(parent)).roster!.childOf(tablet), 'Sam');
+      await expectLater(
+        api.resetTime(reset, group),
+        throwsA(isA<FamilyError>().having((e) => e.status, 'HTTP', 409)),
+      );
     },
   );
 

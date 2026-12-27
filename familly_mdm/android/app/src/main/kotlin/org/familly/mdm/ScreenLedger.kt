@@ -2,6 +2,7 @@ package org.familly.mdm
 
 import android.content.SharedPreferences
 import java.security.SecureRandom
+import java.time.Instant
 import java.time.ZoneId
 
 /** Accessed under ScreenTime's monitor. Only balances survive a process restart, never a login. */
@@ -89,6 +90,25 @@ internal class ScreenLedger(private val p: SharedPreferences) {
 
     fun setAccess(next: DeviceAccess) {
         check(p.edit().putLong("accessVersion", next.version).putBoolean("accessBlocked", next.blocked).commit())
+    }
+
+    fun resetTime(reset: TimeReset, now: Long, elapsed: Long, boot: Int): Boolean {
+        if (reset.revision != profiles.revision || !reset.targets(profiles.children.size)) return false
+        val profile = profiles.children.getOrNull(reset.slot - 1)
+        val key = profile?.prefix.orEmpty() + "lastTimeReset"
+        if (reset.issued <= p.getLong(key, 0)) return false
+        val prior = read(profile)
+        val zone = ZoneId.systemDefault()
+        val start = Instant.ofEpochMilli(prior.renewAt).atZone(zone).minusDays(1).toInstant().toEpochMilli()
+        if (prior.renewAt <= now || reset.issued < start) return false
+        // Settle any running bonus first. Restore only the base minutes and
+        // consume the command in the same commit, even if the mailbox replays it.
+        val paused = prior.tick(now, elapsed, boot, false, zone, random::nextLong)
+        check(p.edit().putLong(key, reset.issued)
+            .write(profile, paused.copy(used = paused.bonusUsed)).commit()) {
+            "Réinitialisation du compteur impossible."
+        }
+        return true
     }
 
     fun replace(next: ChildProfiles, accepted: Boolean) {

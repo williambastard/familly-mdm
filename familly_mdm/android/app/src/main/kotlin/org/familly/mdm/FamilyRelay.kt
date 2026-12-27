@@ -97,6 +97,24 @@ class FamilyRelay internal constructor(
         }
     }
 
+    // A signal can only request another authenticated exchange, never grant time.
+    internal fun timeChanged(link: FamilyLink, server: String, revision: String): Boolean {
+        require(revision.matches(Regex("[0-9a-f]{64}")))
+        val auth = link.appSecret("auth").updateHex()
+        return exchange("/v1/families/time-live/$revision", "GET", null, "application/json",
+            5000, server, auth, prepare = {
+                it.readTimeout = 12_000
+                it.setRequestProperty("Authorization", "FamillyApps $auth")
+            }) { connection, status ->
+            when (status) {
+                404 -> true // Removed from the family. Confirm via the regular time endpoint.
+                200 -> parseUpdateObject(readBody(connection, 512, 2_000_000_000L))
+                    .getString("revision") != revision
+                else -> throw RelayError("Suivi du compteur indisponible.")
+            }
+        }
+    }
+
     internal fun appCatalogs(link: FamilyLink, server: String, publish: ByteArray? = null): AppCatalogs? {
         require(publish == null || publish.size <= 262144)
         val auth = link.appSecret("auth").updateHex()

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' show max;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,6 +9,7 @@ import 'components.dart';
 import 'family.dart';
 import 'requests.dart';
 import 'remote_install.dart';
+import 'screen_time.dart' show screenTimeLabel;
 
 const _days = [
   'Lundi',
@@ -39,9 +43,12 @@ class FamilyChildCard extends StatelessWidget {
     required this.devices,
     required this.plan,
     required this.balance,
+    this.age,
+    this.disconnected = false,
     required this.appCount,
     required this.onEdit,
     required this.onPlan,
+    this.onResetTime,
     required this.onApps,
     required this.onInstall,
     required this.onRemove,
@@ -50,9 +57,12 @@ class FamilyChildCard extends StatelessWidget {
   final List<String> devices;
   final ChildPlan? plan;
   final FamilyJson? balance;
+  final Stopwatch? age;
+  final bool disconnected;
   final int? appCount;
   final VoidCallback onEdit, onPlan, onApps, onRemove;
   final VoidCallback? onInstall;
+  final VoidCallback? onResetTime;
 
   @override
   Widget build(BuildContext context) {
@@ -67,9 +77,6 @@ class FamilyChildCard extends StatelessWidget {
           ).subtract(const Duration(hours: 12));
     final limit = live?['minutes'] as int? ?? plan?.minutes(today);
     final spent = live?['charged'] as int?;
-    final remaining = limit == null || spent == null
-        ? null
-        : (limit - spent ~/ 60000).clamp(0, limit);
     final holiday = plan?.onHoliday(today) ?? false;
     final accent = holiday ? forest : indigo;
     return Panel(
@@ -174,37 +181,15 @@ class FamilyChildCard extends StatelessWidget {
                           Icon(Icons.chevron_right, color: accent),
                         ],
                       ),
-                      if (limit != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          limit == 0
-                              ? '0 min de temps prévu'
-                              : remaining == null
-                              ? '${durationLabel(limit)} aujourd’hui'
-                              : '${durationLabel(remaining)} sur ${durationLabel(limit)}',
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        if (remaining != null && limit > 0) ...[
-                          const SizedBox(height: 8),
-                          LinearProgressIndicator(
-                            value: remaining / limit,
-                            color: accent,
-                            backgroundColor: Colors.white,
-                            minHeight: 8,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                        ],
-                        const SizedBox(height: 6),
-                        Text(
-                          remaining == null
-                              ? 'Limite commune aux Android gérés'
-                              : 'Temps encore disponible sur ses appareils',
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      ] else
+                      if (limit != null)
+                        _BalanceDisplay(
+                          limit: limit,
+                          balance: live,
+                          accent: accent,
+                          age: age,
+                          disconnected: disconnected,
+                        )
+                      else
                         const Text(
                           'Les limites de chaque appareil restent actives.',
                         ),
@@ -213,6 +198,12 @@ class FamilyChildCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (onResetTime != null && spent != null && spent > 0 && limit != 0)
+              TextButton.icon(
+                onPressed: onResetTime,
+                icon: const Icon(Icons.restart_alt_rounded),
+                label: const Text('Réinitialiser le compteur'),
+              ),
             const SizedBox(height: 8),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -247,6 +238,122 @@ class FamilyChildCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _BalanceDisplay extends StatefulWidget {
+  const _BalanceDisplay({
+    required this.limit,
+    required this.balance,
+    required this.accent,
+    required this.age,
+    required this.disconnected,
+  });
+
+  final int limit;
+  final FamilyJson? balance;
+  final Color accent;
+  final Stopwatch? age;
+  final bool disconnected;
+
+  @override
+  State<_BalanceDisplay> createState() => _BalanceDisplayState();
+}
+
+class _BalanceDisplayState extends State<_BalanceDisplay> {
+  Timer? ticker;
+  int elapsed = 0;
+  List<int> get running =>
+      (widget.balance?['running'] as List?)?.cast<int>() ?? const [];
+
+  @override
+  void initState() {
+    super.initState();
+    restart();
+  }
+
+  @override
+  void didUpdateWidget(_BalanceDisplay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.balance != oldWidget.balance || widget.age != oldWidget.age) {
+      restart();
+    }
+  }
+
+  void restart() {
+    ticker?.cancel();
+    final start = widget.age?.elapsedMilliseconds ?? 0;
+    elapsed = start;
+    if (!running.any((ms) => ms > start)) return;
+    ticker = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() {
+        elapsed = max(
+          start + timer.tick * 1000,
+          widget.age?.elapsedMilliseconds ?? 0,
+        );
+      });
+      if (!running.any((ms) => ms > elapsed)) timer.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final limit = widget.limit;
+    final spent = widget.balance?['charged'] as int?;
+    final active = running.where((ms) => ms > elapsed);
+    final reserved = active.fold<int>(0, (total, ms) => total + ms - elapsed);
+    final total = limit * 60000;
+    final remaining = (total - (spent ?? 0) + reserved).clamp(0, total);
+    final seconds = (remaining + 999) ~/ 1000;
+    final live = widget.balance?['running'] != null;
+    final label = live
+        ? screenTimeLabel(remaining)
+        : durationLabel((seconds + 59) ~/ 60);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 8),
+        Text(
+          limit == 0
+              ? '0 min de temps prévu'
+              : spent == null
+              ? '${durationLabel(limit)} aujourd’hui'
+              : '$label sur ${durationLabel(limit)}',
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w900,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        if (spent != null && limit > 0) ...[
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+            value: remaining / total,
+            color: widget.accent,
+            backgroundColor: Colors.white,
+            minHeight: 8,
+            borderRadius: BorderRadius.circular(6),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Text(switch (active.length) {
+          _ when spent == null => 'Limite commune aux Android gérés',
+          _ when !live => 'Solde hors réservations · Actualisation périodique',
+          _ when widget.disconnected =>
+            'Dernier solde connu · En attente du relais',
+          0 when remaining == 0 => 'Temps partagé écoulé',
+          0 => 'Aucun appareil actif',
+          1 => 'En direct · 1 appareil actif',
+          final n => 'En direct · $n appareils actifs',
+        }, style: const TextStyle(fontSize: 13)),
+      ],
     );
   }
 }

@@ -305,6 +305,40 @@ class FamilyAccount {
   });
 }
 
+// Kept outside FamilyAccount so an update never replaces an account being
+// edited, writes the encrypted roster or restarts a countdown on a rebuild.
+class FamilyTime {
+  FamilyTime.read(FamilyJson result)
+    : revision = result['revision'] as String,
+      version = result['version'] as int,
+      budgets = Map<String, FamilyJson>.from(result['budgets'] as Map) {
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(revision) ||
+        budgets.length > 10 ||
+        version < 1) {
+      throw const FormatException();
+    }
+    for (final entry in budgets.entries) {
+      final data = entry.value;
+      final running = data['running'] as List;
+      final minutes = data['minutes'] as int;
+      if (!_idPattern.hasMatch(entry.key) ||
+          minutes < 0 ||
+          minutes > 1440 ||
+          (data['charged'] as int) < 0 ||
+          (data['renewAt'] as int) <= 0 ||
+          running.length > 10 ||
+          running.any((ms) => ms is! int || ms < 0 || ms > 30000)) {
+        throw const FormatException();
+      }
+    }
+  }
+
+  final String revision;
+  final int version;
+  final Map<String, FamilyJson> budgets;
+  final age = Stopwatch()..start();
+}
+
 class FamilyJoin {
   FamilyJoin._(this.id, this.name, this._key, this.device);
   final String id;
@@ -716,6 +750,67 @@ class FamilyApi {
       pending,
       Map<String, FamilyJson>.from(result['budgets'] as Map? ?? {}),
     );
+  }
+
+  Future<FamilyTime> watchTime(
+    FamilyAccount current, [
+    String? revision,
+  ]) async {
+    if (!current.parent || !current.approved || current.roster == null) {
+      throw const FamilyError('Accès parent requis.');
+    }
+    if (revision != null && !RegExp(r'^[0-9a-f]{64}$').hasMatch(revision)) {
+      throw const FormatException();
+    }
+    return FamilyTime.read(
+      await _call(
+        master: current._master,
+        path: revision == null ? '/time-live' : '/time-live/$revision',
+      ),
+    );
+  }
+
+  Future<FamilyAccount> resetTime(
+    FamilyAccount current,
+    String child, {
+    FamilyTime? live,
+  }) async {
+    final roster = current.roster;
+    final balance = live?.budgets[child] ?? current.budgets[child];
+    if (!current.parent ||
+        !current.approved ||
+        roster == null ||
+        (live != null && live.version != roster.version) ||
+        !roster.plans.containsKey(child) ||
+        balance == null) {
+      throw const FamilyError('Actualisez le planning de cet enfant.');
+    }
+    try {
+      await _call(
+        master: current._master,
+        path: '/time-reset',
+        body: {
+          'version': roster.version,
+          'child': child,
+          'renewAt': balance['renewAt'],
+        },
+      );
+    } on FamilyError catch (error) {
+      if (error.status == 404) {
+        throw const FamilyError('Vérifiez la famille et la version du relais.');
+      }
+      if (error.status == 409) {
+        throw const FamilyError(
+          'Le planning ou la journée a changé. Vérifiez le solde et réessayez.',
+          409,
+        );
+      }
+      rethrow;
+    }
+    return FamilyAccount._(current._data, roster, current.pending, {
+      ...current.budgets,
+      child: {...balance, 'charged': 0}..remove('running'),
+    });
   }
 
   Future<FamilyAccount> edit(

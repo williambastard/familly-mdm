@@ -1,0 +1,211 @@
+import 'dart:async';
+
+import 'package:familly_mdm/child_dashboard.dart';
+import 'package:familly_mdm/child_plan.dart';
+import 'package:familly_mdm/family.dart';
+import 'package:familly_mdm/main.dart';
+import 'package:familly_mdm/screen_time.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _phone = {
+  'channel': 'be45cb2605bf36bebde684841a28f0fd',
+  'code': '0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45',
+  'name': 'Téléphone',
+  'platform': 'android',
+};
+
+FamilyJson _balance(int charged, List<int> running) => {
+  'minutes': 30,
+  'charged': charged,
+  'renewAt': 1800000000000,
+  'running': running,
+};
+
+void main() {
+  testWidgets('Un ancien relevé local ne décompte plus en direct', (
+    tester,
+  ) async {
+    var now = 1800000000000;
+    Future<void> show(int age, bool counting) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LocalTimeLabel({
+            'sampledAt': now - age,
+            'remaining': 90000,
+            'counting': counting,
+          }, now: () => DateTime.fromMillisecondsSinceEpoch(now)),
+        ),
+      ),
+    );
+    await show(5000, true);
+    expect(find.text('En direct · 1 min 25 s'), findsOneWidget);
+    now += 1000;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('En direct · 1 min 24 s'), findsOneWidget);
+    await show(15000, false);
+    expect(find.text('En pause · 1 min 30 s'), findsOneWidget);
+    await show(90000, true);
+    expect(find.text('En attente d’une mesure récente'), findsOneWidget);
+    await show(90000, false);
+    expect(find.text('Dernière mesure · 1 min 30 s'), findsOneWidget);
+  });
+
+  test('Le temps des autres écrans respecte le plafond local et le bonus', () {
+    final time = {
+      'remaining': 95000,
+      'groupRemaining': 95000,
+      'peerCredits': [20000, 5000],
+    };
+    expect(displayedTime(time, 10000), 70000);
+    expect(displayedTime({...time, 'remaining': 30000}, 10000), 20000);
+    expect(
+      displayedTime({
+        ...time,
+        'bonusRemaining': 60000,
+        'groupRemaining': 35000,
+      }, 10000),
+      70000,
+    );
+    expect(displayedTime({'remaining': 30000}, 10000), 20000);
+  });
+
+  testWidgets(
+    'Deux écrans décomptent deux secondes puis chacun s’arrête à sa réserve',
+    (tester) async {
+      final age = Stopwatch();
+      Future<void> show(FamilyJson balance) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [
+                FamilyChildCard(
+                  name: 'Lou',
+                  devices: const ['Tablette', 'Téléphone'],
+                  plan: ChildPlan.standard(),
+                  balance: balance,
+                  age: age,
+                  appCount: null,
+                  onEdit: () {},
+                  onPlan: () {},
+                  onApps: () {},
+                  onInstall: null,
+                  onRemove: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final running = _balance(60000, [10000, 5000]);
+      await show(running);
+      expect(find.text('29 min 15 s sur 30 min'), findsOneWidget);
+      expect(find.text('En direct · 2 appareils actifs'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('29 min 13 s sur 30 min'), findsOneWidget);
+      await show(running);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('29 min 04 s sur 30 min'), findsOneWidget);
+      expect(find.text('En direct · 1 appareil actif'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.text('29 min 00 s sur 30 min'), findsOneWidget);
+      await show(_balance(37000, []));
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.text('29 min 23 s sur 30 min'), findsOneWidget);
+      expect(find.text('Aucun appareil actif'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Le parent voit la pause et ignore une réponse de la session précédente',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      tester.view.physicalSize = const Size(390, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const channel = MethodChannel('org.familly.mdm/control');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final reads = <Completer<FamilyJson>>[];
+      late FamilyAccount account;
+      late String group;
+      Future<FamilyJson> transport(
+        Uri uri,
+        String auth,
+        FamilyJson? body,
+      ) async {
+        if (body != null) return {};
+        if (uri.pathSegments.contains('time-live')) {
+          expect(auth, startsWith('FamillyParent '));
+          final read = Completer<FamilyJson>();
+          reads.add(read);
+          return read.future;
+        }
+        return {'version': account.roster!.version, 'pending': []};
+      }
+
+      account = (await tester.runAsync(() async {
+        final api = FamilyApi(
+          defaultFamilyServer,
+          FamilyApi.generateCode(),
+          transport: transport,
+        );
+        final parent = await api.create('Parent', [_phone]);
+        return api.edit(parent, (r) {
+          group = r.editGroup(null, 'Lou', {_phone['channel']!});
+        });
+      }))!;
+      FamilyJson snapshot(String tag, FamilyJson balance) => {
+        'version': account.roster!.version,
+        'revision': tag * 64,
+        'budgets': {group: balance},
+      };
+      var unlocked = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'state':
+            return {
+              'configured': true,
+              'admin': unlocked,
+              'parent': true,
+              'ios': true,
+              'familySupported': true,
+              'relay': true,
+              'children': unlocked ? [_phone] : [],
+              'requests': [],
+            };
+          case 'familyRead':
+            return account.save();
+          case 'lock':
+            unlocked = false;
+            return null;
+          default:
+            fail('Appel inattendu ${call.method}');
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(
+        MaterialApp(home: FamilyHome(familyTransport: transport)),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, hasLength(1));
+      reads.single.complete(snapshot('a', _balance(30000, [29900])));
+      await tester.pumpAndSettle();
+      expect(find.text('En direct · 1 appareil actif'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(reads, hasLength(2));
+      reads.last.complete(snapshot('b', _balance(2000, [])));
+      await tester.pumpAndSettle();
+      expect(find.text('29 min 58 s sur 30 min'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(reads, hasLength(3));
+      await tester.tap(find.byTooltip('Verrouiller'));
+      await tester.pumpAndSettle();
+      reads.last.complete(snapshot('c', _balance(30000, [30000])));
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('Lou'), findsNothing);
+      expect(find.textContaining('En direct'), findsNothing);
+      expect(reads, hasLength(3));
+    },
+  );
+}

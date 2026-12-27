@@ -16,6 +16,12 @@ Le parent enregistre les deux semaines types et la période active en même temp
 
 Les appareils utilisent la même authentification individuelle que les catalogues pour `PUT /v1/families/time`. Le serveur détermine l’enfant à partir de l’association autorisée par le parent. SQLite débite les réservations de 30 secondes dans la même transaction que le retour de la part inutilisée de la précédente. Seul le dernier jeton de cet appareil pour cet enfant et ce jour permet une restitution. Le relais conserve le total courant et la dernière réservation de chaque appareil. Il purge les journées passées lors du nettoyage. Le changement de clé du catalogue n’efface pas le temps consommé. Les parents voient le solde via la lecture authentifiée de la famille.
 
+Le parent écoute `GET /v1/families/{famille}/time-live` avec son autorisation parent. En ajoutant `/{revision}` à la route, il attend jusqu’à six secondes un changement des soldes de la famille. Pour chaque enfant, `charged` inclut les réservations. Les durées restantes de ces réservations, en millisecondes, figurent dans `running`. L’affichage les décompte indépendamment jusqu’à zéro. SQLite conserve uniquement l’échéance de la réservation courante par appareil dans `time_activity`. La restitution du crédit nécessite toujours le jeton de réservation.
+
+L’Android géré utilise la valeur `watch` reçue avec sa réservation pour écouter `GET /v1/families/time-live/{watch}` avec son autorisation individuelle. Un changement lui fait relire le solde et les règles de son groupe. Cette écoute ne transmet ni identifiant des autres appareils ni jeton de réservation. Les appareils sans planning commun envoient le temps restant dans le rapport chiffré de réglages déjà transmis par la boîte `requests`.
+
+Seul un parent authentifié peut envoyer `PUT /v1/families/{famille}/time-reset` avec l’identifiant `child`, la `version` du registre et l’échéance `renewAt` du solde affiché. Le relais vérifie le planning et la journée en cours puis supprime dans la même transaction le débit et les réservations de cet enfant. Une ancienne réservation ne peut donc pas recréditer le nouveau solde.
+
 Déployez le relais avec sa base SQLite persistante et ses données de fuseaux horaires avant les clients. Utilisez des clients à jour pour modifier le registre. Sauvegardez la base, car la copie chiffrée des parents contient les plannings mais pas la consommation en cours.
 
 ## Essai local

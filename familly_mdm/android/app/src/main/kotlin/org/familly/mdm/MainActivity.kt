@@ -867,6 +867,8 @@ class MainActivity : FlutterActivity() {
                 "uninstallChildApp" -> remote.uninstallChildApp(string("channel"), string("packageName"))
                 "setChildProfiles" -> remote.setChildProfiles(string("channel"),
                     requireNotNull(call.argument<Map<String, Any>>("profiles")))
+                "resetChildTime" -> remote.resetChildTime(string("channel"),
+                    TimeReset(string("revision"), requireNotNull(call.argument<Int>("slot")), System.currentTimeMillis()))
                 "setChildSettings" -> remote.setChildSettings(
                     call.argument<List<String>>("channels") ?: error("Téléphones manquants."),
                     call.argument<Map<String, Any>>("settings") ?: error("Réglages manquants."),
@@ -876,6 +878,9 @@ class MainActivity : FlutterActivity() {
         }
         return when (call.method) {
             "restoreAccess" -> remote.restoreAccess()
+            "resetTime" -> ScreenTime.resetTime(this,
+                TimeReset(string("revision"), requireNotNull(call.argument<Int>("slot")), System.currentTimeMillis()),
+                local = true)
             "switchToParent" -> {
                 saveRole(true)
                 auth.refreshSessionPolicy()

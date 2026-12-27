@@ -472,6 +472,16 @@ final class ParentController {
         throw ParentError("Envoi en attente pour \(failed.joined(separator: ", ")). Nouvel essai à la prochaine synchronisation.")
       }
       return nil
+    case "resetChildTime":
+      let channel = try string("channel")
+      guard let relay = next.data.relay, let slot = arguments["slot"] as? Int else {
+        throw ParentError("Compteur ou relais indisponible.")
+      }
+      let command = try next.data.inbox.timeResetCommand(channel: channel, revision: string("revision"), slot: slot)
+      try await relay.put(channel: channel, id: command.id, message: command.message,
+        auth: next.data.inbox.relayCredential(channel: channel), session: network)
+      _ = try requireSession(started)
+      return nil
     case "setChildProfiles":
       let channel = try string("channel")
       guard let relay = next.data.relay, let profiles = arguments["profiles"] as? [String: Any] else {

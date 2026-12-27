@@ -118,7 +118,7 @@ internal data class TimeBudget(
         bonusRemaining > 0 -> bonusRemaining
         else -> capped(shared.credit)
     }
-    val displayRemaining get() = (shared?.let { capped(it.remaining) } ?: baseRemaining) + bonusRemaining
+    val displayRemaining get() = (shared?.let { capped(it.estimatedRemaining) } ?: baseRemaining) + bonusRemaining
     val needsLease get() = !needsProfile && !access.blocked &&
         (shared == null || bonusRemaining == 0L && (profileId == null || baseRemaining > 0))
     val locked get() = needsProfile || access.blocked || remaining == 0L

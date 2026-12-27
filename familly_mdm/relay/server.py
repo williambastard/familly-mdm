@@ -464,6 +464,8 @@ class Mailboxes:
         with self.changed:
             self.closed = True
             self.changed.notify_all()
+            self.families.closed = True
+            self.families.time_changed.notify_all()
             self.db.close()
 
     def poll(self, channel, device):
@@ -611,13 +613,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_family(self):
         route = families.ROUTE.fullmatch(self.path)
+        watch = families.LIVE_TIME.fullmatch(self.path)
         apps = self.path in (families.APPS_ROUTE, families.TIME_ROUTE)
-        if not route and not apps:
+        if not route and not apps and not watch:
             return self.reply(404)
-        if self.command not in ("GET", "PUT"):
+        if self.command not in ("GET", "PUT") or (watch and self.command != "GET"):
             return self.reply(405)
         headers = self.headers.get_all("Authorization", [])
-        pattern = families.APPS_AUTH if apps else families.AUTHORIZATION
+        pattern = families.APPS_AUTH if apps or (watch and not watch[1]) else families.AUTHORIZATION
         auth = pattern.fullmatch(headers[0]) if len(headers) == 1 else None
         if not auth:
             return self.reply(401)
@@ -638,7 +641,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.headers.get_all("Content-Length", []) not in ([], ["0"]):
             return self.reply(400)
         registry = self.server.boxes.families
-        if self.path == families.TIME_ROUTE:
+        if watch:
+            status, body = registry.watch_time(watch, auth)
+        elif self.path == families.TIME_ROUTE:
             status, body = registry.screen_time(auth, data)
         else:
             status, body = registry.apps(auth, data) if apps else registry.handle(route, auth, data)

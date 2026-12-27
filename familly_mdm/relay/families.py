@@ -5,13 +5,17 @@ import hmac
 import json
 import re
 import secrets
+import threading
 from datetime import date, datetime, time, timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 
-ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps)|/joins/([0-9a-f]{32}))?")
+ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps|time-reset)|/joins/([0-9a-f]{32}))?")
 APPS_ROUTE = "/v1/families/apps"
 TIME_ROUTE = "/v1/families/time"
+LIVE_TIME = re.compile(r"/v1/families/(?:([0-9a-f]{32})/)?time-live(?:/([0-9a-f]{64}))?")
+LIVE_WAIT = 6
 ZONE = ZoneInfo("Europe/Paris")
 RESERVE_MS = 30_000
 MAX_GRANT = 16384
@@ -108,6 +112,9 @@ class Registry:
         self.db = db
         self.lock = lock
         self.clock = clock
+        self.time_changed = threading.Condition(lock)
+        self.time_slots = threading.BoundedSemaphore(32)
+        self.closed = False
         db.executescript("""
             CREATE TABLE IF NOT EXISTS families (
                 id TEXT PRIMARY KEY, parent_digest BLOB NOT NULL, join_digest BLOB NOT NULL,
@@ -140,6 +147,11 @@ class Registry:
                 member TEXT, child TEXT, day TEXT, token TEXT, credit INTEGER NOT NULL,
                 PRIMARY KEY(family,member)
             );
+            CREATE TABLE IF NOT EXISTS time_activity (
+                family TEXT, member TEXT, ends INTEGER NOT NULL,
+                PRIMARY KEY(family,member),
+                FOREIGN KEY(family,member) REFERENCES time_leases(family,member) ON DELETE CASCADE
+            );
         """)
 
     def _members(self, family, entries):
@@ -155,12 +167,121 @@ class Registry:
         self.db.execute("DELETE FROM time_plans WHERE family=?", (family,))
         self.db.executemany("INSERT INTO time_plans VALUES(?,?,?)",
             ((family, member, json.dumps(item["time"])) for member, item in entries.items() if "time" in item))
+        self.time_changed.notify_all()
 
     def _balance(self, family, plan, now):
         day, minutes, renewal = _today(plan, now)
         row = self.db.execute("SELECT charged FROM time_spent WHERE family=? AND child=? AND day=?",
                               (family, plan["id"], day)).fetchone()
         return day, minutes, renewal, row[0] if row else 0
+
+    def _active(self, family, child, day, now):
+        # Absolute expiry keeps the revision stable while the clock ticks.
+        # Only the display uses these estimates. Never refund a lease here.
+        return dict(self.db.execute("""
+            SELECT l.member,a.ends FROM time_leases l JOIN time_activity a USING(family,member)
+            JOIN time_plans p USING(family,member)
+            WHERE l.family=? AND l.child=? AND l.day=? AND a.ends>?
+              AND json_extract(p.plan,'$.id')=l.child ORDER BY l.member
+        """, (family, child, day, int(now * 1000))))
+
+    @staticmethod
+    def _revision(*state):
+        return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+    def _parent_time(self, family, credential, now):
+        row = self.db.execute("SELECT parent_digest,version FROM families WHERE id=? AND touched>?",
+                              (family, now - FAMILY_TTL)).fetchone()
+        if not row:
+            return 404, None
+        if not hmac.compare_digest(row[0], credential):
+            return 401, None
+        budgets = {}
+        for raw, in self.db.execute("SELECT DISTINCT plan FROM time_plans WHERE family=?", (family,)):
+            plan = json.loads(raw)
+            day, limit, renewal, charged = self._balance(family, plan, now)
+            ends = self._active(family, plan["id"], day, now)
+            budgets[plan["id"]] = {"minutes": limit, "charged": charged, "renewAt": renewal,
+                                   "running": sorted(ends.values())}
+        revision = self._revision(row[1], budgets)
+        for budget in budgets.values():
+            budget["running"] = [min(RESERVE_MS, end - int(now * 1000)) for end in budget["running"]]
+        return 200, {"version": row[1], "revision": revision, "budgets": budgets}
+
+    def _member_rows(self, member, now):
+        return self.db.execute("""
+            SELECT a.family,a.grant,p.plan FROM app_members a JOIN families f ON a.family=f.id
+            LEFT JOIN time_plans p ON p.member=a.member AND p.family=a.family
+            WHERE a.member=? AND f.touched>? LIMIT 2
+        """, (member, now - FAMILY_TTL)).fetchall()
+
+    def _member_time(self, member, row, now):
+        family, grant, raw = row
+        if not raw:
+            return self._revision(grant), []
+        plan = json.loads(raw)
+        day, limit, _, charged = self._balance(family, plan, now)
+        active = self._active(family, plan["id"], day, now)
+        active.pop(member, None)
+        lease = self.db.execute("""
+            SELECT 1 FROM time_leases WHERE family=? AND member=? AND child=? AND day=?
+        """, (family, member, plan["id"], day)).fetchone()
+        # A reset removes our lease. Renewing a peer's reservation must not
+        # trigger a reciprocal renewal loop between two active devices.
+        revision = self._revision(grant, day, bool(lease), list(active), charged < limit * 60000)
+        return revision, [min(RESERVE_MS, end - int(now * 1000)) for end in active.values()]
+
+    def watch_time(self, route, auth):
+        family, previous = route.groups()
+        if family and auth[1] != "FamillyParent":
+            return 403, None
+        credential = _digest(auth[2] if family else auth[1])
+        deadline = monotonic() + LIVE_WAIT
+        if not self.time_slots.acquire(blocking=False):
+            return 429, None
+        try:
+            with self.time_changed:
+                while not self.closed:
+                    now = self.clock()
+                    if family:
+                        status, result = self._parent_time(family, credential, now)
+                        if status != 200:
+                            return status, None
+                    else:
+                        rows = self._member_rows(credential.hex(), now)
+                        if len(rows) != 1:
+                            return (409 if rows else 404), None
+                        revision, _ = self._member_time(credential.hex(), rows[0], now)
+                        result = {"revision": revision}
+                    delay = deadline - monotonic()
+                    if previous != result["revision"] or delay <= 0:
+                        return 200, result
+                    # Check and wait under the same lock as the SQLite writes.
+                    self.time_changed.wait(delay)
+                return 503, None
+        finally:
+            self.time_slots.release()
+
+    def _reset_time(self, family, version, data, now):
+        if (data.keys() != {"version", "child", "renewAt"} or type(data["version"]) is not int
+                or not _matches(IDENTIFIER, data["child"]) or type(data["renewAt"]) is not int):
+            return 400
+        if data["version"] != version:
+            return 409
+        for raw, in self.db.execute("SELECT plan FROM time_plans WHERE family=?", (family,)):
+            plan = json.loads(raw)
+            if plan["id"] != data["child"]:
+                continue
+            day, _, renewal = _today(plan, now)
+            if data["renewAt"] != renewal:
+                return 409
+            # Old leases must never refund credit against the replenished allowance.
+            scope = (family, plan["id"], day)
+            self.db.execute("DELETE FROM time_leases WHERE family=? AND child=? AND day=?", scope)
+            self.db.execute("DELETE FROM time_spent WHERE family=? AND child=? AND day=?", scope)
+            self.time_changed.notify_all()
+            return 204
+        return 409
 
     def screen_time(self, auth, data):
         # A device can return only the unused part of its last reservation.
@@ -175,18 +296,14 @@ class Registry:
         member = _digest(auth[1]).hex()
         with self.lock, self.db:
             now = self.clock()
-            rows = self.db.execute("""
-                SELECT a.family,a.grant,p.plan FROM app_members a JOIN families f ON a.family=f.id
-                LEFT JOIN time_plans p ON p.member=a.member AND p.family=a.family
-                WHERE a.member=? AND f.touched>? LIMIT 2
-            """, (member, now - FAMILY_TTL)).fetchall()
+            rows = self._member_rows(member, now)
             if len(rows) > 1:
                 return 409, None
             if not rows:
                 return 200, {"assigned": 0}
             family, grant, raw = rows[0]
             if not raw:
-                return 200, {"grant": grant}
+                return 200, {"grant": grant, "watch": self._revision(grant)}
             plan = json.loads(raw)
             child = plan["id"]
             day, minutes, renewal, charged = self._balance(family, plan, now)
@@ -202,7 +319,13 @@ class Registry:
                             (family, child, day, charged + credit))
             self.db.execute("INSERT OR REPLACE INTO time_leases VALUES(?,?,?,?,?,?)",
                             (family, member, child, day, token, credit))
+            if credit:
+                self.db.execute("INSERT INTO time_activity VALUES(?,?,?)",
+                                (family, member, int(now * 1000) + credit))
+            revision, peers = self._member_time(member, rows[0], now)
+            self.time_changed.notify_all()
             return 200, {"grant": grant, "id": child, "lease": token, "credit": credit,
+                         "watch": revision, "peers": peers,
                          "remaining": remaining, "minutes": minutes, "renewAt": renewal}
 
     def apps(self, auth, data):
@@ -265,6 +388,8 @@ class Registry:
                 return 401, None
             if applicant:
                 return self._join(family, applicant, data, now)
+            if roster == "time-reset":
+                return self._reset_time(family, row[5], data, now), None
             if roster == "apps":
                 # Upgrade a registry created before catalog support without rewriting
                 # the roster or acting on an outdated local copy.

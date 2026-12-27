@@ -145,6 +145,21 @@ internal object ScreenTime {
     }
 
     @Synchronized
+    fun resetTime(context: Context, reset: TimeReset, local: Boolean = false) {
+        check(managed(context))
+        val book = ledger(context)
+        val applied = (reset.slot != 0 || !sharedTime(context).enabled) &&
+            book.resetTime(reset, System.currentTimeMillis(), SystemClock.elapsedRealtime(), boot(context))
+        if (!applied) {
+            check(!local) { "Compteur déjà renouvelé ou indisponible. Actualisez les réglages." }
+            return
+        }
+        if (book.child == book.profiles.children.getOrNull(reset.slot - 1)) displayed = null
+        ScreenTimeService.accessChanged(context)
+        android.os.Handler(android.os.Looper.getMainLooper()).post { MainActivity.foreground?.timeChanged() }
+    }
+
+    @Synchronized
     fun reading(context: Context, id: String? = null): ReadingProgress? {
         val turn = displayed ?: return null
         if (turn.reading == null || id != null && turn.id != id || !managed(context)) return null
@@ -171,7 +186,8 @@ internal object ScreenTime {
         if (managed(context)) sample(context).takeIf { it.locked }?.rules?.numbers else null
 
     @Synchronized
-    fun profileReport(context: Context) = ledger(context).profiles.report()
+    fun profileReport(context: Context) = ledger(context).profiles.report() +
+        ("canResetTime" to (!sharedTime(context).enabled || ledger(context).profiles.children.isNotEmpty()))
 
     @Synchronized
     fun snapshot(context: Context, admin: Boolean): Map<String, Any> {
@@ -179,8 +195,17 @@ internal object ScreenTime {
         return buildMap {
             putAll(b.rules.settings(includeNumbers = admin || b.locked))
             put("remaining", b.displayRemaining)
+            if (admin && b.shared == null && !b.needsProfile) {
+                put("sampledAt", System.currentTimeMillis())
+                put("counting", b.runningSince >= 0 && !b.locked)
+            }
             if (b.shared != null) {
                 put("shared", true)
+                if (b.shared.peers.isNotEmpty() && !admin) {
+                    put("peerCredits", b.shared.peers)
+                    put("groupRemaining", b.shared.estimatedRemaining)
+                    put("bonusRemaining", b.bonusRemaining)
+                }
                 put("waitingForTime", b.locked && sharedTime(context).waiting &&
                     (b.displayRemaining > 0 || b.shared.renewal == 0L))
                 put("checkingTime", b.locked && b.displayRemaining > 0 && !sharedTime(context).waiting)

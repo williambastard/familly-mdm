@@ -275,6 +275,40 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(self.request("PUT", families.TIME_ROUTE, "FamillyApps "+members[0], {
             "active": True, "lease": "", "unused": -1})[0], 400)
 
+    def test_only_parent_can_reset_current_child_and_old_leases_cannot_be_refunded(self):
+        reset = FAMILY + "/time-reset"
+        keys = ["11" * 32, "22" * 32, "33" * 32]
+        grants = {hashlib.sha256(bytes.fromhex(key)).hexdigest(): {
+            "group": child, "grant": "sealed",
+            "time": {"id": child, "school": [1] * 7, "holiday": [2] * 7, "mode": "school"}}
+            for key, child in zip(keys, [FIRST, FIRST, SECOND])}
+        self.assertEqual(self.request("PUT", data={**CREATE, "appSync": grants})[0], 201)
+
+        def reserve(index, token=""):
+            return self.request("PUT", families.TIME_ROUTE, "FamillyApps " + keys[index], {
+                "active": True, "lease": token, "unused": 30000 if token else 0})[1]
+
+        old = [reserve(i) for i in range(3)]
+        before = self.request()[1]
+        command = {"child": FIRST, "version": 1, "renewAt": old[0]["renewAt"]}
+        self.assertEqual(self.request(path=reset)[0], 405)
+        self.assertEqual(self.request("PUT", reset, APPLICANT, command)[0], 403)
+        self.assertEqual(self.request("PUT", reset, "FamillyApps " + keys[0], command)[0], 401)
+        self.assertEqual(self.request("PUT", reset, "FamillyParent " + JOIN_TOKEN, command)[0], 401)
+        for invalid in [{"version": True}, {"child": None}, {"minutes": 60}, {"renewAt": "tomorrow"}]:
+            self.assertEqual(self.request("PUT", reset, data={**command, **invalid})[0], 400)
+        for stale in [{"version": 2}, {"child": "b" * 32}, {"renewAt": command["renewAt"] - 1}]:
+            self.assertEqual(self.request("PUT", reset, data={**command, **stale})[0], 409)
+        self.assertEqual(self.request()[1], before)
+        self.assertEqual(self.request("PUT", reset, data=command), (204, None))
+        self.stop()
+        self.start()
+        before["budgets"][FIRST]["charged"] = 0
+        self.assertEqual(self.request()[1], before)
+        self.assertEqual(reserve(0, old[0]["lease"])["remaining"], 60000)
+        self.assertEqual(reserve(1, old[1]["lease"])["remaining"], 30000)
+        self.assertEqual(reserve(2, old[2]["lease"])["remaining"], 60000)
+
     def test_midnight_and_reassignment_do_not_mix_children_or_days(self):
         auth = "FamillyApps " + "11" * 32
         member = hashlib.sha256(bytes.fromhex("11" * 32)).hexdigest()
@@ -304,6 +338,83 @@ class FamilyTest(unittest.TestCase):
             reassigned = reserve(before["lease"], 10000)
             self.assertEqual((reassigned["id"], reassigned["remaining"]), (SECOND, 180000))
             self.assertEqual(self.request()[1]["budgets"][SECOND]["charged"], 30000)
+
+    def test_live_time_is_scoped_and_wakes_parent_and_peer_on_transitions(self):
+        parent = FAMILY + "/time-live"
+        child = "/v1/families/time-live"
+        keys = ["11" * 32, "22" * 32, "33" * 32]
+        devices = ["FamillyApps " + key for key in keys]
+        grants = {hashlib.sha256(bytes.fromhex(key)).hexdigest(): {
+            "group": group, "grant": "sealed",
+            "time": {"id": group, "school": [5] * 7, "holiday": [2] * 7, "mode": "school"}}
+            for key, group in zip(keys, [FIRST, FIRST, SECOND])}
+        registry = self.server.boxes.families
+        now = families.datetime(2027, 1, 4, 12, tzinfo=families.ZONE).timestamp()
+
+        def reserve(index, active=True, lease="", unused=0):
+            return self.request("PUT", families.TIME_ROUTE, devices[index], {
+                "active": active, "lease": lease, "unused": unused})[1]
+
+        with patch.object(self.server.boxes, "clock", return_value=now) as clock, \
+                patch.object(registry, "clock", clock), ThreadPoolExecutor(2) as pool:
+            self.assertEqual(self.request("PUT", data={**CREATE, "appSync": grants})[0], 201)
+            self.assertEqual(self.request(path=parent, auth=APPLICANT)[0], 403)
+            self.assertEqual(self.request(path=parent, auth=devices[0])[0], 401)
+            self.assertEqual(self.request(path=parent, auth="FamillyParent " + JOIN_TOKEN)[0], 401)
+            self.assertEqual(self.request(path=child)[0], 401)
+            self.assertEqual(self.request(path=child, auth="FamillyApps " + "ff" * 32)[0], 404)
+            self.assertEqual(self.request("PUT", parent, data={})[0], 405)
+            self.assertEqual(self.request(path=parent + "/bad")[0], 404)
+            initial = self.request(path=parent)[1]
+            self.assertEqual(initial["budgets"][FIRST]["running"], [])
+            waiting = threading.Event()
+            wait = registry.time_changed.wait
+
+            def entered(delay):
+                waiting.set()
+                return wait(delay)
+
+            with patch.object(registry.time_changed, "wait", side_effect=entered):
+                read = pool.submit(self.request, path=parent + "/" + initial["revision"])
+                self.assertTrue(waiting.wait(1))
+                phone = reserve(0)
+                started = read.result(timeout=1)[1]
+            self.assertEqual(started["budgets"][FIRST]["running"], [30000])
+            self.assertEqual(started["budgets"][SECOND]["running"], [])
+            self.assertNotIn(phone["lease"], json.dumps(started))
+            sibling = self.request(path=child, auth=devices[2])[1]
+            self.assertEqual(set(sibling), {"revision"})
+            wake = pool.submit(self.request, path=child + "/" + phone["watch"], auth=devices[0])
+            clock.return_value += 3
+            tablet = reserve(1)
+            self.assertEqual(tablet["peers"], [27000])
+            self.assertNotEqual(wake.result(timeout=1)[1]["revision"], phone["watch"])
+            self.assertEqual(self.request(path=child, auth=devices[2])[1], sibling)
+            clock.return_value += 2
+            both = self.request(path=parent + "/" + started["revision"])[1]
+            self.assertEqual(both["budgets"][FIRST]["running"], [25000, 28000])
+            self.assertEqual(both["budgets"][FIRST]["charged"], 60000)
+            # A phone renewal must not trigger the tablet to renew in turn.
+            phone = reserve(0, True, phone["lease"], 25000)
+            self.assertEqual(self.request(path=child, auth=devices[1])[1]["revision"], tablet["watch"])
+            reserve(0, False, phone["lease"], 30000)
+            paused = self.request(path=parent + "/" + both["revision"])[1]
+            self.assertEqual(paused["budgets"][FIRST]["running"], [28000])
+            self.assertEqual(paused["budgets"][FIRST]["charged"], 35000)
+            self.assertNotEqual(self.request(path=child, auth=devices[1])[1]["revision"], tablet["watch"])
+            clock.return_value += 31
+            ended = self.request(path=parent)[1]
+            self.assertEqual(ended["budgets"][FIRST]["running"], [])
+            self.assertEqual(ended["budgets"][FIRST]["charged"], 35000)
+            watch = self.request(path=child, auth=devices[1])[1]["revision"]
+            command = {"child": FIRST, "version": 1, "renewAt": tablet["renewAt"]}
+            self.assertEqual(self.request("PUT", FAMILY + "/time-reset", data=command)[0], 204)
+            self.assertNotEqual(self.request(path=child + "/" + watch, auth=devices[1])[1]["revision"], watch)
+            self.assertEqual(self.request(path=parent)[1], initial)
+            reserve(0)
+            self.assertEqual(self.request("PUT", ROSTER, data=UPDATE)[0], 204)
+            self.assertEqual(self.request(path=child, auth=devices[0])[0], 404)
+            self.assertEqual(self.request(path=parent)[1]["budgets"], {})
 
     def test_calendar_and_schedule_validation(self):
         plan = {"id": FIRST, "school": list(range(7)), "holiday": list(range(10,17)),

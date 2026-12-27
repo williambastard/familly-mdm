@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -29,7 +30,19 @@ void main() {
   late FamilyJson remote;
   late FamilyAccount local;
   late FamilyApi api;
+  final resets = <FamilyJson>[];
+  final timeReads = <Completer<FamilyJson>>[];
   Future<FamilyJson> transport(Uri uri, String auth, FamilyJson? body) async {
+    if (uri.pathSegments.contains('time-live')) {
+      final read = Completer<FamilyJson>();
+      timeReads.add(read);
+      return read.future;
+    }
+    if (uri.path.endsWith('/time-reset')) {
+      expect(auth, startsWith('FamillyParent '));
+      resets.add(body!);
+      return {};
+    }
     if (body != null) {
       remote = {
         'version': (body['version'] as int? ?? 0) + 1,
@@ -48,8 +61,11 @@ void main() {
     bool managedTablet = false,
     bool managedPhone = false,
     bool managedRequest = false,
+    bool spent = false,
   }) async {
     responses = [];
+    resets.clear();
+    timeReads.clear();
     api = FamilyApi(
       defaultFamilyServer,
       FamilyApi.generateCode(),
@@ -62,6 +78,15 @@ void main() {
         (r) => r.editGroup(null, 'Noé', r.devices.keys.toSet()),
       );
     }))!;
+    if (spent) {
+      remote['budgets'] = {
+        local.roster!.groups.keys.single: {
+          'minutes': 30,
+          'charged': 1800000,
+          'renewAt': 1800000000000,
+        },
+      };
+    }
     final requests = [
       for (final (index, phone) in _phones.take(onlyPhone ? 1 : 2).indexed)
         <String, Object?>{
@@ -157,6 +182,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(count.hitTestable(), findsOneWidget);
   }
+
+  testWidgets('Un parent confirme le rétablissement du quota partagé', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await start(tester, spent: true);
+    final oldRead = timeReads.single;
+    const action = 'Réinitialiser le compteur';
+    await tester.scrollUntilVisible(
+      find.text(action),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('0 min sur 30 min'), findsOneWidget);
+    await tap(tester, action);
+    expect(find.text('Réinitialiser le compteur de Noé ?'), findsOneWidget);
+    await tap(tester, 'Annuler');
+    expect(resets, isEmpty);
+    await tap(tester, action);
+    await tap(tester, 'Réinitialiser');
+    expect(resets.single, {
+      'version': local.roster!.version,
+      'child': local.roster!.groups.keys.single,
+      'renewAt': 1800000000000,
+    });
+    expect(find.text('30 min sur 30 min'), findsOneWidget);
+    expect(find.text(action), findsNothing);
+    expect(responses, isEmpty);
+    // A reply already in flight at confirmation cannot undo the reset.
+    oldRead.complete({
+      'version': local.roster!.version,
+      'revision': 'a' * 64,
+      'budgets': {
+        local.roster!.groups.keys.single: {
+          'minutes': 30,
+          'charged': 1800000,
+          'renewAt': 1800000000000,
+          'running': [],
+        },
+      },
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('30 min sur 30 min'), findsOneWidget);
+    expect(find.text(action), findsNothing);
+  });
 
   for (final managed in [false, true]) {
     testWidgets(

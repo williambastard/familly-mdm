@@ -528,6 +528,12 @@ internal class RemoteApprovals(private val context: Context) {
 
     private var lastUpdatesReport: AutomaticUpdates? = null
 
+    fun reportLocalTime() {
+        if (linked && relay.configured && ScreenTime.managed(context)) {
+            reportSettings(local(), FamilyPolicy(context))
+        }
+    }
+
     private fun reportSettings(link: FamilyLink, policy: FamilyPolicy) {
         val updates = policy.automaticUpdates
         val state = mutableMapOf<String, Any>("protected" to policy.enabled,
@@ -573,6 +579,12 @@ internal class RemoteApprovals(private val context: Context) {
         val receivedNotices = runCatching { ChildAlerts.receive(context, notices) }
         // Enforce parental access before any update checks, installation decisions or settings reports.
         applyAccess(link, answers)
+        if (ScreenTime.managed(context)) {
+            for (token in answers) {
+                val reset = runCatching { link.readTimeReset(token) }.getOrNull() ?: continue
+                ScreenTime.resetTime(context, reset)
+            }
+        }
         applyUpdates(link, answers, report = requestsOnly)
         if (!requestsOnly) {
             val familyPolicy = FamilyPolicy(context)
@@ -837,6 +849,16 @@ internal class RemoteApprovals(private val context: Context) {
         val rules = JSONObject(appRules.getString(key, "{}")!!).put(packageName, blocked)
         val version = nextVersion(channel)
         check(appRules.edit().putLong("version:$channel", version).putString(key, rules.toString()).commit())
+    }
+
+    fun resetChildTime(channel: String, reset: TimeReset) {
+        check(relay.configured && channel in channels() && !prefs.getBoolean("ios:$channel", false) &&
+            !prefs.contains("managedTarget:$channel")) { "Android entièrement géré requis." }
+        val report = JSONObject(appRules.getString("device-state:$channel", "{}")!!).optJSONObject("profiles")
+        check(report != null && report.optBoolean("canResetTime") && report.getString("revision") == reset.revision &&
+            reset.targets(report.getJSONArray("children").length())) { "Synchronisez les profils de cet appareil." }
+        val link = peer(channel)
+        relay.put(channel, "answers", reset.messageId, link.timeReset(reset), link.relayCredential)
     }
 
     fun setChildProfiles(channel: String, profiles: Map<String, Any>) {

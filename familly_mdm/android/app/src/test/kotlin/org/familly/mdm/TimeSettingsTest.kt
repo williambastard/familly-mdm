@@ -19,6 +19,33 @@ class TimeSettingsTest {
         parent.deviceSettings(time + ("protected" to true), 123L),
     ).second
 
+    @Test fun liveTimeIsReadOnlyAndNeverPartOfASettingsCommand() {
+        val sample = mapOf("remaining" to 12345L, "sampledAt" to 1800000000000L, "counting" to true)
+        fun read(time: Map<String, Any>) = parent.readDeviceState(
+            child.deviceState(mapOf("protected" to true, "time" to legacy + time)),
+        )["localTime"]
+        assertEquals(sample, read(sample))
+        assertNull(read(sample + ("shared" to true)))
+        assertNull(read(sample + ("needsProfile" to true)))
+        assertNull(read(sample + ("remaining" to -1)))
+        assertNull(read(emptyMap()))
+        assertFalse(command(legacy + sample).containsKey("remaining"))
+    }
+
+    @Test fun localReportsFollowPausesResetsAndExpiryWithoutSendingEveryTick() {
+        val reports = LocalTimeReports()
+        val active = TimeBudget(runningSince = 1000)
+        assertTrue(reports.changed(active, 1000))
+        assertFalse(reports.changed(active.copy(runningSince = 2000, used = 1000), 2000))
+        assertTrue(reports.changed(active.copy(runningSince = 31000, used = 30000), 31000))
+        val paused = active.copy(runningSince = -1, used = 31000)
+        assertTrue(reports.changed(paused, 32000))
+        assertFalse(reports.changed(paused, 90000))
+        assertTrue(reports.changed(paused.copy(used = 0), 91000))
+        assertTrue(reports.changed(active.copy(needsProfile = true), 92000))
+        assertFalse(reports.changed(active.copy(shared = SharedBalance("a".repeat(32))), 93000))
+    }
+
     @Test fun limitsSurviveReportsAndCommandsWithoutAllowingUnlimitedRewardsOnOlderPhones() {
         val time = legacy + mapOf("questionsPerSeries" to 14, "seriesPerDay" to 3)
         assertEquals(time + ("filter" to false), report(time))

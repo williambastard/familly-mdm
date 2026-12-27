@@ -21,6 +21,7 @@ struct ParentInbox: Codable {
     var platform: String?
     var managedTarget: String?
     var profiles: Profiles?
+    var localTime: LocalTime?
     var reportedSettings: DeviceSettings?
     var desiredSettings: DeviceSettings?
     var settingsVersion: Int64 = 0
@@ -29,13 +30,16 @@ struct ParentInbox: Codable {
     var resetNonce: String?
     var settingsRow: [String: Any] {
       var row = (desiredSettings ?? reportedSettings)?.row ?? [:]
-      if platform != "ios" && managedTarget == nil { row["profiles"] = profiles?.row }
+      if platform != "ios" && managedTarget == nil {
+        row["profiles"] = profiles?.row
+        row["localTime"] = localTime?.row
+      }
       return row
     }
     var canFactoryReset: Bool { platform != "ios" && managedTarget == nil && resetNonce != nil }
 
     private enum CodingKeys: String, CodingKey {
-      case name, key, items, apps, uninstall, policyVersion, rules
+      case name, key, items, apps, uninstall, policyVersion, rules, localTime
       case platform, managedTarget, profiles, reportedSettings, desiredSettings, settingsVersion, access, updates, resetNonce
     }
     init(name: String, key: Data, items: [Item] = [], apps: [RemoteApp] = [],
@@ -59,6 +63,7 @@ struct ParentInbox: Codable {
       managedTarget = try values.decodeIfPresent(String.self, forKey: .managedTarget)
       platform = try values.decodeIfPresent(String.self, forKey: .platform)
       profiles = try values.decodeIfPresent(Profiles.self, forKey: .profiles)
+      localTime = try values.decodeIfPresent(LocalTime.self, forKey: .localTime)
       reportedSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .reportedSettings)
       desiredSettings = try values.decodeIfPresent(DeviceSettings.self, forKey: .desiredSettings)
       settingsVersion = try values.decodeIfPresent(Int64.self, forKey: .settingsVersion) ?? 0
@@ -79,6 +84,7 @@ struct ParentInbox: Codable {
     let packages: [String]
     let children: [Child]
     let error: String?
+    let canResetTime: Bool?
 
     var row: [String: Any] {
       var result: [String: Any] = ["revision": revision, "packages": packages]
@@ -88,6 +94,7 @@ struct ParentInbox: Codable {
         return item
       }
       result["error"] = error
+      result["canResetTime"] = canResetTime
       return result
     }
   }
@@ -102,6 +109,25 @@ struct ParentInbox: Codable {
     let version: Int64
     let blocked: Bool
     let pending: Bool
+  }
+
+  // Keep the latest observation separate from writable parental settings.
+  private struct LocalTime: Codable, Equatable {
+    let remaining, sampledAt: Int64
+    let counting: Bool
+    var row: [String: Any] {
+      ["remaining": remaining, "sampledAt": sampledAt, "counting": counting]
+    }
+
+    init?(_ time: [String: Any]) {
+      guard time["shared"] as? Bool != true, time["needsProfile"] as? Bool != true,
+        let remaining = time["remaining"] as? Int64, (0...172_800_000).contains(remaining),
+        let sampledAt = time["sampledAt"] as? Int64, sampledAt > 0,
+        let counting = time["counting"] as? Bool else { return nil }
+      self.remaining = remaining
+      self.sampledAt = sampledAt
+      self.counting = counting
+    }
   }
 
   private struct DeviceSettings: Codable, Equatable {
@@ -441,14 +467,27 @@ struct ParentInbox: Codable {
       else { throw Self.invalid }
       profiles = parsed
     }
-    let changed = phone.profiles != profiles || phone.reportedSettings != settings || previous != phone.updates ||
+    let localTime = LocalTime(time)
+    let changed = phone.localTime != localTime || phone.profiles != profiles ||
+      phone.reportedSettings != settings || previous != phone.updates ||
       phone.managedTarget != nil || phone.resetNonce != nonce
     phone.resetNonce = nonce
     phone.managedTarget = nil
     phone.profiles = profiles
+    phone.localTime = localTime
     phone.reportedSettings = settings
     phones[channel] = phone
     return changed
+  }
+
+  func timeResetCommand(channel: String, revision: String, slot: Int) throws -> (id: String, message: String) {
+    guard let phone = phones[channel], phone.platform != "ios", phone.managedTarget == nil,
+      let profiles = phone.profiles, profiles.canResetTime == true, profiles.revision == revision,
+      profiles.children.isEmpty ? slot == 0 : profiles.children.indices.contains(slot - 1)
+    else { throw ParentError("Synchronisez les profils de cet appareil.") }
+    let message = try Self.seal(["revision": revision, "slot": slot,
+      "issued": Int64(Date().timeIntervalSince1970 * 1000)], channel: channel, key: phone.key, purpose: "time-reset")
+    return (String(format: "ab%030x", slot), message)
   }
 
   func profilesCommand(channel: String, values: [String: Any]) throws -> (id: String, message: String) {
