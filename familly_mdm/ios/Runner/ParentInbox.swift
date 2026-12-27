@@ -85,6 +85,7 @@ struct ParentInbox: Codable {
     let children: [Child]
     let error: String?
     let canResetTime: Bool?
+    let familyManaged: Bool?
 
     var row: [String: Any] {
       var result: [String: Any] = ["revision": revision, "packages": packages]
@@ -95,6 +96,7 @@ struct ParentInbox: Codable {
       }
       result["error"] = error
       result["canResetTime"] = canResetTime
+      result["familyManaged"] = familyManaged
       return result
     }
   }
@@ -492,7 +494,7 @@ struct ParentInbox: Codable {
 
   func profilesCommand(channel: String, values: [String: Any]) throws -> (id: String, message: String) {
     guard let phone = phones[channel], phone.platform != "ios", phone.managedTarget == nil,
-      let profiles = phone.profiles, values["revision"] as? String == profiles.revision,
+      let profiles = phone.profiles, profiles.familyManaged != true, values["revision"] as? String == profiles.revision,
       let children = values["children"] as? [[String: Any]], children.count <= 10,
       values["packages"] is [String] else { throw ParentError("Synchronisez les profils de cet appareil.") }
     let message = try Self.seal(values, channel: channel, key: phone.key, purpose: "child-profiles")

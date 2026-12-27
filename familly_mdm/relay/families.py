@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo
 
 ROUTE = re.compile(r"/v1/families/([0-9a-f]{32})(?:/(roster|apps|time-reset)|/joins/([0-9a-f]{32}))?")
 APPS_ROUTE = "/v1/families/apps"
-PROFILES_ROUTE = "/v1/families/profiles"
 TIME_ROUTE = "/v1/families/time"
 LIVE_TIME = re.compile(r"/v1/families/(?:([0-9a-f]{32})/)?time-live(?:/([0-9a-f]{64}))?")
 LIVE_WAIT = 6
@@ -84,16 +83,30 @@ def _valid_schedule(plan):
 
 
 def _valid_members(entries):
-    if not isinstance(entries, dict) or len(entries) > 10 or not all(
+    if not isinstance(entries, dict) or len(entries) > 110 or not all(
         _matches(HEX_TOKEN, member) and isinstance(entry, dict)
-        and entry.keys() - {"time"} == {"group", "grant"} and _matches(IDENTIFIER, entry["group"])
+        and entry.keys() - {"time", "profile", "directory"} == {"group", "grant"}
+        and ("directory" not in entry or entry["directory"] is True and "time" not in entry and "profile" not in entry)
+        and ("profile" not in entry or entry["profile"] is True)
+        and _matches(IDENTIFIER, entry["group"])
         and _opaque(entry["grant"], MAX_GRANT)
         and ("time" not in entry or _valid_schedule(entry["time"]))
         for member, entry in entries.items()
     ):
         return False
+    # A physical device can have one directory and up to ten separate
+    # memberships. Each membership still uses the existing catalog/lease API.
+    physical = sum("profile" not in item for item in entries.values())
+    directories = sum("directory" in item for item in entries.values())
+    if physical > 10 or len(entries) - physical > directories * 10:
+        return False
     plans = {}
+    counts = {}
     for item in entries.values():
+        key = item["group"]
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] > 10:
+            return False
         plan = item.get("time")
         if plans.setdefault(item["group"], plan) != plan:
             return False
@@ -135,11 +148,6 @@ class Registry:
                 PRIMARY KEY(family, member)
             );
             CREATE INDEX IF NOT EXISTS app_member ON app_members(member);
-            CREATE TABLE IF NOT EXISTS group_profiles (
-                family TEXT REFERENCES families(id) ON DELETE CASCADE,
-                cohort TEXT NOT NULL, version INTEGER NOT NULL, profiles TEXT NOT NULL,
-                PRIMARY KEY(family, cohort)
-            );
             CREATE TABLE IF NOT EXISTS time_plans (
                 family TEXT REFERENCES families(id) ON DELETE CASCADE,
                 member TEXT, plan TEXT NOT NULL, PRIMARY KEY(family,member)
@@ -170,11 +178,6 @@ class Registry:
             INSERT INTO app_members(family,member,cohort,grant,catalog) VALUES(?,?,?,?,?)
         """, ((family, member, item["group"], item["grant"], old.get((member, item["group"])))
               for member, item in entries.items()))
-        # A new member inherits the list. A key rotation retires the old ciphertext.
-        self.db.execute("""
-            DELETE FROM group_profiles WHERE family=? AND cohort NOT IN
-            (SELECT cohort FROM app_members WHERE family=?)
-        """, (family, family))
         self.db.execute("DELETE FROM time_plans WHERE family=?", (family,))
         self.db.executemany("INSERT INTO time_plans VALUES(?,?,?)",
             ((family, member, json.dumps(item["time"])) for member, item in entries.items() if "time" in item))
@@ -221,17 +224,15 @@ class Registry:
 
     def _member_rows(self, member, now):
         return self.db.execute("""
-            SELECT a.family,a.grant,p.plan,COALESCE(g.version,0)
-            FROM app_members a JOIN families f ON a.family=f.id
+            SELECT a.family,a.grant,p.plan FROM app_members a JOIN families f ON a.family=f.id
             LEFT JOIN time_plans p ON p.member=a.member AND p.family=a.family
-            LEFT JOIN group_profiles g ON g.family=a.family AND g.cohort=a.cohort
             WHERE a.member=? AND f.touched>? LIMIT 2
         """, (member, now - FAMILY_TTL)).fetchall()
 
     def _member_time(self, member, row, now):
-        family, grant, raw, profiles = row
+        family, grant, raw = row
         if not raw:
-            return self._revision(grant, profiles), []
+            return self._revision(grant), []
         plan = json.loads(raw)
         day, limit, _, charged = self._balance(family, plan, now)
         active = self._active(family, plan["id"], day, now)
@@ -241,7 +242,7 @@ class Registry:
         """, (family, member, plan["id"], day)).fetchone()
         # A reset removes our lease. Renewing a peer's reservation must not
         # trigger a reciprocal renewal loop between two active devices.
-        revision = self._revision(grant, profiles, day, bool(lease), list(active), charged < limit * 60000)
+        revision = self._revision(grant, day, bool(lease), list(active), charged < limit * 60000)
         return revision, [min(RESERVE_MS, end - int(now * 1000)) for end in active.values()]
 
     def watch_time(self, route, auth):
@@ -314,10 +315,9 @@ class Registry:
                 return 409, None
             if not rows:
                 return 200, {"assigned": 0}
-            family, grant, raw, profiles = rows[0]
+            family, grant, raw = rows[0]
             if not raw:
-                return 200, {"grant": grant, "watch": self._revision(grant, profiles),
-                             "profileVersion": profiles}
+                return 200, {"grant": grant, "watch": self._revision(grant)}
             plan = json.loads(raw)
             child = plan["id"]
             day, minutes, renewal, charged = self._balance(family, plan, now)
@@ -339,10 +339,10 @@ class Registry:
             revision, peers = self._member_time(member, rows[0], now)
             self.time_changed.notify_all()
             return 200, {"grant": grant, "id": child, "lease": token, "credit": credit,
-                         "watch": revision, "peers": peers, "profileVersion": profiles,
+                         "watch": revision, "peers": peers,
                          "remaining": remaining, "minutes": minutes, "renewAt": renewal}
 
-    def apps(self, auth, data, *, profiles=False):
+    def apps(self, auth, data):
         member = _digest(auth[1]).hex()
         with self.lock, self.db:
             self.expire(self.clock())
@@ -354,8 +354,6 @@ class Registry:
             if len(rows) != 1:
                 return 409, None
             family, group, grant = rows[0]
-            if profiles:
-                return self._profiles(family, group, grant, data)
             if data is not None:
                 if (data.keys() != {"grant", "catalog"} or not _opaque(data["grant"], MAX_GRANT)
                         or not _opaque(data["catalog"], MAX_CATALOG)):
@@ -369,28 +367,6 @@ class Registry:
                 SELECT member,catalog FROM app_members WHERE family=? AND cohort=? AND catalog IS NOT NULL
             """, (family, group)))
             return 200, {"grant": grant, "catalogs": catalogs}
-
-    def _profiles(self, family, group, grant, data):
-        # A single encrypted list per cohort. Check membership and compare the
-        # base version under the same lock as roster changes and other writes.
-        row = self.db.execute("SELECT version,profiles FROM group_profiles WHERE family=? AND cohort=?",
-                              (family, group)).fetchone()
-        version = row[0] if row else 0
-        if data is None:
-            result = {"grant": grant, "version": version}
-            if row:
-                result["profiles"] = row[1]
-            return 200, result
-        if (data.keys() != {"grant", "version", "profiles"} or type(data["version"]) is not int
-                or data["version"] < 0 or not _opaque(data["grant"], MAX_GRANT)
-                or not _opaque(data["profiles"], MAX_CATALOG)):
-            return 400, None
-        if not hmac.compare_digest(data["grant"], grant) or version != data["version"]:
-            return 409, None
-        self.db.execute("INSERT OR REPLACE INTO group_profiles VALUES(?,?,?,?)",
-                        (family, group, version + 1, data["profiles"]))
-        self.time_changed.notify_all()
-        return 204, None
 
     def expire(self, now):
         # Caller holds the mailbox lock and the SQLite transaction.

@@ -39,14 +39,18 @@ internal class LocalTimeReports {
     private data class State(val running: Boolean, val value: Long, val renewal: Long, val profile: String?)
     private var last: State? = null
     private var refreshAt = 0L
+    private var revision: String? = null
 
-    fun changed(budget: TimeBudget, elapsed: Long): Boolean {
+    fun changed(budget: TimeBudget, elapsed: Long, profileRevision: String? = null): Boolean {
         val running = budget.runningSince >= 0 && !budget.locked
         val next = if (budget.shared != null || budget.needsProfile) null else State(
             running, budget.remaining + if (running) budget.runningSince else 0L,
             budget.renewAt, budget.profileId,
         )
-        if (next == last && (next?.running != true || elapsed < refreshAt)) return false
+        if (revision == profileRevision && next == last && (next?.running != true || elapsed < refreshAt)) {
+            return false
+        }
+        revision = profileRevision
         last = next
         refreshAt = elapsed + 30_000L
         return true
@@ -316,7 +320,7 @@ class ScreenTimeService : Service() {
                 b = ScreenTime.sample(this, pause)
             }
             val kiosk = b.locked && !configuring
-            if (reports.changed(b, SystemClock.elapsedRealtime())) reportLocalTime()
+            if (reports.changed(b, SystemClock.elapsedRealtime(), ScreenTime.profileRevision(this))) reportLocalTime()
             // Includes service restarts and devices which unlock without USER_PRESENT.
             val ready = interactive && !configuring && !kiosk
             if (!ready) installations.closeApprovedPlay()

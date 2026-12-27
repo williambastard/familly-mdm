@@ -187,7 +187,7 @@ struct ParentStore {
   }
 
   // Keep the expensive password derivation off the main thread.
-  private func derive(_ password: String, salt: Data) async throws -> SymmetricKey {
+  func derive(_ password: String, salt: Data) async throws -> SymmetricKey {
     try await Task.detached(priority: .userInitiated) {
       var key = [UInt8](repeating: 0, count: 32)
       let status = salt.withUnsafeBytes { bytes in

@@ -36,22 +36,32 @@ internal fun ArchiveRelease.entry() = CatalogApp(name, version, signer, installe
 
 /** An authenticated parent grant binds this device to a single set of peers.
  * The relay stores only opaque identifiers, grants and encrypted catalogs. */
-internal class AppCatalogs(link: FamilyLink, response: JSONObject) {
-    val member = MessageDigest.getInstance("SHA-256").digest(link.appSecret("auth")).updateHex()
+internal fun FamilyLink.profileSecret(use: String, profile: String?): ByteArray {
+    if (profile == null) return appSecret(use)
+    require(profile.matches(Regex("[0-9a-f]{32}")))
+    return appSecret("$use/$profile")
+}
+
+internal class AppCatalogs(link: FamilyLink, response: JSONObject, val profile: String? = null) {
+    val directory: ChildProfiles?
+    val member = MessageDigest.getInstance("SHA-256").digest(link.profileSecret("auth", profile)).updateHex()
     val grant = response.get("grant") as String
     private val key: ByteArray
     val family: String
     val version: Long
     val budget: String?
-    val profileGroup: String
     val allowed: Set<String>?
     val scope: String
     val entries: Map<String, List<CatalogApp>>
 
     init {
         require(grant.length in 1..16384)
-        val data = open(grant, link.appSecret("grant"), member)
+        val data = open(grant, link.profileSecret("grant", profile), member)
+        directory = if (data.has("directory")) ChildProfiles.fromShared(data.getJSONObject("directory")) else null
+        if (profile != null) require(directory == null && data.getString("profileGroup") == profile)
         budget = if (data.has("budget")) data.get("budget") as String else null
+        if (profile != null && budget != null) require(profile == budget)
+        if (directory != null) require(budget == null && !data.has("allowed"))
         allowed = if (!data.has("allowed")) null else data.getJSONArray("allowed").let { apps ->
             List(apps.length()) { apps.get(it) as String }.toSet().also { names ->
                 require(names.all(PlayStore::validPackage))
@@ -62,11 +72,6 @@ internal class AppCatalogs(link: FamilyLink, response: JSONObject) {
         key = Base64.getUrlDecoder().decode(data.get("key") as String)
         scope = MessageDigest.getInstance("SHA-256").digest(key).updateHex()
         require(key.size == 32 && version > 0 && family.matches(Regex("[0-9a-f]{32}")))
-        // Grants predating shared profiles may only identify the child via
-        // the budget. A legacy group without a plan is bound to this key.
-        val group = if (data.has("profileGroup")) data.get("profileGroup") as String else budget
-        require(group == null || group.matches(Regex("[0-9a-f]{32}")))
-        profileGroup = "$family:${group ?: scope}"
         val ids = data.getJSONArray("members")
         require(ids.length() in 1..10)
         val members = List(ids.length()) { ids.get(it) as String }
@@ -100,27 +105,13 @@ internal class AppCatalogs(link: FamilyLink, response: JSONObject) {
             .doFinal(bytes, 12, bytes.size - 12))
     }
 
-    private fun seal(bytes: ByteArray, purpose: String): String {
-        val iv = ByteArray(12).also(random::nextBytes)
-        val encrypted = iv + cipher(Cipher.ENCRYPT_MODE, key, iv, purpose).doFinal(bytes)
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(encrypted).also { require(it.length <= 196608) }
-    }
-
     fun publish(apps: Collection<CatalogApp>): ByteArray {
         val bytes = JSONObject().put("apps", JSONArray(apps.map { it.json() })).toString().toByteArray()
-        val catalog = seal(bytes, "catalog/$member")
+        val iv = ByteArray(12).also(random::nextBytes)
+        val encrypted = iv + cipher(Cipher.ENCRYPT_MODE, key, iv, "catalog/$member").doFinal(bytes)
+        val catalog = Base64.getUrlEncoder().withoutPadding().encodeToString(encrypted)
+        require(catalog.length <= 196608)
         return JSONObject().put("grant", grant).put("catalog", catalog).toString().toByteArray()
-    }
-
-    fun publishProfiles(profiles: ChildProfiles, base: Long): ByteArray {
-        require(base in 0 until Long.MAX_VALUE)
-        val token = seal(profiles.shared().toString().toByteArray(), "profiles/${base + 1}")
-        return JSONObject().put("grant", grant).put("version", base).put("profiles", token).toString().toByteArray()
-    }
-
-    fun readProfiles(token: String, version: Long): ChildProfiles {
-        require(version > 0 && token.length in 1..196608)
-        return ChildProfiles.fromShared(open(token, key, "profiles/$version"))
     }
 
     fun archiveKey(source: String, app: CatalogApp): ByteArray = Mac.getInstance("HmacSHA256").run {

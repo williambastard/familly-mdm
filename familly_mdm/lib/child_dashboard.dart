@@ -46,6 +46,7 @@ class FamilyChildCard extends StatelessWidget {
     this.age,
     this.disconnected = false,
     required this.appCount,
+    this.hasCode = false,
     required this.onEdit,
     required this.onPlan,
     this.onResetTime,
@@ -60,6 +61,7 @@ class FamilyChildCard extends StatelessWidget {
   final Stopwatch? age;
   final bool disconnected;
   final int? appCount;
+  final bool hasCode;
   final VoidCallback onEdit, onPlan, onApps, onRemove;
   final VoidCallback? onInstall;
   final VoidCallback? onResetTime;
@@ -133,7 +135,7 @@ class FamilyChildCard extends StatelessWidget {
                   itemBuilder: (_) => const [
                     PopupMenuItem(
                       value: 'edit',
-                      child: Text('Prénom et appareils'),
+                      child: Text('Prénom, code et appareils'),
                     ),
                     PopupMenuItem(
                       value: 'remove',
@@ -214,6 +216,11 @@ class FamilyChildCard extends StatelessWidget {
                     : 'Appareils (${devices.length})',
               ),
               trailing: const Icon(Icons.chevron_right),
+              subtitle: Text(
+                hasCode
+                    ? 'Code synchronisé · Modifier le profil'
+                    : 'Définir un code commun',
+              ),
               onTap: onEdit,
             ),
             const Divider(height: 1),
@@ -694,7 +701,7 @@ class _ChildAppsEditorState extends State<ChildAppsEditor> {
       save: () => Navigator.pop(context, (allowed: restrict ? selected : null)),
       children: [
         const Text(
-          'La sélection suit cet enfant sur tous ses Android gérés, y compris les prochains. Un blocage sur un appareil reste prioritaire.',
+          'Les applis Play compatibles se synchronisent entre ses Android gérés. Les blocages locaux restent prioritaires.',
         ),
         space,
         Panel(

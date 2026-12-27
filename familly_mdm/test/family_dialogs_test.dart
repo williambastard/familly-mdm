@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:familly_mdm/family.dart';
 import 'package:familly_mdm/components.dart';
 import 'package:familly_mdm/family_dialogs.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -86,58 +89,131 @@ void main() {
     expect(await result, (name: 'Camille', code: '', server: server));
   });
 
+  const phone = 'be45cb2605bf36bebde684841a28f0fd';
+  const tablet = 'fc2e2c73072bfa2bda03ff9307472deb';
+  FamilyRoster roster() => FamilyRoster.read(1, {
+    'parents': {'0' * 32: 'Parent'},
+    'groups': <String, dynamic>{},
+    'assignments': {},
+    'devices': [
+      {
+        'name': 'École',
+        'channel': phone,
+        'platform': 'android',
+        'code': '0001-0203-0405-0607-0809-0a0b-0c0d-0e0f-be45',
+      },
+      {
+        'name': 'Tablette',
+        'channel': tablet,
+        'platform': 'android',
+        'code': '1011-1213-1415-1617-1819-1a1b-1c1d-1e1f-fc2e',
+      },
+    ],
+  });
+  final louCode = base64.encode(List.filled(32, 1));
+  final noeCode = base64.encode(List.filled(32, 2));
+
   testWidgets(
-    'Les appareils sont présélectionnés et un déplacement est signalé',
+    'Un appareil partagé conserve les deux profils et le code inchangé',
     (tester) async {
       final context = await _open(tester);
-      final result = familyGroupDialog(
-        context,
-        groupId: 'one',
-        groups: {'one': 'Noé', 'two': 'Lou'},
-        names: {'a': 'École', 'b': 'Tablette', 'c': 'Maison'},
-        groupByChannel: {'a': 'one', 'b': 'two'},
+      final r = roster();
+      final noe = r.editProfile(null, 'Noé', {phone}, verifier: noeCode);
+      final lou = r.editProfile(null, 'Lou', {tablet}, verifier: louCode);
+      final result = showDialog<ProfileEdit>(
+        context: context,
+        builder: (_) => FamilyProfileEditor(
+          roster: r,
+          id: noe,
+          derive: (_) async => fail('Aucun nouveau code'),
+        ),
       );
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
-        'Noé',
-      );
+      final name = find.byType(TextField).first;
+      expect(tester.widget<TextField>(name).controller!.text, 'Noé');
       expect(
         tester
             .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
             .map((tile) => tile.value),
-        [true, false, false],
+        [true, false],
       );
-      await tester.enterText(find.byType(TextField), ' lOu ');
+      await tester.enterText(name, ' lOu ');
       await _tap(tester, 'Enregistrer');
       expect(find.text('Ce prénom est déjà utilisé.'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), ' Noé ');
-      await _tap(tester, 'Tablette');
-      expect(find.textContaining('retiré du groupe de Lou'), findsOneWidget);
+      await tester.enterText(name, ' Noé ');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      final tabletTile = find.widgetWithText(CheckboxListTile, 'Tablette');
+      await Scrollable.ensureVisible(tester.element(tabletTile), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(tabletTile);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Aussi utilisé par Lou'), findsOneWidget);
       await _tap(tester, 'Enregistrer');
-      final group = await result;
-      expect(group?.name, 'Noé');
-      expect(group?.channels, {'a', 'b'});
+      final profile = (await result)!;
+      expect(profile.verifier, isNull);
+      r.editProfile(noe, profile.name, profile.channels);
+      expect(r.channelsFor(noe), {phone, tablet});
+      expect(r.profilesFor(tablet), {lou, noe});
+      expect(r.assignments[tablet], isNull);
+      final restored = FamilyRoster.read(2, jsonDecode(jsonEncode(r.toJson())));
+      expect(restored.profilesFor(tablet), {lou, noe});
+      expect(restored.channelsFor(lou), {tablet});
+      expect(
+        () => restored.editProfile(noe, 'Noé', {phone}, verifier: louCode),
+        throwsA(isA<FamilyError>()),
+      );
+      restored.removeGroup(lou);
+      expect(restored.profilesFor(tablet), {noe});
     },
   );
-
-  testWidgets('Un enfant peut être créé avant de lui attribuer un appareil', (
+  testWidgets('Le profil exige un code confirmé avant même l’association', (
     tester,
   ) async {
     final context = await _open(tester);
-    final result = familyGroupDialog(
-      context,
-      groups: {},
-      names: {},
-      groupByChannel: {},
+    final r = roster();
+    final result = showDialog<ProfileEdit>(
+      context: context,
+      builder: (_) => FamilyProfileEditor(
+        roster: r,
+        derive: (pin) async {
+          expect(pin, '0123');
+          return louCode;
+        },
+      ),
     );
     await tester.pumpAndSettle();
     await _tap(tester, 'Créer');
     expect(find.textContaining('40 caractères'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'Lou');
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.first, 'Lou');
+    await tester.enterText(fields.at(1), '0123');
     await _tap(tester, 'Créer');
-    final group = await result;
-    expect(group?.name, 'Lou');
-    expect(group?.channels, isEmpty);
+    expect(find.textContaining('deux codes sont différents'), findsOneWidget);
+    await tester.enterText(fields.at(2), '0123');
+    await _tap(tester, 'Créer');
+    final value = (await result)!;
+    expect(value.name, 'Lou');
+    expect(value.channels, isEmpty);
+    expect(value.verifier, louCode);
+  });
+  testWidgets('La fiche d’une tablette permet de retirer un seul enfant', (
+    tester,
+  ) async {
+    final context = await _open(tester);
+    final r = roster();
+    final noe = r.editProfile(null, 'Noé', {phone, tablet}, verifier: noeCode);
+    final lou = r.editProfile(null, 'Lou', {tablet}, verifier: louCode);
+    final result = showDialog<({bool create, Set<String> ids})>(
+      context: context,
+      builder: (_) =>
+          DeviceProfilesDialog(roster: r, name: 'Tablette', channel: tablet),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Noé');
+    await _tap(tester, 'Enregistrer');
+    r.assign(tablet, (await result)!.ids);
+    expect(r.profilesFor(tablet), {lou});
+    expect(r.channelsFor(noe), {phone});
   });
 }

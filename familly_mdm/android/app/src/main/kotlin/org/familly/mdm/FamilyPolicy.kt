@@ -441,7 +441,7 @@ class FamilyPolicy(private val context: Context) {
     }
 
     // Keep the kiosk closed until Android confirms all suspensions for this profile.
-    internal fun enterProfile(allowed: Set<String>, open: () -> Unit) = synchronized(FamilyPolicy::class.java) {
+    internal fun enterProfile(allowed: Set<String>?, open: () -> Unit) = synchronized(FamilyPolicy::class.java) {
         try {
             applyApps(allowed)
             open()

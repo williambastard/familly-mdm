@@ -12,8 +12,6 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         check(p.edit().putString("childProfiles", it.encode()).commit())
     }
         private set
-    var profileSync = p.getString("profileSync", null)?.let(ProfileSync::decode)
-        private set
     var child: ChildProfile? = null
         private set
     var generation = 0L
@@ -95,7 +93,7 @@ internal class ScreenLedger(private val p: SharedPreferences) {
     }
 
     fun resetTime(reset: TimeReset, now: Long, elapsed: Long, boot: Int): Boolean {
-        if (reset.revision != profiles.revision || !reset.targets(profiles.children.size)) return false
+        if (familyManaged || reset.revision != profiles.revision || !reset.targets(profiles.children.size)) return false
         val profile = profiles.children.getOrNull(reset.slot - 1)
         val key = profile?.prefix.orEmpty() + "lastTimeReset"
         if (reset.issued <= p.getLong(key, 0)) return false
@@ -113,12 +111,37 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         return true
     }
 
-    fun replace(next: ChildProfiles, accepted: Boolean,
-                sync: ProfileSync? = if (accepted) profileSync?.copy(pending = true) else profileSync) {
-        val edit = p.edit().putString("childProfiles", next.encode()).putString("profileSync", sync?.encode())
+    // A tablet can still have local profiles predating family assignment.
+    // Keep them dormant (including usage), never merge accounts by name.
+    val familyManaged get() = p.contains("localProfiles")
+
+    // The parent already knows the full directory. A compact acknowledgement
+    // fits in the mailbox even when the allowed-app list is very large.
+    fun profileReport(sharedTime: Boolean): Map<String, Any> = if (familyManaged) {
+        mapOf("revision" to profiles.revision, "familyManaged" to true,
+            "packages" to emptyList<String>(), "children" to emptyList<Any>())
+    } else profiles.report() + ("canResetTime" to (!sharedTime || profiles.children.isNotEmpty()))
+
+    fun directoryChanged(directory: ChildProfiles?): Boolean =
+        if (directory == null || directory.children.isEmpty()) familyManaged
+        else !familyManaged || directory.revision != profiles.revision
+
+    fun installDirectory(directory: ChildProfiles?) {
+        if (!directoryChanged(directory)) return
+        val active = directory != null && directory.children.isNotEmpty()
+        val next = if (active) checkNotNull(directory)
+            else ChildProfiles.decode(checkNotNull(p.getString("localProfiles", null)))
+        replace(next, true, active)
+    }
+
+    fun replace(next: ChildProfiles, accepted: Boolean, family: Boolean = false) {
+        val edit = p.edit().putString("childProfiles", next.encode())
         if (accepted) {
             check(child == null)
-            for (removed in profiles.children.filter { old -> next.children.none { it.id == old.id } }) {
+            val preserve = family && !familyManaged
+            if (preserve) edit.putString("localProfiles", profiles.encode())
+            if (!family) edit.remove("localProfiles")
+            for (removed in profiles.children.filter { old -> !preserve && next.children.none { it.id == old.id } }) {
                 p.all.keys.filter { it.startsWith(removed.prefix) }.forEach { edit.remove(it) }
             }
             edit.remove("pinFailures").remove("pinTime").remove("pinBoot")
@@ -126,7 +149,6 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         }
         check(edit.commit()) { "Enregistrement des profils impossible." }
         profiles = next
-        profileSync = sync
     }
 
     val attempts get() = CodeAttempts(p.getInt("pinFailures", 0), p.getLong("pinTime", 0), p.getInt("pinBoot", -1))

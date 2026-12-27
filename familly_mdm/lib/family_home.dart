@@ -31,10 +31,10 @@ extension _FamilyManagement on _FamilyHomeState {
         !parent ||
         current == null ||
         r == null ||
-        !r.assignments.entries.any(
-          (e) =>
-              r.plans.containsKey(e.value) &&
-              r.devices[e.key]?['platform'] == 'android',
+        !r.devices.keys.any(
+          (c) =>
+              r.platforms[c] == 'android' &&
+              r.profilesFor(c).any(r.plans.containsKey),
         ) ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       stopLiveTime();
@@ -253,7 +253,7 @@ extension _FamilyManagement on _FamilyHomeState {
       Prompt(
         'Restaurer ce code Famille ?',
         'Utilisez le téléphone parent le plus à jour. Sa copie (version ${current.roster!.version}) '
-            'rétablira le même code, les parents, les groupes et les appareils sur ${current.server}. '
+            'rétablira le même code, les parents, les profils et les appareils sur ${current.server}. '
             'Les demandes en attente devront être renvoyées.',
         const [],
         action: 'Restaurer',
@@ -436,8 +436,9 @@ extension _FamilyManagement on _FamilyHomeState {
     void Function(FamilyRoster) change, {
     FamilyJoin? join,
     bool approve = false,
-    String? group,
+    Set<String>? profiles,
     String? newGroup,
+    String? newVerifier,
   }) async {
     if (!mounted || !admin || busy || familyRefreshing) return;
     if (family != current) {
@@ -458,8 +459,9 @@ extension _FamilyManagement on _FamilyHomeState {
         change,
         join: join,
         approve: approve,
-        group: group,
+        profiles: profiles,
         newGroup: newGroup,
+        newVerifier: newVerifier,
       );
       await _saveFamily(next, started);
       if (active(started)) {
@@ -544,7 +546,8 @@ extension _FamilyManagement on _FamilyHomeState {
 
   List<RowData> devicesFor(String id) => [
     for (final device in children)
-      if (roster?.assignments[device['channel']] == id &&
+      if (roster?.profilesFor(device['channel'] as String).contains(id) ==
+              true &&
           device['platform'] != 'ios' &&
           device['managedPlay'] != true)
         device,
@@ -560,17 +563,18 @@ extension _FamilyManagement on _FamilyHomeState {
     for (final group in r.groups.entries)
       FamilyChildCard(
         name: group.value,
+        hasCode: r.hasCode(group.key),
         devices: [
           for (final entry in r.names.entries)
-            if (r.assignments[entry.key] == group.key) entry.value,
+            if (r.profilesFor(entry.key).contains(group.key)) entry.value,
         ],
         plan: r.plans[group.key],
         balance: liveTime?.budgets[group.key] ?? family?.budgets[group.key],
         age: liveTime?.age,
         disconnected: timeDisconnected,
         appCount: r.allowed[group.key]?.length,
-        onEdit: () => editGroup(group.key),
-        onRemove: () => deleteGroup(group.key),
+        onEdit: () => editProfile(group.key),
+        onRemove: () => deleteProfile(group.key),
         onPlan: () => editChildPlan(group.key),
         onResetTime: r.plans.containsKey(group.key)
             ? () => resetSharedTime(group.key)
@@ -581,7 +585,7 @@ extension _FamilyManagement on _FamilyHomeState {
             : () => installFor(devicesFor(group.key), group.key),
       ),
     OutlinedButton.icon(
-      onPressed: () => editGroup(),
+      onPressed: () => editProfile(),
       icon: const Icon(Icons.person_add_alt_1_rounded),
       label: const Text('Créer un enfant'),
     ),
@@ -695,28 +699,117 @@ extension _FamilyManagement on _FamilyHomeState {
     if (account?.roster?.version != roster?.version) {
       return notify('Les appareils ont changé. Vérifiez la sélection.');
     }
-    await execute('installChildApp', result);
-  }
-
-  Future<void> editGroup([String? group]) async {
-    final current = family!;
-    final r = current.roster!;
-    final result = await familyGroupDialog(
-      context,
-      groupId: group,
-      groups: r.groups,
-      names: r.names,
-      groupByChannel: r.assignments,
-    );
-    if (result != null) {
-      await editFamily(
-        current,
-        (r) => r.editGroup(group, result.name, result.channels),
+    final recipients = result.remove('channels') as List<String>?;
+    if (recipients == null) {
+      await execute('installChildApp', result);
+      return;
+    }
+    if (busy || group == null || account == null) return;
+    final failed = <String>[];
+    familySetState(() => busy = true);
+    try {
+      await refreshFamily();
+      if (!active(started) || !admin || !parent) return;
+      if (familyError != null ||
+          familyRefreshing ||
+          roster?.version != account.roster?.version) {
+        return notify('Les appareils ont changé. Vérifiez la sélection.');
+      }
+      for (final channel in recipients) {
+        if (!active(started) ||
+            !admin ||
+            !parent ||
+            roster?.version != account.roster?.version)
+          return;
+        if (!devicesFor(group).any((d) => d['channel'] == channel)) continue;
+        try {
+          await _FamilyHomeState.channel.invokeMethod<void>('installChildApp', {
+            ...result,
+            'channel': channel,
+          });
+        } on PlatformException {
+          failed.add(account.roster!.names[channel]!);
+        }
+      }
+      if (!active(started) || !admin) return;
+      notify(
+        failed.isEmpty
+            ? 'Installation demandée sur ${recipients.length} appareil(s). Vérifiez après synchronisation.'
+            : 'Envoi impossible sur ${failed.join(', ')}. Vérifiez les autres appareils après synchronisation.',
       );
+    } finally {
+      if (mounted) {
+        familySetState(() => busy = false);
+        listenForRequests();
+      }
     }
   }
 
-  Future<void> deleteGroup(String group) async {
+  Future<ProfileEdit?> profileForm(
+    FamilyRoster r, {
+    String? id,
+    String? initialDevice,
+    String? device,
+  }) => showDialog<ProfileEdit>(
+    context: context,
+    builder: (_) => FamilyProfileEditor(
+      roster: r,
+      id: id,
+      initialDevice: initialDevice,
+      device: device,
+      derive: (pin) async =>
+          (await _FamilyHomeState.channel.invokeMethod<String>(
+            'familyVerifier',
+            {'pin': pin, 'salt': r.profileSalt},
+          ))!,
+    ),
+  );
+
+  Future<void> editProfile([String? id]) async {
+    final current = family!;
+    final result = await profileForm(current.roster!, id: id);
+    if (result == null) return;
+    await editFamily(
+      current,
+      (r) => r.editProfile(
+        id,
+        result.name,
+        result.channels,
+        verifier: result.verifier,
+      ),
+    );
+  }
+
+  Future<void> assignProfiles(String channel) async {
+    final current = family!;
+    final r = current.roster!;
+    final choice = await showDialog<({bool create, Set<String> ids})>(
+      context: context,
+      builder: (_) => DeviceProfilesDialog(
+        roster: r,
+        name: r.names[channel]!,
+        channel: channel,
+      ),
+    );
+    if (choice == null || !mounted || !admin || current != family) return;
+    if (choice.create) {
+      final result = await profileForm(r, initialDevice: channel);
+      if (result == null) return;
+      await editFamily(current, (next) {
+        next.assign(channel, choice.ids);
+        next.editProfile(
+          null,
+          result.name,
+          result.channels,
+          verifier: result.verifier,
+        );
+      });
+    } else {
+      await editFamily(current, (next) => next.assign(channel, choice.ids));
+    }
+  }
+
+  Future<void> deleteProfile(String group) async {
     final current = family!;
     final ok = await prompt(
       Prompt(
@@ -754,8 +847,8 @@ extension _FamilyManagement on _FamilyHomeState {
 
   Future<void> reviewFamilyJoin(FamilyJoin join, bool approve) async {
     final current = family!;
-    String? group;
-    String? newGroup;
+    Set<String>? profiles;
+    ProfileEdit? created;
     if (!approve || join.parent) {
       final ok = await prompt(
         Prompt(
@@ -769,50 +862,20 @@ extension _FamilyManagement on _FamilyHomeState {
       );
       if (ok == null) return;
     } else {
-      final groups = current.roster!.groups;
-      group = await showDialog<String>(
+      final r = current.roster!;
+      final choice = await showDialog<({bool create, Set<String> ids})>(
         context: context,
-        builder: (dialog) => SimpleDialog(
-          title: Text('À qui appartient « ${join.name} » ?'),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-              child: Text(
-                'Vérifiez le numéro ${join.verifier} sur l’appareil enfant.'
-                "${join.device?['platform'] == 'android' ? '\n\nLes Android entièrement gérés du groupe partageront leurs applications Google Play via le relais chiffré, y compris celles déjà installées.' : ''}",
-              ),
-            ),
-            for (final g in groups.entries)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, g.key),
-                child: Text(g.value),
-              ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialog, ''),
-              child: const Text(
-                'Créer un enfant',
-                style: TextStyle(color: forest, fontWeight: FontWeight.bold),
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('Annuler'),
-            ),
-          ],
+        builder: (_) => DeviceProfilesDialog(
+          roster: r,
+          name: join.name,
+          number: join.verifier,
         ),
       );
-      if (group == null || !mounted || !admin) return;
-      if (group.isEmpty) {
-        final name = await prompt(
-          const Prompt(
-            'Créer un enfant',
-            'Les demandes identiques des appareils de cet enfant seront regroupées.',
-            ['Prénom'],
-            action: 'Associer',
-          ),
-        );
-        if (name == null) return;
-        newGroup = name.first;
+      if (choice == null || !mounted || !admin || current != family) return;
+      profiles = choice.ids;
+      if (choice.create) {
+        created = await profileForm(r, device: join.name);
+        if (created == null) return;
       }
     }
     await editFamily(
@@ -820,8 +883,9 @@ extension _FamilyManagement on _FamilyHomeState {
       (_) {},
       join: join,
       approve: approve,
-      group: group,
-      newGroup: newGroup,
+      profiles: profiles,
+      newGroup: created?.name,
+      newVerifier: created?.verifier,
     );
   }
 
@@ -986,7 +1050,7 @@ extension _FamilyManagement on _FamilyHomeState {
                           child: Text(
                             join.parent
                                 ? 'Vérifier le parent'
-                                : 'Choisir l’enfant',
+                                : 'Choisir les profils',
                           ),
                         ),
                     ],
@@ -996,7 +1060,7 @@ extension _FamilyManagement on _FamilyHomeState {
             ),
           ),
         if (r != null) ...[
-          const SectionTitle('Groupes enfants'),
+          const SectionTitle('Profils enfants'),
           ...childCards(r),
           if (children.any((d) => !r.devices.containsKey(d['channel'])))
             TextButton(

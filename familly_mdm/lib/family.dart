@@ -127,63 +127,119 @@ class FamilyRoster {
   final Map<String, Map<String, String>> devices;
   // Legacy consumers (store approvals) must only ever see unambiguous devices.
   final Map<String, String> assignments;
-  final Map<String,Set<String>> _shared = {};
-  final Map<String,String> _codes = {};
+  final Map<String, Set<String>> _shared = {};
+  final Map<String, String> _codes = {};
+  // Keep a signed empty directory until this device is reassigned. A tablet
+  // offline at the time of removal must also receive the revocation.
+  final Set<String> _retired = {};
   String profileSalt = base64.encode(_bytes(16));
   bool hasCode(String id) => _codes.containsKey(id);
-  Set<String> profilesFor(String channel) => _shared[channel] ??
-      {if (assignments[channel] case final id?) id};
-  Set<String> channelsFor(String id) => devices.keys.where((c) => profilesFor(c).contains(id)).toSet();
-  bool get assigned => assignments.isNotEmpty || _shared.isNotEmpty;
+  Set<String> profilesFor(String channel) =>
+      _shared[channel] ?? {?assignments[channel]};
+  Set<String> channelsFor(String id) =>
+      devices.keys.where((c) => profilesFor(c).contains(id)).toSet();
+  bool get assigned =>
+      assignments.isNotEmpty || _shared.isNotEmpty || _retired.isNotEmpty;
   bool managedProfiles(String channel) => profilesFor(channel).any(hasCode);
+
+  // Keep the revision stable across unrelated family edits. Only the device
+  // grant carries this directory. The parent's UI needs just its revision.
+  FamilyJson _directory(String channel) {
+    final directory = {
+      'salt': profileSalt,
+      'children': [
+        for (final id in (profilesFor(channel).toList()..sort()))
+          {
+            'id': id,
+            'name': groups[id],
+            'verifier': _codes[id]!,
+            'allowed': (allowed[id]?.toList() ?? <String>[])..sort(),
+            if (!allowed.containsKey(id)) 'unrestricted': 1,
+            if (plans.containsKey(id)) 'planned': 1,
+          },
+      ],
+    };
+    return {
+      ...directory,
+      'revision': _digest(utf8.encode(jsonEncode(directory))).substring(0, 32),
+    };
+  }
+
+  String? profileRevision(String channel) =>
+      devices[channel]?['platform'] == 'android' && managedProfiles(channel)
+      ? _directory(channel)['revision'] as String
+      : null;
+
   Set<String>? appsFor(String channel) {
     final ids = profilesFor(channel);
     if (ids.isEmpty || ids.any((id) => !allowed.containsKey(id))) return null;
     return {for (final id in ids) ...allowed[id]!};
   }
 
-  void assign(String channel,Set<String> ids) {
-    if (!devices.containsKey(channel) || !groups.keys.toSet().containsAll(ids)) {
+  void assign(String channel, Set<String> ids) {
+    if (!devices.containsKey(channel) ||
+        !groups.keys.toSet().containsAll(ids)) {
       throw const FamilyError('Vérifiez les appareils et les profils.');
     }
-    if (ids.length > 1 && devices[channel]!['platform'] == 'android' && !ids.every(hasCode)) {
-      throw FamilyError('Définissez d’abord un code pour ${ids.where((id) => !hasCode(id)).map((id) => groups[id]).join(', ')} avant de partager cet appareil.');
+    if (ids.length > 1 &&
+        devices[channel]!['platform'] == 'android' &&
+        !ids.every(hasCode)) {
+      throw FamilyError(
+        'Définissez d’abord un code pour ${ids.where((id) => !hasCode(id)).map((id) => groups[id]).join(', ')} avant de partager cet appareil.',
+      );
     }
+    if (ids.isEmpty && managedProfiles(channel)) _retired.add(channel);
+    if (ids.isNotEmpty) _retired.remove(channel);
     _shared.remove(channel);
     assignments.remove(channel);
-    if(ids.length == 1) assignments[channel]=ids.single;
-    if(ids.length > 1) _shared[channel]=Set.unmodifiable(ids);
+    if (ids.length == 1) assignments[channel] = ids.single;
+    if (ids.length > 1) _shared[channel] = Set.unmodifiable(ids);
   }
 
-  String editProfile(String? id, String label, Set<String> channels, {String? verifier}) {
+  String editProfile(
+    String? id,
+    String label,
+    Set<String> channels, {
+    String? verifier,
+  }) {
     final name = familyName(label);
-    if (name.length > 32) throw const FamilyError('Le prénom est limité à 32 caractères.');
-    if (groups.entries.any((e) => e.key != id && e.value.toLowerCase() == name.toLowerCase())) {
+    if (name.length > 32) {
+      throw const FamilyError('Le prénom est limité à 32 caractères.');
+    }
+    if (groups.entries.any(
+      (e) => e.key != id && e.value.toLowerCase() == name.toLowerCase(),
+    )) {
       throw const FamilyError('Ce prénom est déjà utilisé.');
     }
-    if (id == null && groups.length >= 10) throw const FamilyError('Maximum de dix profils.');
-    if ((id != null && !groups.containsKey(id)) || !devices.keys.toSet().containsAll(channels)) {
+    if (id == null && groups.length >= 10) {
+      throw const FamilyError('Maximum de dix profils.');
+    }
+    if ((id != null && !groups.containsKey(id)) ||
+        !devices.keys.toSet().containsAll(channels)) {
       throw const FamilyError('Les profils ont changé. Actualisez la famille.');
     }
     final key = id ?? _id();
     final code = verifier ?? _codes[key];
-    if(code == null || base64.decode(code).length != 32) throw const FamilyError('Définissez un code pour cet enfant.');
+    if (code == null || base64.decode(code).length != 32) {
+      throw const FamilyError('Définissez un code pour cet enfant.');
+    }
     if (_codes.entries.any((e) => e.key != key && e.value == code)) {
       throw const FamilyError('Ce code est déjà utilisé par un autre enfant.');
     }
     groups[key] = name;
     _codes[key] = code;
     if (id == null) {
-      plans[key]=ChildPlan.standard();
-      allowed[key]=const {};
+      plans[key] = ChildPlan.standard();
+      allowed[key] = const {};
     }
     for (final device in devices.keys) {
       final ids = {...profilesFor(device)}..remove(key);
       if (channels.contains(device)) ids.add(key);
-      assign(device,ids);
+      assign(device, ids);
     }
     return key;
   }
+
   final Map<String, ChildPlan> plans = {};
   // Absent means unrestricted. An empty set blocks every manageable app.
   final Map<String, Set<String>> allowed = {};
@@ -206,16 +262,23 @@ class FamilyRoster {
     }
     if (json.containsKey('profiles')) {
       roster.profileSalt = json['profileSalt'] as String;
-      roster._codes.addAll(Map<String,String>.from(json['profileCodes']));
-      if(base64.decode(roster.profileSalt).length != 16 ||
-         roster._codes.values.toSet().length != roster._codes.length ||
-         roster._codes.entries.any((e) => !roster.groups.containsKey(e.key) || base64.decode(e.value).length != 32)) {
+      roster._retired.addAll((json['retired'] as List? ?? []).cast<String>());
+      roster._codes.addAll(Map<String, String>.from(json['profileCodes']));
+      if (base64.decode(roster.profileSalt).length != 16 ||
+          roster._codes.values.toSet().length != roster._codes.length ||
+          roster._codes.entries.any(
+            (e) =>
+                !roster.groups.containsKey(e.key) ||
+                base64.decode(e.value).length != 32,
+          )) {
         throw const FormatException();
       }
-      for(final entry in (json['shared'] as FamilyJson).entries) {
+      for (final entry in (json['shared'] as FamilyJson).entries) {
         final ids = Set<String>.from(entry.value as List);
-        if(ids.length<2 || roster.assignments.containsKey(entry.key)) throw const FormatException();
-        roster.assign(entry.key,ids);
+        if (ids.length < 2 || roster.assignments.containsKey(entry.key)) {
+          throw const FormatException();
+        }
+        roster.assign(entry.key, ids);
       }
     }
     for (final entry in (json['plans'] as FamilyJson? ?? {}).entries) {
@@ -250,11 +313,14 @@ class FamilyRoster {
 
   FamilyJson toJson() => {
     'parents': parents,
-    if(_codes.isEmpty && _shared.isEmpty) 'groups': groups else ...{
-      'profiles':groups,
-      'profileSalt':profileSalt,
-      'profileCodes':_codes,
-      'shared':_shared.map((k,v) => MapEntry(k,v.toList()..sort())),
+    if (_codes.isEmpty && _shared.isEmpty && _retired.isEmpty)
+      'groups': groups
+    else ...{
+      'profiles': groups,
+      'profileSalt': profileSalt,
+      'profileCodes': _codes,
+      'retired': _retired.toList(),
+      'shared': _shared.map((k, v) => MapEntry(k, v.toList()..sort())),
     },
     'devices': devices.values.toList(),
     'assignments': assignments,
@@ -273,6 +339,7 @@ class FamilyRoster {
         )
         ..profileSalt = profileSalt
         .._codes.addAll(_codes)
+        .._retired.addAll(_retired)
         .._shared.addAll(_shared)
         .._appEpochs.addAll(_appEpochs)
         ..plans.addAll(plans)
@@ -281,11 +348,16 @@ class FamilyRoster {
   // Adding a tablet preserves the phone's encrypted catalog. A departure
   // rotates the key before any remaining device can publish a new catalog.
   void _rotateAppKeys(FamilyRoster previous) {
-    for(final id in previous.groups.keys) {
-      if(previous.channelsFor(id).any((c) => previous.platforms[c] == 'android' &&
-          (!profilesFor(c).contains(id) || platforms[c] != 'android')) ||
+    for (final id in previous.groups.keys) {
+      if (previous
+              .channelsFor(id)
+              .any(
+                (c) =>
+                    previous.platforms[c] == 'android' &&
+                    (!profilesFor(c).contains(id) || platforms[c] != 'android'),
+              ) ||
           previous.hasCode(id) != hasCode(id)) {
-        _appEpochs[id]=_id();
+        _appEpochs[id] = _id();
       }
     }
     _appEpochs.removeWhere((group, _) => !groups.containsKey(group));
@@ -302,6 +374,7 @@ class FamilyRoster {
 
   void removeDevice(String channel) {
     devices.remove(channel);
+    _retired.remove(channel);
     _shared.remove(channel);
     assignments.remove(channel);
   }
@@ -328,8 +401,8 @@ class FamilyRoster {
   }
 
   void removeGroup(String id) {
-    for(final c in channelsFor(id)) {
-      assign(c,{...profilesFor(c)}..remove(id));
+    for (final c in channelsFor(id)) {
+      assign(c, {...profilesFor(c)}..remove(id));
     }
     _codes.remove(id);
     groups.remove(id);
@@ -343,7 +416,8 @@ class FamilyRoster {
   Map<String, String> get platforms =>
       devices.map((k, v) => MapEntry(k, v['platform']!));
   String? childOf(String channel) {
-    final names=profilesFor(channel).map((id)=>groups[id]!).toList()..sort();
+    final names = profilesFor(channel).map((id) => groups[id]!).toList()
+      ..sort();
     return names.isEmpty ? null : names.join(' · ');
   }
 }
@@ -560,8 +634,12 @@ class FamilyApi {
           path == '/apps') {
         rethrow;
       }
-      if ((body['appSync'] as Map).values.any((item) => item['directory'] == true)) {
-        throw const FamilyError('Le relais a refusé les profils. Vérifiez sa version et la taille de la famille.');
+      if ((body['appSync'] as Map).values.any(
+        (item) => item['directory'] == true,
+      )) {
+        throw const FamilyError(
+          'Le relais a refusé les profils. Vérifiez sa version et la taille de la famille.',
+        );
       }
       if ((body['appSync'] as Map).values.any((item) => item['time'] != null)) {
         throw const FamilyError(
@@ -585,53 +663,97 @@ class FamilyApi {
     return encoded;
   }
 
-  // Only an approved parent can derive the group key. A device receives
-  // neither the roster nor the pairing secrets of its peers.
+  // One encrypted directory per tablet. Each (profile, device) also gets
+  // its own authenticated catalog and lease, with no sibling credentials.
   Future<FamilyJson> _appMembers(String master, FamilyRoster roster) async {
     final result = <String, dynamic>{};
-    for (final group in roster.assignments.values.toSet()) {
-      final keys = <String, SecretKey>{};
-      for (final entry in roster.assignments.entries) {
-        final device = roster.devices[entry.key]!;
-        if (entry.value != group || device['platform'] != 'android') continue;
-        final code = device['code']!.replaceAll('-', '');
-        final hmac = hash.Hmac(hash.sha256, [
-          for (var i = 0; i < 32; i += 2)
-            int.parse(code.substring(i, i + 2), radix: 16),
-        ]);
-        List<int> derive(String use) =>
-            hmac.convert(utf8.encode('familly/apps/v1/$use')).bytes;
-        keys[_digest(derive('auth'))] = SecretKey(derive('grant'));
+    MapEntry<String, SecretKey> credentials(String channel, [String? profile]) {
+      final code = roster.devices[channel]!['code']!.replaceAll('-', '');
+      final hmac = hash.Hmac(hash.sha256, [
+        for (var i = 0; i < 32; i += 2)
+          int.parse(code.substring(i, i + 2), radix: 16),
+      ]);
+      final suffix = profile == null ? '' : '/$profile';
+      List<int> derive(String use) =>
+          hmac.convert(utf8.encode('familly/apps/v1/$use$suffix')).bytes;
+      return MapEntry(_digest(derive('auth')), SecretKey(derive('grant')));
+    }
+
+    Future<void> put(
+      MapEntry<String, SecretKey> member,
+      List<int> secret,
+      FamilyJson data, {
+      FamilyJson? plan,
+      bool directory = false,
+      bool profile = false,
+    }) async {
+      final grant = _encoded(
+        await _seal(member.value, 'familly/apps/v1/${member.key}', {
+          'family': _family,
+          'version': roster.version,
+          'key': _encoded(secret),
+          ...data,
+        }),
+      );
+      if (grant.length > 16384) {
+        throw const FamilyError(
+          'Trop d’applications sélectionnées pour cet appareil.',
+        );
       }
-      if (keys.isEmpty) continue;
-      final epoch = roster._appEpochs[group] ?? 'initial';
+      result[member.key] = {
+        'group': _digest(secret).substring(0, 32),
+        'time': ?plan,
+        if (directory) 'directory': true,
+        if (profile) 'profile': true,
+        'grant': grant,
+      };
+    }
+
+    for (final channel in roster.devices.keys) {
+      if (roster.platforms[channel] != 'android' ||
+          (!roster.managedProfiles(channel) &&
+              !roster._retired.contains(channel))) {
+        continue;
+      }
+      final member = credentials(channel);
       final secret = await (await _parentKey(
         master,
-        'apps/$group/$epoch',
+        'directory/$channel',
       )).extractBytes();
-      final plan = roster.plans[group];
+      await put(member, secret, {
+        'members': [member.key],
+        'directory': roster._directory(channel),
+      }, directory: true);
+    }
+
+    for (final id in roster.groups.keys) {
+      final profiled = roster.hasCode(id);
+      final keys = Map.fromEntries([
+        for (final channel in roster.channelsFor(id))
+          if (roster.platforms[channel] == 'android')
+            credentials(channel, profiled ? id : null),
+      ]);
+      if (keys.isEmpty) continue;
+      final epoch = roster._appEpochs[id] ?? 'initial';
+      final secret = await (await _parentKey(
+        master,
+        'apps/$id/$epoch',
+      )).extractBytes();
+      final plan = roster.plans[id];
       for (final member in keys.entries) {
-        result[member.key] = {
-          'group': _digest(secret).substring(0, 32),
-          if (plan != null) 'time': {'id': group, ...plan.toJson()},
-          'grant': _encoded(
-            await _seal(member.value, 'familly/apps/v1/${member.key}', {
-              'family': _family,
-              'version': roster.version,
-              'key': _encoded(secret),
-              'profileGroup': group,
-              'members': keys.keys.toList(),
-              if (plan != null) 'budget': group,
-              if (roster.allowed[group] case final apps?)
-                'allowed': apps.toList()..sort(),
-            }),
-          ),
-        };
-        if ((result[member.key]['grant'] as String).length > 16384) {
-          throw const FamilyError(
-            'Trop d’applications sélectionnées pour cet enfant.',
-          );
-        }
+        await put(
+          member,
+          secret,
+          {
+            'profileGroup': id,
+            'members': keys.keys.toList(),
+            if (plan != null) 'budget': id,
+            if (roster.allowed[id] case final apps?)
+              'allowed': apps.toList()..sort(),
+          },
+          profile: profiled,
+          plan: plan == null ? null : {'id': id, ...plan.toJson()},
+        );
       }
     }
     return result;
@@ -656,8 +778,11 @@ class FamilyApi {
       roster.allowed.addAll(previousRoster.allowed);
       roster.profileSalt = previousRoster.profileSalt;
       roster._codes.addAll(previousRoster._codes);
+      roster._retired.addAll(
+        previousRoster._retired.where(roster.devices.containsKey),
+      );
       for (final channel in roster.devices.keys) {
-        roster.assign(channel,previousRoster.profilesFor(channel));
+        roster.assign(channel, previousRoster.profilesFor(channel));
       }
     }
     await _register(master, roster);
@@ -913,6 +1038,8 @@ class FamilyApi {
     bool approve = false,
     String? group,
     String? newGroup,
+    Set<String>? profiles,
+    String? newVerifier,
   }) async {
     final roster = current.roster!.edited();
     change(roster);
@@ -930,13 +1057,28 @@ class FamilyApi {
           final device = join.device!;
           final channel = device['channel']!;
           roster.addDevice(device);
-          final child = newGroup != null
-              ? roster.editGroup(null, newGroup, {channel})
-              : group;
-          if (child == null || !roster.groups.containsKey(child)) {
-            throw const FamilyError('Choisissez un enfant.');
+          if (newGroup != null && newVerifier != null) {
+            roster.assign(channel, {
+              ...roster.profilesFor(channel),
+              ...?profiles,
+            });
+            roster.editProfile(null, newGroup, {
+              channel,
+            }, verifier: newVerifier);
+          } else if (profiles != null) {
+            roster.assign(channel, {
+              ...roster.profilesFor(channel),
+              ...profiles,
+            });
+          } else {
+            final child = newGroup != null
+                ? roster.editGroup(null, newGroup, {channel})
+                : group;
+            if (child == null || !roster.groups.containsKey(child)) {
+              throw const FamilyError('Choisissez un enfant.');
+            }
+            roster.assign(channel, {...roster.profilesFor(channel), child});
           }
-          roster.assignments[channel] = child;
         }
         reply = _encoded(
           await _seal(

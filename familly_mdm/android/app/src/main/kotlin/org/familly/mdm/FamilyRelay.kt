@@ -88,8 +88,8 @@ class FamilyRelay internal constructor(
         exchange("${route(channel, direction)}/$id", message, auth)
     }
 
-    internal fun sharedTime(link: FamilyLink, server: String, request: org.json.JSONObject): org.json.JSONObject {
-        val auth = link.appSecret("auth").updateHex()
+    internal fun sharedTime(link: FamilyLink, server: String, request: org.json.JSONObject, profile: String? = null): org.json.JSONObject {
+        val auth = link.profileSecret("auth", profile).updateHex()
         return exchange("/v1/families/time", "PUT", request.toString().toByteArray(), "application/json",
             5000, server, auth, prepare = { it.setRequestProperty("Authorization", "FamillyApps $auth") }) { connection, status ->
             if (status != 200) throw RelayError("Compteur indisponible.")
@@ -98,9 +98,9 @@ class FamilyRelay internal constructor(
     }
 
     // A signal can only request another authenticated exchange, never grant time.
-    internal fun timeChanged(link: FamilyLink, server: String, revision: String): Boolean {
+    internal fun timeChanged(link: FamilyLink, server: String, revision: String, profile: String? = null): Boolean {
         require(revision.matches(Regex("[0-9a-f]{64}")))
-        val auth = link.appSecret("auth").updateHex()
+        val auth = link.profileSecret("auth", profile).updateHex()
         return exchange("/v1/families/time-live/$revision", "GET", null, "application/json",
             5000, server, auth, prepare = {
                 it.readTimeout = 12_000
@@ -115,9 +115,9 @@ class FamilyRelay internal constructor(
         }
     }
 
-    internal fun appCatalogs(link: FamilyLink, server: String, publish: ByteArray? = null): AppCatalogs? {
+    internal fun appCatalogs(link: FamilyLink, server: String, publish: ByteArray? = null, profile: String? = null): AppCatalogs? {
         require(publish == null || publish.size <= 262144)
-        val auth = link.appSecret("auth").updateHex()
+        val auth = link.profileSecret("auth", profile).updateHex()
         return exchange("/v1/families/apps", if (publish == null) "GET" else "PUT",
             publish, "application/json", 10000, server, auth,
             prepare = { it.setRequestProperty("Authorization", "FamillyApps $auth") }) { connection, status ->
@@ -125,24 +125,8 @@ class FamilyRelay internal constructor(
                 publish != null && status == 204 -> null
                 publish == null && status == 404 -> null
                 publish == null && status == 200 ->
-                    AppCatalogs(link, parseUpdateObject(readBody(connection, 2 * 1024 * 1024, 15_000_000_000L)))
+                    AppCatalogs(link, parseUpdateObject(readBody(connection, 2 * 1024 * 1024, 15_000_000_000L)), profile)
                 else -> throw RelayError("Catalogue des applications indisponible (HTTP $status).")
-            }
-        }
-    }
-
-    internal fun groupProfiles(link: FamilyLink, server: String, publish: ByteArray? = null): org.json.JSONObject? {
-        require(publish == null || publish.size <= 262144)
-        val auth = link.appSecret("auth").updateHex()
-        return exchange("/v1/families/profiles", if (publish == null) "GET" else "PUT",
-            publish, "application/json", 5000, server, auth,
-            prepare = { it.setRequestProperty("Authorization", "FamillyApps $auth") }) { connection, status ->
-            when {
-                publish != null && status == 204 -> null
-                publish == null && status == 404 -> null // Ungrouped device or older relay.
-                publish == null && status == 200 ->
-                    parseUpdateObject(readBody(connection, 262144, 6_000_000_000L))
-                else -> throw RelayError("Profils du groupe indisponibles (HTTP $status).")
             }
         }
     }

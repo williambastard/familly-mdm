@@ -3,8 +3,6 @@ package org.familly.mdm
 import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -21,17 +19,26 @@ internal object ScreenTime {
         context.getSystemService(PowerManager::class.java).isInteractive &&
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
+    // The device watches the directory even while waiting for a PIN. A
+    // separate lease is held only by the authenticated child.
+    private var personal: SharedTime? = null
     private var shared: SharedTime? = null
     private fun sharedTime(context: Context) = shared ?: SharedTime(context.applicationContext).also { shared = it }
 
     @Synchronized
     fun forgetShared(context: Context) {
+        applyDirectory(context, null)
         sharedTime(context).clear()
     }
 
     @Synchronized
     fun restrictApps(context: Context, local: Set<String>?): Set<String>? {
-        val allowed = sharedTime(context).allowed ?: return local
+        val book = ledger(context)
+        val allowed = if (book.familyManaged) {
+            if (book.profiles.children.any { it.unrestricted }) null
+            else book.profiles.children.flatMapTo(mutableSetOf()) { it.allowed }
+        } else sharedTime(context).allowed
+        if (allowed == null) return local
         return local?.intersect(allowed) ?: allowed
     }
 
@@ -52,6 +59,17 @@ internal object ScreenTime {
         val elapsed = SystemClock.elapsedRealtime()
         val shared = sharedTime(context)
         val active = !pause && !ScreenTimeService.configuring && !end
+        if (book.familyManaged) {
+            val child = book.child
+            if (child?.planned == true && personal == null) {
+                personal = SharedTime(context.applicationContext, child.id)
+            }
+            val local = book.sample(now, elapsed, boot(context), active, close = end, shared = personal?.balance(now))
+            shared.apply(local, now, elapsed, active, directoryOnly = true)
+            val counted = personal?.apply(local, now, elapsed, active) ?: local
+            if (end) personal = null
+            return counted
+        }
         val local = book.sample(now, elapsed, boot(context), active, close = end, shared = shared.balance(now))
         return shared.apply(local, now, elapsed, active)
     }
@@ -59,7 +77,7 @@ internal object ScreenTime {
     @Synchronized
     fun allowedApps(context: Context): Set<String>? {
         val book = ledger(context)
-        return if (book.needsProfile) emptySet() else book.child?.allowed
+        return if (book.needsProfile) emptySet() else book.child?.appPolicy
     }
 
     @Synchronized
@@ -92,13 +110,33 @@ internal object ScreenTime {
             check(!sample(activity).needsProfile) { "Session interrompue." }
             ScreenTimeService.accessChanged(activity)
         }
-        if (profile == null) open() else FamilyPolicy(activity).enterProfile(profile.allowed, ::open)
+        if (profile == null) open() else FamilyPolicy(activity).enterProfile(profile.appPolicy, ::open)
+    }
+
+    @Synchronized
+    fun applyDirectory(context: Context, next: ChildProfiles?): Boolean {
+        val book = ledger(context)
+        if (!book.directoryChanged(next)) return false
+        sample(context, close = true)
+        displayed = null
+        book.installDirectory(next)
+        if (ScreenShareService.active) ScreenShareService.stop(context)
+        ScreenTimeService.accessChanged(context)
+        AppSync.refresh(context)
+        return true
     }
 
     // Local edits require the live admin session. Remote edits come from the authenticated mailbox.
     fun setProfiles(context: Context, revision: String, rows: List<*>, requireAdmin: (() -> Unit)? = null) {
         check(managed(context))
-        val before = synchronized(this) { ledger(context).profiles }
+        val before = synchronized(this) {
+            val book = ledger(context)
+            if (book.familyManaged) {
+                if (requireAdmin == null) return
+                error("Modifiez ces profils dans Mes enfants sur le téléphone parent.")
+            }
+            book.profiles
+        }
         if (revision != before.revision) {
             if (requireAdmin == null) return
             error("Les profils ont changé. Rouvrez les réglages.")
@@ -117,39 +155,12 @@ internal object ScreenTime {
             requireAdmin?.invoke()
             val book = ledger(context)
             check(before === book.profiles) { "Les profils ont changé." }
-            applyProfiles(context, book, next, book.profileSync?.copy(pending = true))
+            sample(context, close = true)
+            displayed = null
+            book.replace(next, true)
+            if (ScreenShareService.active) ScreenShareService.stop(context)
+            ScreenTimeService.accessChanged(context)
         }
-    }
-
-    private fun applyProfiles(context: Context, book: ScreenLedger, next: ChildProfiles, sync: ProfileSync?) {
-        sample(context, close = true)
-        displayed = null
-        book.replace(next, true, sync)
-        if (ScreenShareService.active) ScreenShareService.stop(context)
-        ScreenTimeService.accessChanged(context)
-    }
-
-    @Synchronized
-    fun profileSync(context: Context) = ledger(context).profileSync
-
-    // Pairing, local edits and incoming commands use MainActivity's serial
-    // worker. Neither network I/O nor decryption holds the timer's monitor.
-    fun syncProfiles(context: Context, current: ProfileSync, read: () -> ChildProfiles,
-                     publish: (ChildProfiles) -> Unit): Boolean {
-        val (previous, local) = synchronized(this) { ledger(context).let { it.profileSync to it.profiles } }
-        if (previous == current) return false
-        val (ack, next) = current.reconcile(previous, local, read) { publish(local) }
-        synchronized(this) {
-            val book = ledger(context)
-            check(book.profiles === local && book.profileSync == previous)
-            if (next === local) {
-                book.replace(local, false, ack)
-                return false
-            }
-            applyProfiles(context, book, next, ack)
-        }
-        Handler(Looper.getMainLooper()).post { MainActivity.foreground?.requestsChanged() }
-        return true
     }
 
     @Synchronized
@@ -215,8 +226,10 @@ internal object ScreenTime {
         if (managed(context)) sample(context).takeIf { it.locked }?.rules?.numbers else null
 
     @Synchronized
-    fun profileReport(context: Context) = ledger(context).profiles.report() +
-        ("canResetTime" to (!sharedTime(context).enabled || ledger(context).profiles.children.isNotEmpty()))
+    fun profileRevision(context: Context) = ledger(context).profiles.revision
+
+    @Synchronized
+    fun profileReport(context: Context) = ledger(context).profileReport(sharedTime(context).enabled)
 
     @Synchronized
     fun snapshot(context: Context, admin: Boolean): Map<String, Any> {
@@ -235,9 +248,9 @@ internal object ScreenTime {
                     put("groupRemaining", b.shared.estimatedRemaining)
                     put("bonusRemaining", b.bonusRemaining)
                 }
-                put("waitingForTime", b.locked && sharedTime(context).waiting &&
+                put("waitingForTime", b.locked && (personal ?: sharedTime(context)).waiting &&
                     (b.displayRemaining > 0 || b.shared.renewal == 0L))
-                put("checkingTime", b.locked && b.displayRemaining > 0 && !sharedTime(context).waiting)
+                put("checkingTime", b.locked && b.displayRemaining > 0 && !(personal ?: sharedTime(context)).waiting)
                 if (!admin) put("minutes", if (b.profileId == null) b.shared.minutes
                     else minOf(b.shared.minutes, b.rules.minutes))
             }
@@ -247,7 +260,7 @@ internal object ScreenTime {
             val book = ledger(context)
             put("needsProfile", b.needsProfile)
             if (admin) {
-                put("profiles", book.profiles.summary())
+                put("profiles", book.profiles.summary() + ("familyManaged" to book.familyManaged))
                 // A remote report always describes the device defaults, even during a child's session.
                 if (book.child != null) put("minutes", book.defaultMinutes)
             } else {

@@ -55,82 +55,52 @@ class ChildProfilesTest {
         assertNotEquals(command["revision"], applied.revision)
     }
 
-    @Test fun aLaterTabletFollowsEditsAndDeletionsWithoutResettingLocalTime() {
-        val source = ScreenLedger(preferences())
+    @Test fun directoryChangesAreAcknowledgedWhileLockedAndLocalTimeIsRestoredAfterRemoval() {
         val storage = preferences()
-        var target = ScreenLedger(storage)
-        var group = ProfileSync("family:child", "key", 1, 0)
-        var saved: String? = null
-        fun exchange(book: ScreenLedger) {
-            val (ack, next) = group.reconcile(book.profileSync, book.profiles, {
-                ChildProfiles.fromShared(org.json.JSONObject(saved!!))
-            }) {
-                saved = book.profiles.shared().toString()
-                group = group.copy(version = group.version + 1)
-            }
-            book.replace(next, next !== book.profiles, ack)
-        }
-        exchange(target)
-        assertNull(saved)
-        source.replace(source.profiles.replace(listOf(first, second)), true)
-        exchange(source)
-        group = group.copy(grantVersion = 2)
-        exchange(target)
-        val lea = target.profiles.identify("012345")!!
-        assertEquals(source.profiles.children.first().id, lea.id)
-        target.open(lea, target.generation, 0, 1)
-        target.sample(start, 0, 1, true)
-        target.sample(start + minute, minute, 1, true, close = true)
-        val changes = lea.summary() + mapOf("name" to "Lili", "minutes" to 10,
-            "pin" to "0234", "allowed" to listOf(drawing))
-        source.replace(source.profiles.replace(listOf(changes)), true)
-        exchange(source)
-        target = ScreenLedger(storage)
-        exchange(target)
-        assertNull(target.profiles.identify("012345"))
-        val renamed = target.profiles.identify("0234")!!
-        assertEquals("Lili", renamed.name)
-        assertEquals(setOf(drawing), renamed.allowed)
-        target.open(renamed, target.generation, minute, 1)
-        val before = target.generation
-        exchange(target)
-        assertEquals(before, target.generation)
-        assertSame(renamed, target.child)
-        assertEquals(9 * minute, target.sample(start + minute, minute, 1, false).remaining)
-        target.sample(start + minute, minute, 1, false, close = true)
-        target.replace(target.profiles.replace(emptyList<Any>()), true)
-        target = ScreenLedger(storage)
-        assertTrue(target.profileSync!!.pending)
-        exchange(target)
-        exchange(source)
-        assertTrue(source.profiles.children.isEmpty())
-        assertFalse(source.needsProfile)
-        assertEquals(3L, group.version)
-        assertEquals(group, ScreenLedger(storage).profileSync)
-    }
+        var book = ScreenLedger(storage)
+        val local = book.profiles.replace(listOf(first))
+        book.replace(local, true)
+        book.open(local.children.first(), book.generation, 0, 1)
+        book.sample(start, 0, 1, true)
+        book.sample(start + minute, minute, 1, true, close = true)
 
-    @Test fun staleEditsNeverOverwriteAnotherDeviceOrFollowAChildToAnotherGroup() {
-        val local = ChildProfiles().replace(listOf(first))
-        val saved = ProfileSync("family:child", "key", 1, 1, pending = true)
-        val current = saved.copy(version = 2, pending = false)
-        val remote = ChildProfiles().replace(listOf(second))
-        val (ack, copy) = current.reconcile(saved, local, { remote }) { error("Stale write") }
-        assertEquals(current, ack)
-        assertEquals(remote.children, copy.children)
-        assertTrue("error" in copy.summary())
-        assertSame(local, current.reconcile(saved, local, { local }) { error("Duplicate write") }.second)
-        val moved = ProfileSync("family:other", "other-key", 2, 0)
-        assertTrue(moved.reconcile(saved, local, { error("Empty") }) { error("Wrong group") }
-            .second.children.isEmpty())
-        val rotated = moved.copy(group = "family:child")
-        var published = false
-        assertSame(local, rotated.reconcile(current, local, { error("Empty") }) { published = true }.second)
-        assertTrue(published)
-        for (old in listOf(current.copy(version = 1), current.copy(grantVersion = 0))) {
-            assertThrows(IllegalArgumentException::class.java) {
-                old.reconcile(current, local, { remote }) { error("Rollback") }
-            }
-        }
+        val shared = ChildProfiles().replace(listOf(second))
+        val payload = org.json.JSONObject(shared.encode())
+        payload.getJSONArray("children").getJSONObject(0).put("planned", 1)
+        val parsed = ChildProfiles.fromShared(parseUpdateObject(payload.toString().toByteArray()))
+        book.installDirectory(parsed)
+        val reports = LocalTimeReports()
+        val locked = TimeBudget(needsProfile = true)
+        assertTrue(reports.changed(locked, 1000, book.profiles.revision))
+        assertFalse(reports.changed(locked, 2000, book.profiles.revision))
+        book = ScreenLedger(storage)
+        assertTrue(book.familyManaged)
+        assertTrue(book.profiles.identify("0011")!!.planned)
+        assertNull(book.profiles.identify("012345"))
+        val link = FamilyLink.generate()
+        val report = link.deviceState(mapOf("protected" to true, "time" to TimeRules().settings(),
+            "profiles" to book.profileReport(false)))
+        val receipt = link.readDeviceState(report).getValue("profiles") as Map<*, *>
+        assertEquals(shared.revision, receipt["revision"])
+        assertEquals(true, receipt["familyManaged"])
+        assertTrue((receipt["children"] as List<*>).isEmpty())
+        assertFalse(receipt.containsKey("canResetTime"))
+
+        val child = book.profiles.children.single()
+        book.open(child, book.generation, minute, 1)
+        book.installDirectory(parsed)
+        assertSame(child, book.child)
+        book.sample(start + minute, minute, 1, false, close = true)
+        val update = parsed.replace(listOf(child.summary() + ("name" to "Loulou")))
+        book.installDirectory(update)
+        assertTrue(reports.changed(locked, 3000, book.profiles.revision))
+        assertEquals(child.id, book.profiles.identify("0011")!!.id)
+        book.installDirectory(ChildProfiles())
+        assertFalse(book.familyManaged)
+        assertEquals(local.revision, book.profiles.revision)
+        assertTrue(reports.changed(locked, 4000, book.profiles.revision))
+        book.open(book.profiles.identify("012345"), book.generation, minute, 1)
+        assertEquals(29 * minute, book.sample(start + minute, minute, 1, false).remaining)
     }
 
     @Test fun aGroupReservationCannotExtendAnIndividualAllowance() {
@@ -454,6 +424,46 @@ class ChildProfilesTest {
                 setOf(math)
             }
         }
+    }
+
+    @Test fun familyDirectoryIsSelectiveAndRestoresDormantLocalProfilesOnRemoval() {
+        val prefs = preferences()
+        val tablet = ScreenLedger(prefs)
+        val local = tablet.profiles.replace(listOf(first))
+        tablet.replace(local, true)
+        val family = ChildProfiles().replace(listOf(first, second))
+        fun assigned(vararg indexes: Int): ChildProfiles {
+            val rows = org.json.JSONArray()
+            val payload = org.json.JSONObject(family.encode())
+            val source = payload.getJSONArray("children")
+            for (index in indexes) rows.put(source.getJSONObject(index).put("planned", 1))
+            payload.put("children", rows)
+                .put("revision", java.util.UUID.randomUUID().toString().replace("-", ""))
+            return ChildProfiles.fromShared(parseUpdateObject(payload.toString().toByteArray()))
+        }
+        val both = assigned(0, 1)
+        tablet.installDirectory(both)
+        assertTrue(tablet.familyManaged)
+        assertTrue(tablet.needsProfile)
+        assertFalse(tablet.directoryChanged(both))
+        val phone = ScreenLedger(preferences())
+        phone.installDirectory(assigned(0))
+        val firstChild = tablet.profiles.identify("012345")!!
+        assertEquals(firstChild.id, phone.profiles.identify("012345")!!.id)
+        assertEquals(setOf(math), firstChild.appPolicy)
+        assertTrue(firstChild.planned)
+        assertNull(phone.profiles.identify("0011"))
+        assertEquals(setOf(drawing), tablet.profiles.identify("0011")!!.appPolicy)
+        val reboot = ScreenLedger(prefs)
+        assertTrue(reboot.needsProfile && reboot.familyManaged)
+        assertTrue(reboot.profiles.children.all { it.planned })
+        reboot.installDirectory(assigned(1))
+        assertNull(reboot.profiles.identify("012345"))
+        assertEquals("Léo", reboot.profiles.identify("0011")!!.name)
+        reboot.installDirectory(assigned())
+        assertFalse(reboot.familyManaged)
+        assertEquals(local.revision, reboot.profiles.revision)
+        assertEquals(local.children.single().id, reboot.profiles.identify("012345")!!.id)
     }
 
     // Exercise the real key layout and editor boundaries without an Android runtime.

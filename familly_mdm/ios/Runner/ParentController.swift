@@ -276,7 +276,7 @@ final class ParentController {
       return nil
     }
 
-    if ["familyRead", "familyWrite", "familyDevices", "familyApply"].contains(method) {
+    if ["familyRead", "familyWrite", "familyDevices", "familyApply", "familyVerifier"].contains(method) {
       return try await handleFamily(method, arguments, started: started)
     }
     if method == "switchToChild" || method == "switchToParent" {
@@ -573,6 +573,14 @@ final class ParentController {
     let invalid = ParentError("Configuration de la famille invalide.")
     var changed = false
     switch method {
+    case "familyVerifier":
+      guard device == nil, let pin = arguments["pin"] as? String,
+        (4...8).contains(pin.utf8.count), pin.utf8.allSatisfy({ (48...57).contains($0) }),
+        let encoded = arguments["salt"] as? String, let salt = Data(base64Encoded: encoded),
+        salt.count == 16 else { throw invalid }
+      let key = try await store.derive(pin, salt: salt)
+      _ = try requireSession(started)
+      return key.withUnsafeBytes { Data($0).base64EncodedString() }
     case "familyRead":
       return next.data.familyJSON
     case "familyDevices":

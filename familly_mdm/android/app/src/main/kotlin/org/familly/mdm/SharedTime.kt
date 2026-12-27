@@ -72,9 +72,9 @@ internal class SharedMeter(var balance: SharedBalance?) {
     }
 }
 
-internal class SharedTime(private val app: Context) {
+internal class SharedTime(private val app: Context, private val profile: String? = null) {
     private val prefs = app.getSharedPreferences("shared_time", Context.MODE_PRIVATE)
-    private val meter = SharedMeter(prefs.getString("budget", null)?.let { SharedBalance(it) })
+    private val meter = SharedMeter((profile ?: prefs.getString("budget", null))?.let { SharedBalance(it) })
     private var pending = false
     private var appsPending = false
     private var due = 0L
@@ -107,8 +107,9 @@ internal class SharedTime(private val app: Context) {
     }
 
     // Called under ScreenTime's monitor. The network never holds it.
-    fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean): TimeBudget {
-        val running = active && local.needsLease
+    fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean,
+              directoryOnly: Boolean = false): TimeBudget {
+        val running = active && !directoryOnly && local.needsLease
         val changed = running != meter.active
         interactive = active
         meter.tick(now, elapsed, running)
@@ -134,7 +135,7 @@ internal class SharedTime(private val app: Context) {
         listening = true
         listener.execute {
             val changed = runCatching {
-                current.relay.timeChanged(current.link, current.server, current.revision)
+                current.relay.timeChanged(current.link, current.server, current.revision, profile)
             }.getOrNull()
             val refresh = synchronized(ScreenTime) {
                 listening = false
@@ -162,9 +163,12 @@ internal class SharedTime(private val app: Context) {
             if (!remote.linked || !remote.relay.configured) return
             val link = remote.local()
             val server = remote.relay.server
-            val response = remote.relay.sharedTime(link, server, request)
+            val response = remote.relay.sharedTime(link, server, request, profile)
             val group = if (response.optInt("assigned", 1) == 0) null
-                else AppCatalogs(link, response.put("catalogs", JSONObject()))
+                else AppCatalogs(link, response.put("catalogs", JSONObject()), profile)
+            // Losing an individual grant never opens a local allowance. The
+            // parent-signed directory is the authority on assignment changes.
+            if (profile != null) require(group?.budget == profile)
             val next = group?.budget?.let { id ->
                 require(response.getString("id") == id)
                 val peers = response.optJSONArray("peers")
@@ -181,28 +185,25 @@ internal class SharedTime(private val app: Context) {
                     require(group.version >= prefs.getLong(key, 0))
                     if (group.version != prefs.getLong(key, 0)) prefs.edit().putLong(key, group.version).apply()
                 }
-                val applyApps = allowed != group?.allowed
-                if (applyApps || next?.id != meter.balance?.id) {
+                val directoryChanged = profile == null && group != null &&
+                    ScreenTime.applyDirectory(app, group.directory)
+                val applyApps = profile == null && allowed != group?.allowed
+                if (profile == null && (applyApps || next?.id != meter.balance?.id)) {
                     check(prefs.edit().putString("budget", next?.id).putStringSet("allowed", group?.allowed).commit())
                     allowed = group?.allowed
                     if (applyApps) appsPending = true
                 }
-                notify = enabled || next != null || applyApps
+                notify = enabled || next != null || applyApps || directoryChanged
                 meter.tick(System.currentTimeMillis(), elapsed, meter.active)
                 meter.accept(next, billed, elapsed)
                 watch = response.optString("watch").takeIf { group != null && it.isNotEmpty() }
                     ?.let { Watch(remote.relay, link, server, it) }
                 offline = false
-                // The time subscription signals changes independently of the
-                // mailbox and the setting for automatic app transfers.
-                if (group != null && response.has("profileVersion") && !ManagedPlay.enabled(app)) {
-                    val target = ProfileSync.current(group, response.getLong("profileVersion"))
-                    if (ScreenTime.profileSync(app) != target) MainActivity.worker.execute {
-                        runCatching {
-                            if (remote.relay.server == server && ScreenTime.profileSync(app) != target &&
-                                remote.syncGroupProfiles(link)) remote.reportLocalTime()
-                        }
-                    }
+                // A lock or switch during the request may have retired this
+                // meter. Return its late credit using the original identity.
+                if (profile != null && !meter.active && (meter.balance?.credit ?: 0) > 0) {
+                    val refund = meter.request()
+                    worker.execute { runCatching { remote.relay.sharedTime(link, server, refund, profile) } }
                 }
             }
         } catch (_: Exception) {

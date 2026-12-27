@@ -2,10 +2,36 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'family.dart';
 import 'kid_art.dart';
 import 'requests.dart';
 
 final _pinPattern = RegExp(r'^[0-9]{4,8}$');
+
+String profileStatus(FamilyRoster? family, RowData device) {
+  final channel = device['channel'] as String;
+  final report = (device['settings'] as RowData?)?['profiles'] as RowData?;
+  if (family != null && family.devices.containsKey(channel)) {
+    final names = family.childOf(channel);
+    final revision = family.profileRevision(channel);
+    if (revision != null) {
+      return report?['revision'] == revision
+          ? '$names · Synchronisation confirmée'
+          : '$names · En attente de confirmation de l’appareil';
+    }
+    if (report?['familyManaged'] == true) {
+      return 'Retrait en attente de confirmation de l’appareil';
+    }
+    return names ?? 'Associer un ou plusieurs enfants';
+  }
+  return switch (report) {
+    {'error': final String error} => 'Modification refusée. $error',
+    {'children': final List profiles} when profiles.isNotEmpty => rows(
+      profiles,
+    ).map((c) => c['name']).join(' · '),
+    _ => 'Codes, temps et applications par enfant',
+  };
+}
 
 class ProfileUnlock extends StatefulWidget {
   const ProfileUnlock({super.key, required this.onUnlock});

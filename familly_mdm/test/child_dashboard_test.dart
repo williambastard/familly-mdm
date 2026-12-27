@@ -51,6 +51,31 @@ Future<void> tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('Installer partout ignore les appareils déjà équipés', (
+    tester,
+  ) async {
+    final context = await open(tester);
+    final result = showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (_) => const InstallDialog(
+        devices: [
+          ...devices,
+          {'channel': 'home', 'name': 'Maison', 'apps': []},
+        ],
+        apps: [game],
+        allowed: {'org.test.game'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, 'Installer sur tous ses appareils');
+    await tap(tester, 'Jeu');
+    await tap(tester, 'Envoyer à tous');
+    expect(await result, {
+      'channels': ['tablet', 'home'],
+      'packageName': 'org.test.game',
+    });
+  });
+
   test(
     'Deux semaines indépendantes et vacances inclusives du lundi au dimanche',
     () {

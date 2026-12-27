@@ -82,12 +82,19 @@ private class AppTransfer(private val context: Context, private val remote: Remo
 
     fun sync() {
         temp.deleteRecursively()
-        group = relay.appCatalogs(link, server) ?: return
+        val index = relay.appCatalogs(link, server) ?: return
         if (!paired()) return
-        val revision = "version:${group.family}"
-        check(group.version >= state.getLong(revision, 0))
-        check(state.edit().putLong(revision, group.version).commit())
-        ArchiveSync.changeGroup(context, group.scope)
+        val revision = "version:${index.family}"
+        check(index.version >= state.getLong(revision, 0))
+        check(state.edit().putLong(revision, index.version).commit())
+        val catalogs = index.directory?.children?.map { child ->
+            val catalog = checkNotNull(relay.appCatalogs(link, server, profile = child.id))
+            check(catalog.family == index.family && catalog.version == index.version &&
+                catalog.allowed == child.appPolicy)
+            catalog
+        } ?: listOf(index)
+        // Changing the active child never retires another child's archives.
+        ArchiveSync.changeGroup(context, catalogs.map { it.scope }.sorted().joinToString(":"))
 
         // Recover only our interrupted, uncommitted restores. Familly updates
         // and installs being handled by other stores own separate sessions.
@@ -99,8 +106,24 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         }
         val installed = context.packageManager.getInstalledPackages(0)
         val present = installed.mapTo(mutableSetOf()) { it.packageName }
+        val userApps = installed.mapNotNullTo(mutableSetOf()) { pkg ->
+            val app = pkg.applicationInfo ?: return@mapNotNullTo null
+            pkg.packageName.takeIf { syncablePackage(it) && !GoogleSupervision.system(app.flags) &&
+                app.enabled && !app.isResourceOverlay && play.installedFromPlay(it) }
+        }
+        // Never pick an arbitrary signer when two profiles share a package name.
+        val conflicts = catalogs.flatMap { it.entries.values.flatten() }.groupBy { it.name }
+            .filterValues { entries -> entries.distinctBy { it.signer }.size > 1 }.keys
+        for (catalog in catalogs) {
+            group = catalog
+            restoreMissing(present, conflicts)
+            publish(userApps)
+        }
+    }
+
+    private fun restoreMissing(present: Set<String>, conflicts: Set<String>) {
         for ((source, app) in group.candidates()) {
-            if (app.name in present || !allowed(app.name)) continue
+            if (app.name in present || app.name in conflicts || !allowed(app.name)) continue
             val archive = client(source, app)
             val retry = "retry:${archive.endpoint.slot}:${app.version}"
             if (System.currentTimeMillis() < state.getLong(retry, 0)) continue
@@ -113,12 +136,6 @@ private class AppTransfer(private val context: Context, private val remote: Remo
                 temp.deleteRecursively()
             }
         }
-        val userApps = installed.mapNotNullTo(mutableSetOf()) { pkg ->
-            val app = pkg.applicationInfo ?: return@mapNotNullTo null
-            pkg.packageName.takeIf { syncablePackage(it) && !GoogleSupervision.system(app.flags) &&
-                app.enabled && !app.isResourceOverlay && play.installedFromPlay(it) }
-        }
-        publish(userApps)
     }
 
     private fun restore(source: String, app: CatalogApp, archive: ApkArchiveClient, retry: String) {
@@ -130,7 +147,7 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         val release = archive.download(info, temp) { allowed(name) }
         // A parent may have reassigned a tablet or the source may have
         // withdrawn a package during the download.
-        val current = relay.appCatalogs(link, server) ?: return
+        val current = relay.appCatalogs(link, server, profile = group.profile) ?: return
         if (current.grant != group.grant || current.entries[source]?.contains(app) != true ||
             archive.latest() != info) return
         val result = Intent(context, AppSyncResultReceiver::class.java)
@@ -147,7 +164,7 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         val published = original.toMutableMap()
         fun save() {
             check(paired())
-            relay.appCatalogs(link, server, group.publish(published.values))
+            relay.appCatalogs(link, server, group.publish(published.values), group.profile)
         }
         // An unavailable or uninstalled app is withdrawn before any new upload.
         val releases = userApps.mapNotNull { name ->
@@ -155,11 +172,11 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         }.associateBy { it.name }
         if (published.keys.retainAll(releases.keys)) save()
         for ((name, release) in releases.toSortedMap()) {
-            val retry = "upload:$name:${release.version}"
+            val retry = "upload:${group.scope}:$name:${release.version}"
             if (state.getLong(retry, 0) > System.currentTimeMillis()) continue
             try {
                 val app = release.entry()
-                if (original[name] == app && state.getLong("verify:$name", 0) > System.currentTimeMillis()) continue
+                if (original[name] == app && state.getLong("verify:${group.scope}:$name", 0) > System.currentTimeMillis()) continue
                 val archive = client(group.member, app)
                 ArchiveSync.track(context, name, archive.endpoint) {
                     check(paired())
@@ -174,7 +191,7 @@ private class AppTransfer(private val context: Context, private val remote: Remo
                 } else require(app.matches(existing))
                 if (!allowed(name) || installer.installed(name) != release) continue
                 if (published.put(name, app) != app) save()
-                AppSync.defer(context, "verify:$name", 24 * 3600_000L)
+                AppSync.defer(context, "verify:${group.scope}:$name", 24 * 3600_000L)
             } catch (e: Exception) {
                 // In particular, avoid repeatedly sending large transfers to a full relay.
                 AppSync.defer(context, retry, if (e is IllegalArgumentException) 6 * 3600_000L else 15 * 60_000L)

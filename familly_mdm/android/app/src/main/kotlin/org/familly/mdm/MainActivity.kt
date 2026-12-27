@@ -789,6 +789,14 @@ class MainActivity : FlutterActivity() {
                 return if (remoteTarget) remote.factoryResetChild(string("channel"), string("name"))
                 else policy.factoryReset()
             }
+            "familyVerifier" -> {
+                val pin = string("pin")
+                val salt = java.util.Base64.getDecoder().decode(string("salt"))
+                require(parent && pin.matches(Regex("[0-9]{4,8}")) && salt.size == 16)
+                val value = java.util.Base64.getEncoder().encodeToString(derivePassword(pin, salt))
+                auth.requireUnlocked()
+                return value
+            }
             "familyRead" -> return family.read()
             "familySetupComplete" -> {
                 if (!config.getBoolean(FAMILY_SETUP_PENDING, false)) return Unit

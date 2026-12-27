@@ -47,6 +47,13 @@ class InstallDialog extends StatefulWidget {
 
 class _InstallDialogState extends State<InstallDialog> {
   late RowData target = widget.devices.first;
+  bool all = false;
+
+  List<String> missing(String name) => [
+    for (final device in all ? widget.devices : [target])
+      if (!rows(device['apps']).any((item) => item['packageName'] == name))
+        device['channel'] as String,
+  ];
   final package = TextEditingController();
   final url = TextEditingController();
   final digest = TextEditingController();
@@ -69,8 +76,10 @@ class _InstallDialogState extends State<InstallDialog> {
     if (widget.allowed?.contains(name) == false) {
       return 'Ajoutez ce paquet aux applications autorisées de l’enfant.';
     }
-    if (rows(target['apps']).any((item) => item['packageName'] == name)) {
-      return 'Déjà installée sur cet appareil.';
+    if (missing(name).isEmpty) {
+      return all
+          ? 'Déjà installée sur tous les appareils.'
+          : 'Déjà installée sur cet appareil.';
     }
     if (apk) {
       final uri = Uri.tryParse(url.text.trim());
@@ -94,8 +103,7 @@ class _InstallDialogState extends State<InstallDialog> {
   Widget build(BuildContext context) {
     final available = <String, String>{
       for (final app in widget.apps)
-        if (!rows(target['apps'])
-                .any((e) => e['packageName'] == app['packageName']) &&
+        if (missing(app['packageName'] as String).isNotEmpty &&
             app['blocked'] != true &&
             widget.allowed?.contains(app['packageName']) != false)
           app['packageName'] as String: app['label'] as String,
@@ -109,12 +117,26 @@ class _InstallDialogState extends State<InstallDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (widget.devices.length > 1)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Installer sur tous ses appareils'),
+                subtitle: Text(
+                  widget.devices.map((d) => d['name']).join(' · '),
+                ),
+                value: all,
+                onChanged: (v) => setState(() {
+                  all = v == true;
+                  error = null;
+                }),
+              ),
             if (widget.devices.length == 1)
               Text(
                 target['name'] as String,
                 style: Theme.of(context).textTheme.titleMedium,
               )
-            else
+            else if (!all)
               DropdownButton<RowData>(
                 value: target,
                 isExpanded: true,
@@ -213,7 +235,10 @@ class _InstallDialogState extends State<InstallDialog> {
               return;
             }
             Navigator.pop(context, <String, Object?>{
-              'channel': target['channel'],
+              if (all)
+                'channels': missing(installPackage(package.text)!)
+              else
+                'channel': target['channel'],
               'packageName': installPackage(package.text),
               if (apk) ...{
                 'url': url.text.trim(),
@@ -221,7 +246,7 @@ class _InstallDialogState extends State<InstallDialog> {
               },
             });
           },
-          child: const Text('Envoyer'),
+          child: Text(all ? 'Envoyer à tous' : 'Envoyer'),
         ),
       ],
     );

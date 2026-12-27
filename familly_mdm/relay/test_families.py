@@ -153,51 +153,6 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "version": 3})[0], 204)
             self.assertEqual(self.request(path=route, auth=phone)[0], 404)
 
-    def test_profiles_are_durable_scoped_and_versioned_even_without_a_plan(self):
-        route = families.PROFILES_ROUTE
-        keys = ["11" * 32, "22" * 32, "33" * 32]
-        phone, tablet, other = ("FamillyApps " + key for key in keys)
-        a, b, c = (hashlib.sha256(bytes.fromhex(key)).hexdigest() for key in keys)
-        members = {a: {"group": FIRST, "grant": "phone"}, c: {"group": SECOND, "grant": "other"}}
-        self.assertEqual(self.request("PUT", data={**CREATE, "appSync": members})[0], 201)
-        self.assertEqual(self.request(path=route)[0], 401)
-        self.assertEqual(self.request(path=route, auth=tablet)[0], 404)
-        self.assertEqual(self.request(path=route, auth=phone)[1], {"grant": "phone", "version": 0})
-        draft = {"grant": "phone", "version": 0, "profiles": "sealed"}
-        for invalid in [{"version": False}, {"version": -1}, {"group": FIRST}, {"profiles": ""},
-                        {"profiles": "a" * (families.MAX_CATALOG + 1)}]:
-            self.assertEqual(self.request("PUT", route, phone, {**draft, **invalid})[0], 400)
-        self.assertEqual(self.request("PUT", route, other, draft)[0], 409)
-        self.assertEqual(self.request("PUT", route, phone, draft)[0], 204)
-        self.stop()
-        self.start()
-        members[b] = {"group": FIRST, "grant": "tablet"}
-        members[a]["grant"] = "renewed"
-        self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "appSync": members})[0], 204)
-        self.assertEqual(self.request(path=route, auth=tablet)[1],
-                         {"grant": "tablet", "version": 1, "profiles": "sealed"})
-        self.assertEqual(self.request("PUT", route, phone, {**draft, "version": 1})[0], 409)
-        live = "/v1/families/time-live"
-        before = self.request(path=live, auth=tablet)[1]
-        sibling = self.request(path=live, auth=other)[1]
-        with ThreadPoolExecutor(2) as pool:
-            edits = [pool.submit(self.request, "PUT", route, auth,
-                                 {"grant": grant, "version": 1, "profiles": grant + "-new"})
-                     for auth, grant in [(phone, "renewed"), (tablet, "tablet")]]
-            self.assertEqual(sorted(edit.result()[0] for edit in edits), [204, 409])
-        receipt = self.request("PUT", families.TIME_ROUTE, tablet,
-                               {"active": False, "lease": "", "unused": 0})[1]
-        self.assertEqual(receipt["profileVersion"], 2)
-        self.assertNotEqual(before["revision"], receipt["watch"])
-        self.assertEqual(self.request(path=live, auth=other)[1], sibling)
-        self.assertEqual(self.request(path=route, auth=other)[1], {"grant": "other", "version": 0})
-        del members[b]
-        members[a]["group"] = "ab" * 16
-        self.assertEqual(self.request("PUT", ROSTER, data={**UPDATE, "version": 2, "appSync": members})[0], 204)
-        self.assertEqual(self.request(path=route, auth=tablet)[0], 404)
-        self.assertEqual(self.request(path=route, auth=phone)[1], {"grant": "renewed", "version": 0})
-        self.assertEqual(self.server.boxes.db.execute("SELECT COUNT(*) FROM group_profiles").fetchone()[0], 0)
-
     def test_malformed_catalog_membership_does_not_change_the_roster(self):
         self.create()
         for invalid in [None, [], {"x": {}}, {"0"*64: {"group": FIRST, "grant": ""}},

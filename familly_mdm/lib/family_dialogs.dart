@@ -206,7 +206,7 @@ class _FamilySetupState extends State<_FamilySetup> {
                   ? 'Scannez ou saisissez le code d’un autre parent. Ce parent devra valider votre accès.'
                   : 'Sur le téléphone parent, ouvrez Téléphones → Code Famille. '
                         'Scannez le QR code ou saisissez le code ici. Le parent '
-                        'validera ce téléphone et choisira ou créera son groupe enfant.',
+                        'validera ce téléphone et choisira les profils qui pourront l’utiliser.',
             ),
             space,
             if (create && count > 0) ...[
@@ -389,8 +389,8 @@ class _FamilySetupState extends State<_FamilySetup> {
                 title: const Text('Remplacer la famille sur ce téléphone'),
                 subtitle: Text(
                   create
-                      ? 'Les groupes et appareils locaux seront conservés. Les autres parents devront rejoindre la nouvelle famille.'
-                      : 'La demande remplacera l’ancienne famille et ses groupes dès son envoi. Les appareils resteront associés à ce téléphone.',
+                      ? 'Les profils et appareils locaux seront conservés. Les autres parents devront rejoindre la nouvelle famille.'
+                      : 'La demande remplacera l’ancienne famille et ses profils dès son envoi. Les appareils resteront associés à ce téléphone.',
                 ),
                 value: confirmed,
                 onChanged: (value) => setState(() => confirmed = value == true),
@@ -444,137 +444,270 @@ class _FamilySetupState extends State<_FamilySetup> {
   }
 }
 
-Future<({String name, Set<String> channels})?> familyGroupDialog(
-  BuildContext context, {
-  String? groupId,
-  required Map<String, String> groups,
-  required Map<String, String> names,
-  required Map<String, String> groupByChannel,
-}) => showDialog<({String name, Set<String> channels})>(
-  context: context,
-  builder: (_) => _FamilyGroup(
-    groupId: groupId,
-    groups: groups,
-    names: names,
-    groupByChannel: groupByChannel,
-  ),
-);
+typedef ProfileEdit = ({String name, Set<String> channels, String? verifier});
 
-class _FamilyGroup extends StatefulWidget {
-  const _FamilyGroup({
-    required this.groupId,
-    required this.groups,
-    required this.names,
-    required this.groupByChannel,
+/// The PIN is discarded inside this dialog. Only its verifier reaches the roster.
+class FamilyProfileEditor extends StatefulWidget {
+  const FamilyProfileEditor({
+    super.key,
+    required this.roster,
+    required this.derive,
+    this.id,
+    this.device,
+    this.initialDevice,
   });
-
-  final String? groupId;
-  final Map<String, String> groups;
-  final Map<String, String> names;
-  final Map<String, String> groupByChannel;
-
+  final FamilyRoster roster;
+  final String? id;
+  final String? device;
+  final String? initialDevice;
+  final Future<String> Function(String) derive;
   @override
-  State<_FamilyGroup> createState() => _FamilyGroupState();
+  State<FamilyProfileEditor> createState() => _FamilyProfileEditorState();
 }
 
-class _FamilyGroupState extends State<_FamilyGroup> {
-  late final name = TextEditingController(text: widget.groups[widget.groupId]);
+class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
+  late final r = widget.roster;
+  late final name = TextEditingController(text: r.groups[widget.id]);
+  final code = TextEditingController();
+  final confirmation = TextEditingController();
   late final selected = <String>{
-    if (widget.groupId != null)
-      for (final channel in widget.names.keys)
-        if (widget.groupByChannel[channel] == widget.groupId) channel,
+    if (widget.id != null) ...r.channelsFor(widget.id!),
+    if (widget.initialDevice != null) widget.initialDevice!,
   };
+  bool saving = false;
   String? error;
-
+  bool get existing => widget.id != null && r.hasCode(widget.id!);
   @override
   void dispose() {
     name.dispose();
+    code.dispose();
+    confirmation.dispose();
     super.dispose();
   }
 
-  void submit() {
+  Future<void> save() async {
+    if (saving) return;
     try {
       final label = familyName(name.text.trim());
-      if (widget.groups.entries.any(
-        (group) =>
-            group.key != widget.groupId &&
-            group.value.toLowerCase() == label.toLowerCase(),
+      if (label.length > 32)
+        throw const FamilyError('Le prénom est limité à 32 caractères.');
+      if (r.groups.entries.any(
+        (e) =>
+            e.key != widget.id && e.value.toLowerCase() == label.toLowerCase(),
       )) {
-        setState(() => error = 'Ce prénom est déjà utilisé.');
-        return;
+        throw const FamilyError('Ce prénom est déjà utilisé.');
       }
-      Navigator.pop(context, (name: label, channels: selected));
-    } on FamilyError catch (e) {
-      setState(() => error = e.message);
+      final pin = code.text;
+      if ((!existing || pin.isNotEmpty) &&
+          !RegExp(r'^[0-9]{4,8}$').hasMatch(pin)) {
+        throw const FamilyError('Saisissez un code de 4 à 8 chiffres.');
+      }
+      if (pin != confirmation.text)
+        throw const FamilyError('Les deux codes sont différents.');
+      setState(() {
+        saving = true;
+        error = null;
+      });
+      final verifier = pin.isEmpty ? null : await widget.derive(pin);
+      if (!mounted) return;
+      // Validate before closing so a duplicate code never loses the other edits.
+      r.edited().editProfile(widget.id, label, selected, verifier: verifier);
+      Navigator.pop(context, (
+        name: label,
+        channels: selected,
+        verifier: verifier,
+      ));
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          error = e is FamilyError
+              ? e.message
+              : 'Impossible de préparer le code. Vérifiez la session parent.';
+          saving = false;
+        });
     }
   }
 
-  Widget deviceTile(String channel, String label) {
-    final group = widget.groupByChannel[channel];
-    final previous = widget.groups[group];
-    final checked = selected.contains(channel);
-    final subtitle = previous == null
-        ? 'Sans groupe'
-        : group == widget.groupId
-        ? (checked ? null : 'Sera retiré de ce groupe')
-        : checked
-        ? 'Sera retiré du groupe de $previous'
-        : 'Dans le groupe de $previous';
-    return CheckboxListTile(
-      contentPadding: EdgeInsets.zero,
-      controlAffinity: ListTileControlAffinity.leading,
-      value: checked,
-      title: Text(label),
-      subtitle: subtitle == null ? null : Text(subtitle),
-      onChanged: (value) => setState(() {
-        if (value == true) {
-          selected.add(channel);
-        } else {
-          selected.remove(channel);
-        }
-      }),
-    );
-  }
+  Widget pinField(TextEditingController field, String label) => TextField(
+    enabled: !saving,
+    controller: field,
+    obscureText: true,
+    enableSuggestions: false,
+    autocorrect: false,
+    enableIMEPersonalizedLearning: false,
+    keyboardType: TextInputType.number,
+    inputFormatters: [
+      FilteringTextInputFormatter.digitsOnly,
+      LengthLimitingTextInputFormatter(8),
+    ],
+    decoration: InputDecoration(
+      labelText: label,
+      prefixIcon: const Icon(Icons.pin_outlined),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
     insetPadding: const EdgeInsets.all(16),
-    title: Text(
-      widget.groupId == null ? 'Ajouter un enfant' : 'Prénom et appareils',
-    ),
+    title: Text(widget.id == null ? 'Créer un profil' : 'Modifier le profil'),
     content: SizedBox(
-      width: 400,
+      width: 430,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           TextField(
+            enabled: !saving,
             controller: name,
             textCapitalization: TextCapitalization.words,
-            decoration: InputDecoration(
-              labelText: 'Prénom de l’enfant',
-              errorText: error,
-              errorMaxLines: 3,
-            ),
-            onChanged: (_) {
-              if (error != null) setState(() => error = null);
-            },
-            onSubmitted: (_) => FocusScope.of(context).unfocus(),
+            decoration: const InputDecoration(labelText: 'Prénom de l’enfant'),
           ),
           space,
-          if (widget.groupId == null) ...[
-            const Text('Le planning démarre à 30 min par jour, modifiable après la création. Une connexion au relais est requise.'),
-            space,
-          ],
-          const Text(
-            'Les Android entièrement gérés de cet enfant installent automatiquement les applications Google Play compatibles des autres appareils du groupe. Les données restent sur chaque appareil.',
+          Text(
+            existing
+                ? 'Laissez les deux champs vides pour conserver le code sur tous les appareils.'
+                : 'Un seul code de 4 à 8 chiffres pour tous les Android gérés de cet enfant.',
           ),
-          if (widget.names.isEmpty) ...[
-            space,
-            const Text('Vous pourrez ajouter ses appareils plus tard.'),
+          const SizedBox(height: 8),
+          pinField(code, existing ? 'Nouveau code' : 'Code enfant'),
+          space,
+          pinField(confirmation, 'Confirmer le code'),
+          const SectionTitle('Appareils du profil'),
+          if (widget.device case final String device)
+            Text(device)
+          else if (r.devices.isEmpty)
+            const Text('Vous pourrez ajouter ses appareils plus tard.')
+          else ...[
+            const Text(
+              'Cochez tous les appareils utilisés par cet enfant. Un appareil peut être partagé.',
+            ),
+            for (final e in r.names.entries)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(e.value),
+                value: selected.contains(e.key),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (r.profilesFor(e.key).any((id) => id != widget.id))
+                      Text(
+                        'Aussi utilisé par ${r.profilesFor(e.key).where((id) => id != widget.id).map((id) => r.groups[id]).join(', ')}',
+                      ),
+                    if (r.platforms[e.key] == 'ios')
+                      const Text(
+                        'iPhone · Sans verrouillage ni installation automatique',
+                      ),
+                  ],
+                ),
+                onChanged: saving
+                    ? null
+                    : (v) => setState(() {
+                        if (v == true) {
+                          selected.add(e.key);
+                        } else {
+                          selected.remove(e.key);
+                        }
+                      }),
+              ),
           ],
-          for (final device in widget.names.entries)
-            deviceTile(device.key, device.value),
+          space,
+          if (widget.id == null)
+            const Text(
+              '30 minutes par jour par défaut. Choisissez ensuite les applications du profil.',
+            ),
+          const Text(
+            'Sur Android géré, les profils familiaux remplacent temporairement les profils locaux. Le dernier retrait rétablit le mode local.',
+          ),
+          if (error != null)
+            Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: saving ? null : () => Navigator.pop(context),
+        child: const Text('Annuler'),
+      ),
+      FilledButton(
+        onPressed: saving ? null : save,
+        child: Text(
+          saving
+              ? 'Enregistrement…'
+              : widget.id == null
+              ? 'Créer'
+              : 'Enregistrer',
+        ),
+      ),
+    ],
+  );
+}
+
+class DeviceProfilesDialog extends StatefulWidget {
+  const DeviceProfilesDialog({
+    super.key,
+    required this.roster,
+    required this.name,
+    this.channel,
+    this.number,
+  });
+  final FamilyRoster roster;
+  final String name;
+  final String? channel, number;
+  @override
+  State<DeviceProfilesDialog> createState() => _DeviceProfilesDialogState();
+}
+
+class _DeviceProfilesDialogState extends State<DeviceProfilesDialog> {
+  late final selected = <String>{
+    if (widget.channel != null) ...widget.roster.profilesFor(widget.channel!),
+  };
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: Text('Qui utilise « ${widget.name} » ?'),
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.number != null)
+            Text('Vérifiez le numéro ${widget.number} sur cet appareil.'),
+          const Text(
+            'Choisissez un ou plusieurs profils. Le code et les applications suivront chaque enfant.',
+          ),
+          for (final entry in widget.roster.groups.entries)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(entry.value),
+              value: selected.contains(entry.key),
+              subtitle: widget.roster.hasCode(entry.key)
+                  ? null
+                  : const Text(
+                      'Ancien profil · Définir un code dans Mes enfants avant le partage.',
+                    ),
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  selected.add(entry.key);
+                } else {
+                  selected.remove(entry.key);
+                }
+              }),
+            ),
+          if (widget.channel != null && selected.isEmpty)
+            const Text(
+              'Sans profil familial, cet appareil reprend ses réglages locaux.',
+            ),
+          TextButton.icon(
+            onPressed: () =>
+                Navigator.pop(context, (create: true, ids: selected)),
+            icon: const Icon(Icons.person_add_alt_1),
+            label: const Text('Créer un enfant'),
+          ),
         ],
       ),
     ),
@@ -584,8 +717,10 @@ class _FamilyGroupState extends State<_FamilyGroup> {
         child: const Text('Annuler'),
       ),
       FilledButton(
-        onPressed: submit,
-        child: Text(widget.groupId == null ? 'Créer' : 'Enregistrer'),
+        onPressed: widget.channel == null && selected.isEmpty
+            ? null
+            : () => Navigator.pop(context, (create: false, ids: selected)),
+        child: Text(widget.channel == null ? 'Associer' : 'Enregistrer'),
       ),
     ],
   );

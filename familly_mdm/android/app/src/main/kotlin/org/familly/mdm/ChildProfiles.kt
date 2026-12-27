@@ -16,14 +16,22 @@ internal class ChildProfile(
     val minutes: Int?,
     val verifier: String,
     val allowed: Set<String>,
+    val unrestricted: Boolean = false,
+    val planned: Boolean = false,
 ) {
+    val appPolicy get() = allowed.takeUnless { unrestricted }
     val prefix get() = "child.$id."
-    fun rules(defaults: TimeRules) = minutes?.let { defaults.copy(minutes = it) } ?: defaults
+    // A profile with a family schedule has one daily allowance on the relay.
+    // The tablet's local default must not impose another, shorter allowance.
+    fun rules(defaults: TimeRules) = if (planned) defaults.copy(minutes = 1440)
+        else minutes?.let { defaults.copy(minutes = it) } ?: defaults
     fun summary() = buildMap<String, Any> {
         put("id", id)
         put("allowed", allowed.toList())
         put("name", name)
         minutes?.let { put("minutes", it) }
+        if (unrestricted) put("unrestricted", true)
+        if (planned) put("planned", true)
     }
 }
 
@@ -61,6 +69,14 @@ internal class ChildProfiles(
             return profiles
         }
 
+        // The restricted grant parser accepts integer flags. Local JSON from
+        // earlier builds can also contain real booleans.
+        private fun JSONObject.flag(key: String) = when (opt(key)) {
+            null, false, 0 -> false
+            true, 1 -> true
+            else -> throw IllegalArgumentException("Indicateur de profil invalide.")
+        }
+
         private fun read(stored: JSONObject): ChildProfiles {
             val rows = stored.getJSONArray("children")
             require(rows.length() <= LIMIT)
@@ -70,7 +86,7 @@ internal class ChildProfiles(
                     ChildProfile(row.get("id") as String, row.get("name") as String, row.opt("minutes") as Int?,
                         row.get("verifier") as String, row.getJSONArray("allowed").let { apps ->
                             List(apps.length()) { apps.get(it) as String }.toSet()
-                        })
+                        }, row.flag("unrestricted"), row.flag("planned"))
                 }, stored.opt("error") as? String)
         }
     }
@@ -90,13 +106,11 @@ internal class ChildProfiles(
         })
     }
 
-    // Only the encrypted group copy carries the material needed for offline
-    // login. Never include a PIN, usage ledger, local error or admin credentials.
-    fun shared(): JSONObject = JSONObject().put("revision", revision)
+    // Local storage only. Device reports must use the public summary.
+    fun encode(): String = JSONObject(summary())
         .put("salt", Base64.getEncoder().encodeToString(salt))
         .put("children", JSONArray(children.map { JSONObject(it.summary()).put("verifier", it.verifier) }))
-
-    fun encode(): String = shared().put("error", error).toString()
+        .toString()
 
     // A random salt per list lets one derivation identify the profile without a name picker.
     fun identify(pin: String): ChildProfile? {
@@ -178,6 +192,7 @@ internal fun readProfiles(json: JSONObject, command: Boolean): Map<String, Any> 
         put("children", children)
         if (!command) {
             put("packages", packages)
+            if (json.opt("familyManaged") == true) put("familyManaged", true)
             if (json.opt("canResetTime") == true) put("canResetTime", true)
             if (json.has("error")) put("error", json.getString("error"))
         }

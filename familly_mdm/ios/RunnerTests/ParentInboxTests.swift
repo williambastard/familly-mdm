@@ -97,6 +97,23 @@ final class ParentInboxTests: XCTestCase {
     XCTAssertThrowsError(try inbox.profilesCommand(channel: channel, values: draft))
   }
 
+  func testFamilyProfileConfirmationSurvivesRestartAndCannotBeEditedLocally() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Tablette", code: code)
+    let revision = String(repeating: "b", count: 32)
+    let roster: [String: Any] = ["children": [], "revision": revision, "packages": [], "familyManaged": true]
+    let state: [String: Any] = ["protected": true, "profiles": roster,
+      "time": ["minutes": 25, "numbers": [], "level": 1, "bonus": 10, "repeat": false] as [String: Any]]
+    let token = try ParentInbox.seal(state, channel: channel, key: Data(0...15), purpose: "device-state")
+    XCTAssertTrue(try inbox.receiveDeviceState(token))
+    inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
+    let settings = try XCTUnwrap(inbox.children.first?["settings"] as? [String: Any])
+    let profiles = try XCTUnwrap(settings["profiles"] as? [String: Any])
+    XCTAssertEqual(profiles["revision"] as? String, revision)
+    XCTAssertEqual(profiles["familyManaged"] as? Bool, true)
+    XCTAssertThrowsError(try inbox.profilesCommand(channel: channel, values: profiles))
+  }
+
   func testFamilyImportIsAtomicAndPreservesHistoryUntilExplicitRemoval() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "École", code: code.uppercased())

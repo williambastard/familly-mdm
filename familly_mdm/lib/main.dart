@@ -940,6 +940,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final started = epoch;
     bool current() => active(started) && admin && parent == (device != null);
     final id = device?['channel'] as String?;
+    if (id!=null && roster?.devices.containsKey(id)==true) return assignProfiles(id);
     RowData? profiles;
     List<RowData> inventory;
     int minutes;
@@ -969,6 +970,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if (profiles == null) {
       notify('Profils indisponibles. Vérifiez la mise à jour et la synchronisation de l’Android géré.');
       return;
+    }
+    if(profiles['familyManaged']==true){
+      return notify('Gérez ces profils dans Mes enfants sur le téléphone parent.');
     }
     final revision = profiles['revision'] as String;
     if (!mounted) return;
@@ -1142,7 +1146,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             familyRefreshing ||
             roster?.version != version) {
           notify(
-            'Vérifiez la composition du groupe et réessayez après synchronisation.',
+            'Vérifiez les appareils de cet enfant et réessayez après synchronisation.',
           );
           return;
         }
@@ -2159,7 +2163,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           familyMissing
               ? familyError!.message
               : family!.pending.isEmpty
-              ? 'Afficher le code Famille et créer un groupe enfant.'
+              ? 'Afficher le code Famille et créer un profil enfant.'
               : 'Vérifiez les nouveaux téléphones.',
         ),
       if (parent && admin && familyLoaded && family == null)
@@ -2300,7 +2304,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   Widget pendingCard(List<RowData> batch) {
     final item = batch.first;
-    final child = roster?.groups[roster?.assignments[item['channel']]];
+    final child = roster?.childOf(item['channel'] as String);
     final peers = approvalPeers(batch);
     final title = peers.isNotEmpty
         ? "Demande sur ${batch.map((e) => e['child']).join(' · ')}\nAccord aussi pour ${peers.map((id) => roster!.names[id]).join(' · ')}"
@@ -2359,7 +2363,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                         if (roster != null)
                           Text(
                             roster!.childOf(child['channel'] as String) ??
-                                'Sans groupe',
+                                'Sans profil',
                             style: const TextStyle(
                               color: forest,
                               fontWeight: FontWeight.w700,
@@ -2408,9 +2412,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   title: const Text('Temps d’écran'),
                   subtitle: switch (_childSettings(child)) {
                     _
-                        when roster?.plans[roster
-                                ?.assignments[child['channel']]] !=
-                            null =>
+                        when roster?.profilesFor(child['channel'] as String).any(roster!.plans.containsKey) == true =>
                       Text(
                         'Planning commun de ${roster!.childOf(child['channel'] as String)} · Appels et réglages locaux',
                       ),
@@ -2438,20 +2440,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   'time': {'minutes': final int minutes},
                 } when child['managedPlay'] != true &&
                         profiles['canResetTime'] == true &&
+                        roster?.managedProfiles(child['channel'] as String)!=true &&
                         (rows(profiles['children']).isNotEmpty ||
                             roster?.plans[roster?.assignments[child['channel']]] == null))
                   resetTimeButton(profiles, minutes, device: child),
                 if (child['managedPlay'] != true &&
-                    (child['settings'] as RowData?)?['profiles'] != null)
+                    (roster?.devices.containsKey(child['channel'])==true ||
+                        (child['settings'] as RowData?)?['profiles'] != null))
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Profils enfants'),
-                    subtitle: Text(switch ((child['settings'] as RowData?)?['profiles']) {
-                      {'error': final String error} => 'Modification refusée. $error',
-                      {'children': final List profiles} when profiles.isNotEmpty =>
-                        rows(profiles).map((c) => c['name']).join(' · '),
-                      _ => 'Codes, temps et applications par enfant',
-                    }),
+                    subtitle: Text(profileStatus(roster, child)),
                     trailing: const Icon(Icons.group_outlined, color: forest),
                     onTap: () => manageProfiles(child),
                   ),
@@ -2510,7 +2509,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 DeviceApps(
                   key: ValueKey(('apps',child['channel'])),
                   apps: rows(child['apps']),
-                  allowed: roster?.allowed[roster?.assignments[child['channel']]],
+                  allowed: roster?.appsFor(child['channel'] as String),
                   onBlock: (app, blocked) => execute('setChildApp', {
                     'channel': child['channel'],
                     'packageName': app['packageName'],

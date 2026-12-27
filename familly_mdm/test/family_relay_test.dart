@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' as crypto;
+import 'package:familly_mdm/child_profiles.dart';
 import 'package:familly_mdm/family.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -53,6 +55,124 @@ void _expectNoParentAccess(FamilyAccount account) {
 }
 
 void main() {
+  test(
+    'Chaque Android ne reçoit que les profils qui lui sont associés',
+    () async {
+      final port = await _startRelay();
+      final api = FamilyApi(
+        'https://relay.example',
+        FamilyApi.generateCode(),
+        transport: (uri, auth, body) => familyHttp(
+          uri.replace(scheme: 'http', host: '127.0.0.1', port: port),
+          auth,
+          body,
+        ),
+      );
+      final route = Uri.parse('http://127.0.0.1:$port/v1/families/apps');
+      final phone = _phone['channel']!;
+      final tablet = _tablet['channel']!;
+      final leaCode = base64.encode(List.filled(32, 1));
+      final zoeCode = base64.encode(List.filled(32, 2));
+      var parent = await api.create('Parent', [
+        {..._phone, 'name': 'Téléphone'},
+        {..._tablet, 'platform': 'android', 'name': 'Tablette'},
+      ]);
+
+      // Read the same encrypted grants as each Android, using only its test
+      // pairing. An unrelated profile must not even appear in this directory.
+      Future<FamilyJson> read(int start, [String? id]) async {
+        final hmac = Hmac(sha256, List.generate(16, (i) => i + start));
+        Digest derive(String use) => hmac.convert(
+          utf8.encode('familly/apps/v1/$use${id == null ? '' : '/$id'}'),
+        );
+        final auth = derive('auth');
+        final member = sha256.convert(auth.bytes);
+        final result = await familyHttp(route, 'FamillyApps $auth', null);
+        final grant = result['grant'] as String;
+        final bytes = base64Url.decode(base64Url.normalize(grant));
+        final data = await crypto.AesGcm.with256bits().decrypt(
+          crypto.SecretBox.fromConcatenation(
+            bytes,
+            nonceLength: 12,
+            macLength: 16,
+          ),
+          secretKey: crypto.SecretKey(derive('grant').bytes),
+          aad: utf8.encode('familly/apps/v1/$member'),
+        );
+        return jsonDecode(utf8.decode(data)) as FamilyJson;
+      }
+
+      late String lea, zoe;
+      parent = await api.edit(parent, (r) {
+        lea = r.editProfile(null, 'Léa', {phone, tablet}, verifier: leaCode);
+        zoe = r.editProfile(null, 'Zoé', {tablet}, verifier: zoeCode);
+        r.allowed[lea] = {'org.example.draw'};
+      });
+      final first = (await read(0))['directory'];
+      final shared = (await read(16))['directory'];
+      final reported = {
+        'channel': phone,
+        'settings': {
+          'profiles': {'revision': first['revision'], 'familyManaged': true},
+        },
+      };
+      expect(
+        profileStatus(parent.roster, reported),
+        'Léa · Synchronisation confirmée',
+      );
+      expect(first['children'].single['planned'], 1);
+      expect(first['children'], hasLength(1));
+      expect(first['children'].single['id'], lea);
+      expect(first['children'].single['allowed'], ['org.example.draw']);
+      expect(jsonEncode(first), isNot(contains(zoeCode)));
+      expect(
+        (shared['children'] as List).map((c) => c['id']),
+        unorderedEquals([lea, zoe]),
+      );
+      expect((await read(0, lea))['key'], (await read(16, lea))['key']);
+      final missing = throwsA(
+        isA<FamilyError>().having((e) => e.status, 'HTTP', 404),
+      );
+      await expectLater(read(0, zoe), missing);
+
+      parent = await api.edit(FamilyAccount.read(parent.save()), (r) {
+        r.editProfile(lea, 'Lili', {phone, tablet});
+        r.allowed[lea] = {'org.example.game'};
+      });
+      expect(profileStatus(parent.roster, reported), contains('En attente'));
+      for (final device in [0, 16]) {
+        final updated = (await read(device))['directory'];
+        final child = (updated['children'] as List).singleWhere(
+          (c) => c['id'] == lea,
+        );
+        expect(child['name'], 'Lili');
+        expect(child['verifier'], leaCode);
+        expect(child['allowed'], ['org.example.game']);
+      }
+      parent = await api.edit(parent, (r) => r.assign(tablet, {zoe}));
+      final remaining = (await read(16))['directory'];
+      expect(remaining['children'].single['id'], zoe);
+      await expectLater(read(16, lea), missing);
+      final before = parent.roster!.profileRevision(phone);
+      parent = await api.edit(parent, (r) => r.removeGroup(zoe));
+      expect(parent.roster!.profileRevision(phone), before);
+      expect(parent.roster!.profileRevision(tablet), isNull);
+      expect(
+        profileStatus(parent.roster, {...reported, 'channel': tablet}),
+        contains('Retrait en attente'),
+      );
+      await expectLater(read(16, zoe), missing);
+      expect((await read(16))['directory']['children'], isEmpty);
+      parent = await api.edit(FamilyAccount.read(parent.save()), (r) {
+        r.editProfile(lea, 'Lila', {phone});
+      });
+      expect((await read(16))['directory']['children'], isEmpty);
+      await api.edit(parent, (r) => r.removeDevice(tablet));
+      await expectLater(read(16), missing);
+      expect((await read(0))['directory']['children'].single['id'], lea);
+    },
+  );
+
   test(
     'La tablette ajoutée plus tard reçoit le catalogue du téléphone',
     () async {
