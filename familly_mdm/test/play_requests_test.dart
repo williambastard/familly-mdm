@@ -127,12 +127,18 @@ Future<List<MethodCall>> _start(
         state['playShare'] = '';
         if (playResult != null) return playResult;
         state['requests'] = [_play];
+      case 'openApkCombo':
+        state['playShare'] = '';
+        state['apkCombo'] = _package;
+      case 'dismissPlay':
+        state['apkCombo'] = '';
       case 'unlock':
         state['admin'] = true;
       case 'respond':
         return 'message';
       case 'pick':
         state['playShare'] = '';
+        state['apkCombo'] = '';
         return true;
       case 'enablePush':
         state['pushEnabled'] = true;
@@ -356,6 +362,7 @@ void main() {
       'owner': false,
       'guarded': false,
     });
+    expect(find.textContaining('APKCombo'), findsNothing);
     await _tap(tester, 'Demander cette application');
     expect(calls, isEmpty);
     await _tap(tester, 'Demander');
@@ -363,15 +370,74 @@ void main() {
     expect(calls.first.arguments, {'link': _link, 'managedConsent': true});
   });
 
-  testWidgets('Une fiche peut servir à sélectionner un APK précis avant accord', (
-    tester,
-  ) async {
-    final calls = await _start(tester, {'playShare': _package});
-    await _tap(tester, 'Choisir son APK pour l’installation automatique');
-    expect(calls.map((c) => c.method), ['pick', 'sync']);
-    expect(calls.first.arguments, {'packageName': _package});
-    expect(find.text('Demander cette application'), findsNothing);
+  for (final shared in [true, false]) {
+    testWidgets('APKCombo attend la sélection du fichier (partage = $shared)', (
+      tester,
+    ) async {
+      final calls = await _start(tester, {if (shared) 'playShare': _package});
+      await _tap(tester, 'Préparer un APK avec APKCombo');
+      expect(calls, isEmpty);
+      if (!shared) await tester.enterText(find.byType(TextField), _link);
+      await _tap(tester, 'Copier le lien et ouvrir APKCombo');
+      expect(calls.single.method, 'openApkCombo');
+      expect(calls.single.arguments, {'link': _link});
+      expect(find.text('Demander cette application'), findsNothing);
+      await _tap(tester, 'Choisir l’APK téléchargé');
+      expect(calls.map((c) => c.method), ['openApkCombo', 'pick', 'sync']);
+      expect(calls[1].arguments, {'packageName': _package, 'apkCombo': true});
+    });
+  }
+
+  testWidgets('Fermer APKCombo ne crée pas de demande', (tester) async {
+    final calls = await _start(tester, {'apkCombo': _package});
+    await _tap(tester, 'Annuler');
+    expect(calls.single.method, 'dismissPlay');
+    expect(find.text('Choisir l’APK téléchargé'), findsNothing);
   });
+
+  testWidgets(
+    'Le parent voit le certificat et autorise uniquement le fichier APKCombo',
+    (tester) async {
+      final calls = await _start(tester, {
+        'parent': true,
+        'owner': false,
+        'admin': true,
+        'requests': [
+          {
+            ..._play,
+            'source': null,
+            'apkOrigin': 'apkcombo',
+            'size': 2048,
+            'version': '2.0',
+            'sha256': '1' * 64,
+            'signerSha256': '2' * 64,
+          },
+        ],
+      });
+      expect(find.textContaining('Import via APKCombo'), findsOneWidget);
+      await _tap(tester, 'Autoriser');
+      expect(find.textContaining('2' * 64), findsOneWidget);
+      expect(find.textContaining('Sauvegarder et installer'), findsNothing);
+      await _tap(tester, 'Autoriser');
+      expect(calls.last.method, 'respond');
+      expect(calls.last.arguments, {
+        'channel': _childChannel,
+        'id': _play['id'],
+        'approve': true,
+      });
+    },
+  );
+
+  testWidgets(
+    'Une fiche peut servir à sélectionner un APK précis avant accord',
+    (tester) async {
+      final calls = await _start(tester, {'playShare': _package});
+      await _tap(tester, 'Choisir son APK pour l’installation automatique');
+      expect(calls.map((c) => c.method), ['pick', 'sync']);
+      expect(calls.first.arguments, {'packageName': _package});
+      expect(find.text('Demander cette application'), findsNothing);
+    },
+  );
 
   testWidgets('La surveillance du Play Store exige un accord explicite', (
     tester,

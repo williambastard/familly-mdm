@@ -653,6 +653,7 @@ class MainActivity : FlutterActivity() {
             "parentOnly" to BuildConfig.PARENT_ONLY,
             "playClicks" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.enabled(this)),
             "playConsent" to (!BuildConfig.PARENT_ONLY && admin && policy.owner && PlayAttemptService.consented(this)),
+            "apkComboDownloads" to (!parent && policy.owner && !managedPlay && ApkComboRequests.enabled(this)),
             "managedPlay" to managedPlay,
             "fdroid" to if (!admin && !parent && policy.owner) FdroidRequests.snapshot() else emptyMap(),
             "playShare" to if (!admin && (policy.guarded || managedPlay)) sharedPackage else "",
@@ -777,7 +778,11 @@ class MainActivity : FlutterActivity() {
                         sharedPackage = ""
                         return "preparing"
                     }
-                    queue.submitPlay(name, target)
+                    val combo = !managed && ApkComboRequests.enabled(this)
+                    check(!combo || call.argument<Boolean>("apkCombo") == true) {
+                        "Actualise la demande pour confirmer la source du téléchargement."
+                    }
+                    queue.submitPlay(name, target, apkCombo = combo)
                     FdroidRequests.dismiss(name)
                     sharedPackage = ""
                     PlaySyncJob.refresh(applicationContext)
@@ -920,6 +925,10 @@ class MainActivity : FlutterActivity() {
                     "Cette demande doit être traitée sur le téléphone du parent."
                 }
                 installer.decide(id, bool("approve"))
+            }
+            "apkComboDownloads" -> {
+                check(policy.owner && !ManagedPlay.enabled(this) && (policy.guarded || !bool("active")))
+                ApkComboRequests.enable(applicationContext, bool("active"))
             }
             "autoUpdates" -> {
                 policy.setAutomaticUpdates(policy.automaticUpdates.next(bool("allowed")))

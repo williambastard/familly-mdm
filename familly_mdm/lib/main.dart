@@ -955,11 +955,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
     final play = item['source'] == 'play';
     final appStore = item['source'] == 'appstore';
-    final managedPeers = {
+    final managedChannels = {
       for (final device in children)
-        if (peers.contains(device['channel']) && device['managedPlay'] == true)
-          device['channel'],
+        if (device['managedPlay'] == true) device['channel'] as String,
     };
+    final managedPeers = peers.where(managedChannels.contains).toSet();
     final managed =
         batch.where(managedPlayRequest).length + managedPeers.length;
     final sourceChannel = item['channel'] as String?;
@@ -970,6 +970,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         sourceChannel != null &&
         !appStore &&
         managed == 0 &&
+        // A pending request may predate the device's Managed Play enrollment.
+        !batch.any((r) => managedChannels.contains(r['channel'])) &&
         archiveRequest(item) &&
         item['platform'] != 'ios';
     final others = <String, String>{
@@ -991,8 +993,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             : 'Autoriser cette version ?',
         devices +
             (managed > 0 && approve
-                ? "${item['packageName']}\n\nLe relais recevra l’identifiant de l’application et demandera immédiatement son installation à Google. L’enfant ne pourra pas la désinstaller tant que cette règle restera active."
+                ? "${item['packageName']}\n\nLe relais transmettra l’identifiant de l’application à Google. Sur les appareils inscrits, Managed Google Play téléchargera et installera l’application automatiquement. Aucun APK ne transitera par le relais. L’enfant ne pourra pas désinstaller l’application tant que la règle restera active."
                       "${managed < targets.length ? '\n\nSur les autres appareils, l’enfant pourra ouvrir la fiche et toucher « Installer » dans Google Play.' : ''}"
+                : apkComboRequest(item) && approve
+                ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nCe fichier a été sélectionné après ouverture d’APKCombo, un site tiers. Vérifiez l’empreinte du certificat auprès de l’éditeur. Votre accord lance l’installation de ce fichier sur le téléphone.\n\nCertificat SHA-256\n${item['signerSha256']}"
                 : fdroidRequest(item) && approve
                 ? "${item['label']}  ·  ${item['version']}\n${item['packageName']}\n\nL’appareil a vérifié et préparé l’APK de F-Droid. Cette version peut différer de celle de Google Play. Votre accord lance automatiquement l’installation de ce fichier."
                 : appStore
@@ -1545,6 +1549,69 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> openApkCombo([String? name]) async {
+    final started = epoch;
+    final values = await prompt(
+      Prompt(
+        'Préparer un APK avec APKCombo',
+        '${name ?? 'Colle le lien Google Play d’une application gratuite.'}\n\n'
+            'Familly copiera le lien de la fiche. Colle-le sur APKCombo, un site tiers, puis génère le lien de téléchargement. Aucun compte Google n’est nécessaire.\n\n'
+            'Choisis un APK complet de 200 Mio maximum. Reviens ici pour le faire vérifier par ton parent.',
+        name == null ? const ['Lien de la fiche Google Play'] : const [],
+        allowPaste: true,
+        action: 'Copier le lien et ouvrir APKCombo',
+      ),
+    );
+    if (values == null ||
+        !active(started) ||
+        !childHome ||
+        !guarded ||
+        managedPlay ||
+        timedOut) {
+      return;
+    }
+    await execute('openApkCombo', {
+      'link': name == null
+          ? values.first
+          : 'https://play.google.com/store/apps/details?id=$name',
+    });
+  }
+
+  Widget apkComboImport(String name) => Panel(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Import via APKCombo',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          Text(name),
+          space,
+          const Text(
+            'Choisis le fichier .apk dans Téléchargements. Les fichiers XAPK et les APK fractionnés sont incompatibles. Ton parent devra approuver ce fichier avant son installation.',
+          ),
+          space,
+          FilledButton.icon(
+            onPressed: () =>
+                execute('pick', {'packageName': name, 'apkCombo': true}),
+            icon: const Icon(Icons.file_open_rounded),
+            label: const Text('Choisir l’APK téléchargé'),
+          ),
+          TextButton(
+            onPressed: () => openApkCombo(name),
+            child: const Text('Rouvrir APKCombo'),
+          ),
+          TextButton(
+            onPressed: () => execute('dismissPlay'),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    ),
+  );
+
   Future<void> submitPlay(String link, {bool fdroid = false}) async {
     final managed = managedPlay;
     if (managed) {
@@ -2068,7 +2135,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             when guarded)
           fdroidProgress(name, phase),
         if (guarded || managedPlay) ...[
-          if (state?['playShare'] case final String name when name.isNotEmpty)
+          if (state?['apkCombo'] case final String name
+              when name.isNotEmpty && !managedPlay)
+            apkComboImport(name)
+          else if (state?['playShare'] case final String name
+              when name.isNotEmpty)
             Panel(
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -2100,6 +2171,11 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       ),
                     if (!managedPlay)
                       TextButton(
+                        onPressed: () => openApkCombo(name),
+                        child: const Text('Préparer un APK avec APKCombo'),
+                      ),
+                    if (!managedPlay)
+                      TextButton(
                         onPressed: () => submitPlay(
                           'https://play.google.com/store/apps/details?id=$name',
                           fdroid: true,
@@ -2114,7 +2190,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ),
               ),
             )
-          else
+          else ...[
             KidTile(
               title: 'Demander sur Google Play',
               icon: Icons.shop_rounded,
@@ -2122,8 +2198,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               onTap: requestPlay,
               detail: 'Partage la fiche ou colle son lien.',
             ),
+            if (!managedPlay)
+              TextButton(
+                onPressed: () => openApkCombo(),
+                child: const Text('Préparer un APK avec APKCombo'),
+              ),
+          ],
         ],
-        if (!managedPlay)
+        if (!managedPlay && (state?['apkCombo'] ?? '') == '')
           KidTile(
             title: 'Demander une application',
             icon: Icons.extension_rounded,

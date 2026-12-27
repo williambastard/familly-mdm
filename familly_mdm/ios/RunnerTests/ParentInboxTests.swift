@@ -18,6 +18,28 @@ final class ParentInboxTests: XCTestCase {
   private let id = "00f3c78f-b10b-4073-8dbd-90b3423f7f2c"
   private let token = androidRequestFixture
 
+  func testApkComboRequiresASeparateFileApprovalWithoutArchive() throws {
+    var inbox = ParentInbox()
+    try inbox.addChild(name: "Téléphone", code: code)
+    let request: [String: Any] = [
+      "id": id, "packageName": "org.example.game", "label": "Jeu", "version": "1",
+      "sha256": String(repeating: "1", count: 64), "signerSha256": String(repeating: "2", count: 64),
+      "apkOrigin": "apkcombo", "createdAt": 1_800_000_000_000, "size": 20, "status": "pending"
+    ]
+    func message(_ body: [String: Any]) throws -> String {
+      try ParentInbox.seal(body, channel: channel, key: Data(0...15), purpose: "request")
+    }
+    XCTAssertThrowsError(try inbox.receive(message(request.merging(["source": "play"]) { _, v in v })))
+    try inbox.receive(message(request))
+    XCTAssertEqual(inbox.requests.first?["apkOrigin"] as? String, "apkcombo")
+    XCTAssertThrowsError(try inbox.respond(channel: channel, id: id, approve: true,
+                                         archiveKey: String(repeating: "a", count: 64)))
+    let answer = try inbox.respond(channel: channel, id: id, approve: true)
+    let body = try ParentInbox.open(answer, channel: channel, key: Data(0...15), purpose: "answer")
+    XCTAssertEqual(body["sha256"] as? String, request["sha256"] as? String)
+    XCTAssertNil(body["archiveKey"])
+  }
+
   func testFamilyImportIsAtomicAndPreservesHistoryUntilExplicitRemoval() throws {
     var inbox = ParentInbox()
     try inbox.addChild(name: "École", code: code.uppercased())

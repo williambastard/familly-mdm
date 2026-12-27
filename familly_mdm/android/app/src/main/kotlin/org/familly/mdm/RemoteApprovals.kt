@@ -340,7 +340,12 @@ internal class RemoteApprovals(private val context: Context) {
         val link = peer(channel)
         val managed = approve && link.managedPackage(row) != null
         if (managed) requireManagedPlaySession(channel)
-        if (archiveKey != null) check(relay.configured && !prefs.getBoolean("ios:$channel", false))
+        if (archiveKey != null) {
+            check(relay.configured && !prefs.getBoolean("ios:$channel", false) &&
+                !prefs.contains("managedTarget:$channel")) {
+                "La sauvegarde n’est plus disponible pour cet appareil. Actualisez les demandes."
+            }
+        }
         val answer = link.answer(row, approve, archiveKey = archiveKey)
         row.put("status", if (approve) "approved" else "denied")
             .put(if (managed) "managedAnswer" else "answer", answer)
@@ -360,7 +365,8 @@ internal class RemoteApprovals(private val context: Context) {
         if (managed) requireManagedPlaySession(channel)
         val ios = prefs.getBoolean("ios:$channel", false)
         if (archiveKey != null) {
-            check(!managed && !ios && original.opt("status") == "approved" && original.optBoolean("sent") &&
+            check(!managed && !ios && !prefs.contains("managedTarget:$from") &&
+                original.opt("status") == "approved" && original.optBoolean("sent") &&
                 !original.has("groupStore"))
             val grant = peer(from).archiveGrant(original.getString("answer"))
             check(grant.getString("id") == id && grant.getString("archiveKey") == archiveKey &&

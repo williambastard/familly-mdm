@@ -20,14 +20,19 @@ import java.util.zip.ZipFile
 class ApkQueue(private val context: Context) {
     private val store = ApkStore(File(context.noBackupFilesDir, "requests"))
 
-    fun submit(uri: Uri, expectedPackage: String? = null): String {
+    fun submit(uri: Uri, expectedPackage: String? = null, apkCombo: Boolean = false,
+               stillAllowed: () -> Boolean = { true }): String {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Sélectionnez un fichier APK." }
+        if (apkCombo) require(!expectedPackage.isNullOrEmpty() && stillAllowed()) { "Demande interrompue." }
         try {
             return store.submit({
                 checkNotNull(context.contentResolver.openInputStream(uri)) {
                     "Impossible d’ouvrir ce fichier."
                 }
-            }, expectedPackage) { inspect(it) }
+            }, expectedPackage, stillAllowed) { file, _ ->
+                if (apkCombo) inspect(file, apkCombo = true) + ("apkOrigin" to "apkcombo")
+                else inspect(file)
+            }
         } catch (e: IOException) {
             throw IllegalStateException("Import impossible. Vérifiez le fichier et l’espace disponible.", e)
         } catch (e: SecurityException) {
@@ -45,7 +50,7 @@ class ApkQueue(private val context: Context) {
         }
 
     @Suppress("DEPRECATION")
-    private fun inspect(file: File, release: FdroidRelease? = null): Map<String, String> {
+    private fun inspect(file: File, release: FdroidRelease? = null, apkCombo: Boolean = false): Map<String, String> {
         val manager = context.packageManager
         val info = requireNotNull(
             manager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -64,8 +69,12 @@ class ApkQueue(private val context: Context) {
                 signers?.size == 1 && signerSha256 == release.signer) {
                 "Le paquet, la version ou le certificat de l’APK ne correspond pas au catalogue F-Droid."
             }
-            require(app.minSdkVersion <= Build.VERSION.SDK_INT && app.flags and ApplicationInfo.FLAG_TEST_ONLY == 0 &&
-                supportsDeviceAbi(file)) { "Cette version F-Droid est incompatible avec ce téléphone." }
+        }
+        if (release != null || apkCombo) {
+            require(signers?.size == 1 && app.minSdkVersion <= Build.VERSION.SDK_INT &&
+                app.flags and ApplicationInfo.FLAG_TEST_ONLY == 0 && supportsDeviceAbi(file)) {
+                "Cette version est incompatible avec ce téléphone."
+            }
         }
         app.sourceDir = file.path
         app.publicSourceDir = file.path

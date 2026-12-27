@@ -378,6 +378,8 @@ internal object ArchiveSync {
             }
             p.edit().putLong("next:$id", now + delay).apply()
             message(context, id, if (groupStore.isNotEmpty()) "En attente de la sauvegarde du premier appareil."
+                else if (row["source"] == "play" && local == null)
+                    "Aucune sauvegarde disponible. Pour la première installation, touche « Installer » dans l’historique."
                 else "La sauvegarde commencera après l’installation.")
             return
         }

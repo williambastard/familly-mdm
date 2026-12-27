@@ -10,6 +10,9 @@ bool managedPlayRequest(RowData item) =>
 bool fdroidRequest(RowData item) =>
     item['source'] == null && item['apkOrigin'] == 'fdroid';
 
+bool apkComboRequest(RowData item) =>
+    item['source'] == null && item['apkOrigin'] == 'apkcombo';
+
 // Older Android entries retain their original status when the grant is revoked.
 Object? requestStatus(RowData item) =>
     item['withdrawn'] == 'true' || item['withdrawn'] == true
@@ -334,6 +337,11 @@ class AppRequest extends StatelessWidget {
                       'update' => 'Installer la mise à jour',
                       _ => 'Installer',
                     }),
+                  ),
+                if (apkComboRequest(item))
+                  const Text(
+                    'Import via APKCombo · éditeur à vérifier',
+                    style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 if (fdroidRequest(item))
                   Text(

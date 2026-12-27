@@ -55,6 +55,16 @@ class GroupListingTest {
         assertTrue(store.verifiedFile(store.list().last()["id"] as String).exists())
     }
 
+    @Test fun managedPlayNeverGrantsApkArchiveAccess() {
+        val listing = GroupListing.fromApproval(original, false, "a".repeat(64))
+        val direct = JSONObject(listing.row())
+        val key = "b".repeat(64)
+        assertThrows(IllegalArgumentException::class.java) {
+            tablet.answer(direct, true, archiveKey = key)
+        }
+        assertThrows(IllegalArgumentException::class.java) { tablet.groupAnswer(listing, key) }
+    }
+
     @Test fun managedApprovalIsBoundToTheTabletsPolicyAndRequiresADistinctProof() {
         val target = "a".repeat(64)
         val listing = GroupListing.fromApproval(original, false, target)

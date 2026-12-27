@@ -12,6 +12,13 @@ internal object PlayStore {
     fun validPackage(value: String) = value.length in 3..255 &&
         value != "org.familly.mdm" && packagePattern.matches(value)
 
+    fun eligibleForApkCombo(name: String) = FamilyLink.validManagedPackage(name) &&
+        name !in GoogleSupervision.packages && name != GoogleSupervision.SERVICES && name != "org.familly.mdm.parent"
+
+    // A download authorization can neither open Play nor approve a specific APK.
+    fun downloadDigest(name: String) = MessageDigest.getInstance("SHA-256")
+        .digest("apkcombo:$name".toByteArray()).joinToString("") { "%02x".format(it) }
+
     fun packageFromLink(text: String): String? {
         if (text.length !in 1..4096) return null
         val url = text.trim().split(Regex("\\s+")).singleOrNull {

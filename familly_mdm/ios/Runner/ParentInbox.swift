@@ -133,7 +133,7 @@ struct ParentInbox: Codable {
       func digest(_ value: String) -> Bool {
         value.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
       }
-      return valid && hasDecisionID && delivery == nil && source != "appstore" &&
+      return valid && hasDecisionID && delivery == nil && source != "appstore" && apkOrigin != "apkcombo" &&
         ParentInbox.playListing(packageName) != nil && digest(key) && digest(sha256) &&
         (source == "play" || digest(signerSha256)) &&
         !["com.android.vending", "com.google.android.apps.work.clouddpc",
@@ -145,7 +145,7 @@ struct ParentInbox: Codable {
       func digest(_ text: String) -> Bool {
         text.utf8.count == 64 && text.allSatisfy { $0.isASCII && $0.isHexDigit }
       }
-      guard apkOrigin == nil || (apkOrigin == "fdroid" && source == nil && delivery == nil),
+      guard apkOrigin == nil || ((apkOrigin == "fdroid" || apkOrigin == "apkcombo") && source == nil && delivery == nil),
         (delivery == nil) == (managedTarget == nil),
         status == "pending", UUID(uuidString: id)?.uuidString.lowercased() == id,
         (0...8_640_000_000_000_000).contains(createdAt), !label.isEmpty else { return false }

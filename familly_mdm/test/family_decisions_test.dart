@@ -46,6 +46,8 @@ void main() {
     bool conflict = false,
     bool onlyPhone = false,
     bool managedTablet = false,
+    bool managedPhone = false,
+    bool managedRequest = false,
   }) async {
     responses = [];
     api = FamilyApi(
@@ -68,6 +70,7 @@ void main() {
           'id': '12345678-1000-4321-8000-01234567890$index',
           'label': 'Agenda',
           'source': 'play',
+          if (managedRequest) 'delivery': 'managed-play',
           'packageName': 'org.example.agenda',
           'sha256': sha256
               .convert(utf8.encode('play:org.example.agenda'))
@@ -93,7 +96,7 @@ void main() {
             'familySupported': true,
             'children': unlocked
                 ? [
-                    _phones.first,
+                    {..._phones.first, 'managedPlay': managedPhone},
                     {..._phones.last, 'managedPlay': managedTablet},
                   ]
                 : [],
@@ -166,9 +169,20 @@ void main() {
         );
         await tap(tester, 'Autoriser');
         expect(find.textContaining('Téléphone · Tablette'), findsOneWidget);
+        expect(
+          find.textContaining('Sauvegarder et installer'),
+          managed ? findsNothing : findsOneWidget,
+        );
+        if (managed) {
+          expect(
+            find.textContaining('Sur les autres appareils'),
+            findsOneWidget,
+          );
+        }
         expect(responses, isEmpty);
         await tap(tester, 'Autoriser sur 2 appareils');
         expect(responses.map((c) => c.method), ['respond', 'shareApproval']);
+        expect(responses.first.arguments.containsKey('archiveKey'), isFalse);
         expect(responses.last.arguments, {
           'channel': _phones.last['channel'],
           'from': _phones.first['channel'],
@@ -179,6 +193,36 @@ void main() {
       },
     );
   }
+
+  testWidgets('Les demandes Managed Google Play ne partagent aucun APK', (
+    tester,
+  ) async {
+    await start(
+      tester,
+      managedPhone: true,
+      managedTablet: true,
+      managedRequest: true,
+    );
+    await tap(tester, 'Autoriser');
+    expect(find.textContaining('Sauvegarder et installer'), findsNothing);
+    expect(find.textContaining('Aucun APK'), findsOneWidget);
+    expect(find.textContaining('Sur les autres appareils'), findsNothing);
+    await tap(tester, 'Autoriser sur 2 appareils');
+    expect(responses.map((c) => c.method), ['respond', 'respond']);
+    for (final response in responses) {
+      expect(response.arguments.containsKey('archiveKey'), isFalse);
+    }
+  });
+
+  testWidgets(
+    'Une ancienne demande ne propose plus la sauvegarde après inscription',
+    (tester) async {
+      await start(tester, managedPhone: true);
+      await tap(tester, 'Autoriser');
+      expect(find.textContaining('Sauvegarder et installer'), findsNothing);
+      expect(responses, isEmpty);
+    },
+  );
 
   testWidgets('Un refus concerne uniquement la demande réelle', (tester) async {
     await start(tester, onlyPhone: true);

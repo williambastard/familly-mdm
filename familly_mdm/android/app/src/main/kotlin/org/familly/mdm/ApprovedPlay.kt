@@ -32,6 +32,12 @@ internal object ApprovedPlay {
         MainActivity.worker.execute {
             if (waiting != id) return@execute
             runCatching {
+                // This worker runs after the encrypted archive grant has been registered.
+                // Keep Play closed even when the first copy is still being transferred.
+                if (ArchiveSync.status(app, id) != null) {
+                    waiting = null
+                    return@execute
+                }
                 if (!ready(app)) return@execute
                 waiting = null
                 open(app, id)

@@ -33,6 +33,20 @@ Map<Object?, Object?> _request(
 
 void main() {
   test(
+    'Un fichier APKCombo est distinct des autres sources et reste local',
+    () {
+      final imported = _request(_a, source: 'apk')..['apkOrigin'] = 'apkcombo';
+      final other = _request(_b, source: 'apk');
+      expect(archiveRequest(imported), isFalse);
+      for (final origin in [null, 'fdroid', 'unknown']) {
+        final row = {...other, 'apkOrigin': origin};
+        expect(groupRequests([imported, row], _groups, _android), hasLength(2));
+        expect(archiveRequest(row, matching: imported), isFalse);
+      }
+    },
+  );
+
+  test(
     'extends a single verified listing only within one group and one platform',
     () {
       final first = _request(_a);
