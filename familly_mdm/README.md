@@ -39,28 +39,28 @@ Pour utiliser le verrouillage du téléphone, ouvrez d’abord l’espace parent
 
 Toute personne pouvant déverrouiller ce téléphone pourra alors ouvrir l’espace parent. Réservez cette option à votre téléphone personnel. Un changement de mot de passe administrateur ou le passage en mode Enfant désactive cette option. Sur un appareil en mode Enfant, l’administration reste protégée par le mot de passe du parent.
 
-## Code Famille et groupes enfants
+## Code Famille et profils enfants
 
 Mettez à jour le relais et tous les téléphones. Utilisez la même adresse HTTPS partout. Le mot de passe administrateur de chaque appareil reste local et doit être choisi par un parent.
 
 1. Sur le premier téléphone, choisissez **Parent**, définissez le mot de passe et touchez **Créer un code Famille**. Si le parent est déjà configuré sans famille, ouvrez **Téléphones → Créer un code Famille**. Nommez le téléphone. Pour un code précis, touchez **Choisir un code Famille personnalisé** et saisissez ses 20 caractères ; sinon laissez ce champ fermé pour en générer un. Le QR code et le code apparaissent ensemble. Chaque parent validé peut les retrouver avec l’icône QR en haut de l’écran ou dans **Téléphones → Code Famille**, y compris après une mise à jour.
 2. Sur un autre téléphone parent, choisissez **J’ai déjà un code**. Sur un téléphone enfant, choisissez **Continuer vers le code Famille**. Pour un appareil déjà configuré, utilisez **Réglages → Ma famille → Rejoindre une famille**. Nommez l’appareil, touchez **Scanner le QR code** et cadrez le code Famille du parent. Sans caméra, saisissez les 20 caractères avec ou sans tirets. Vérifiez l’adresse du relais puis touchez **Rejoindre** pour envoyer la demande.
-3. Depuis un parent déjà associé, ouvrez **Téléphones**. Comparez le numéro de vérification avec celui du nouvel appareil. Un nouveau parent a accès à tous les appareils de la famille et peut approuver d’autres parents. Acceptez uniquement une personne de confiance. Pour un appareil enfant, choisissez le groupe existant ou créez-le avec son prénom ; l’appareil termine ensuite sa configuration. Laissez les deux espaces parent ouverts pour la synchronisation. Les demandes d’association et les réponses expirent après sept jours.
-4. Dans **Téléphones → Groupes enfants**, touchez un prénom pour modifier les appareils du groupe. Chaque appareil appartient au plus à un groupe. Supprimer un groupe conserve les associations. La famille accepte jusqu’à dix appareils enfants. Les appareils encore locaux d’un second parent peuvent être ajoutés avec **Partager les appareils locaux avec la famille**.
+3. Depuis un parent déjà associé, ouvrez **Téléphones**. Comparez le numéro de vérification avec celui du nouvel appareil. Un nouveau parent a accès à tous les appareils de la famille et peut approuver d’autres parents. Acceptez uniquement une personne de confiance. Pour un appareil enfant, cochez les profils qui pourront l’utiliser ou créez un profil. L’appareil termine ensuite sa configuration. Laissez les deux espaces parent ouverts pour la synchronisation. Les demandes d’association et les réponses expirent après sept jours.
+4. Dans **Demandes → Mes enfants**, modifiez les appareils de chaque profil. Une tablette peut être partagée entre plusieurs enfants, chacun avec son propre code. Supprimer un profil conserve les associations des appareils avec la famille. La famille accepte jusqu’à dix appareils enfants. Les appareils encore locaux d’un second parent peuvent être ajoutés avec **Partager les appareils locaux avec la famille**.
 
 Le QR code Famille contient uniquement le code d’invitation. Il est distinct du QR d’inscription Android et du QR d’association individuelle. Si le message **Famille introuvable** apparaît, scannez à nouveau le code depuis **Téléphones → Code Famille** sur un parent validé. Comparez l’adresse du relais affichée sur les deux appareils et corrigez-la au besoin dans **Options avancées**.
 
-Si un parent déjà validé voit **Ancien code Famille**, actualisez la famille. Si le relais a perdu sa copie, utilisez **Téléphones → Restaurer le code Famille** sur le téléphone parent le plus à jour. Confirmez la restauration. Le même code, les clés des parents, les appareils et les groupes sont conservés. Les demandes d’association encore en attente devront être renvoyées. Une famille déjà présente sur le relais ne peut pas être écrasée. Si aucun parent ne dispose d’une copie locale complète, la création d’un nouveau code reste possible et les autres parents doivent alors demander une nouvelle validation.
+Si un parent déjà validé voit **Ancien code Famille**, actualisez la famille. Si le relais a perdu sa copie, utilisez **Téléphones → Restaurer le code Famille** sur le téléphone parent le plus à jour. Confirmez la restauration. Le même code, les clés des parents, les appareils et les profils sont conservés. Les demandes d’association encore en attente devront être renvoyées. Une famille déjà présente sur le relais ne peut pas être écrasée. Si aucun parent ne dispose d’une copie locale complète, la création d’un nouveau code reste possible et les autres parents doivent alors demander une nouvelle validation.
 
-Dans **Demandes**, vérifiez les noms des appareils avant de confirmer. Une modification du groupe pendant la confirmation annule l’envoi. **Refuser** clôt uniquement les demandes en attente.
+Dans **Demandes**, vérifiez les noms des appareils avant de confirmer. Une modification des profils pendant la confirmation annule l’envoi. **Refuser** clôt uniquement les demandes en attente.
 
-- Un accord Google Play concerne la même application sur tous les Android associés au même enfant, y compris ceux qui n’ont pas envoyé de demande. Sans groupe, il concerne uniquement l’appareil demandeur. Un accord donné localement reste local. Une fois installée, l’application peut être copiée sur les autres Android entièrement gérés du groupe.
+- Un accord Google Play peut inclure les autres Android associés exclusivement au même enfant. Pour une demande venant d’une tablette partagée, l’accord reste limité à cette tablette. Utilisez **Installer à distance** depuis la fiche de l’enfant pour inclure ses appareils partagés. Un accord donné localement reste local.
 - Sur [Managed Google Play](docs/managed-google-play.md), chaque appareil a sa propre règle. Mettez le relais à jour avant les applications pour que les autorisations manuelles soient reconnues.
-- Une demande App Store ne concerne que les appareils iOS du groupe. Le téléchargement reste manuel.
+- Une demande App Store ne concerne que les appareils iOS associés exclusivement au même enfant. Le téléchargement reste manuel.
 
 Mettez à jour le parent, chaque appareil enfant et le relais. Les appareils synchronisent l’accord pendant sept jours. Chaque nouvelle demande nécessite un nouvel accord. Si deux parents répondent en même temps, la première réponse reçue par le relais pour chaque demande est conservée. Vérifiez l’historique si un appareil signale un conflit.
 
-L’association utilise un registre chiffré. Le code Famille permet de présenter une demande. Seule la validation d’un parent existant transmet les clés parentales à un autre parent. Révoquer le code d’association depuis les réglages de l’appareil enfant invalide son ancienne clé. Retirez aussi l’appareil dans **Téléphones** pour mettre à jour le groupe sur tous les parents.
+L’association utilise un registre chiffré. Le code Famille permet de présenter une demande. Seule la validation d’un parent existant transmet les clés parentales à un autre parent. Révoquer le code d’association depuis les réglages de l’appareil enfant invalide son ancienne clé. Retirez aussi l’appareil dans **Téléphones** pour mettre à jour les profils sur tous les appareils parents.
 
 ### Le téléphone du parent affiche « Demander une application »
 
@@ -78,7 +78,7 @@ Sur un Mac, ouvrez la [rubrique iPhone](https://mdm.corevault.fr/#iphone). Deux 
 - **Projet ZIP** — Décompressez l’archive et ouvrez un terminal dans `familly-mdm-main/familly_mdm`. Sur un Mac avec Flutter et Xcode, lancez `flutter pub get` puis `open ios/Runner.xcworkspace`. Dans **Runner → Signing & Capabilities**, sélectionnez votre équipe Apple et un identifiant d’application disponible pour votre équipe. Sélectionnez l’iPhone jumelé puis lancez `flutter run --release -d <identifiant>` avec son identifiant fourni par `flutter devices`. Suivez [le guide Flutter pour iOS](https://docs.flutter.dev/platform-integration/ios/setup) si l’iPhone demande une autorisation.
 
 1. Ouvrez **Familly MDM**. Pour une version de développement, iOS peut demander d’activer le [mode développeur](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device).
-2. Choisissez **Parent** et créez le mot de passe de l’iPhone. Créez ou rejoignez la famille en suivant les [étapes d’association](#code-famille-et-groupes-enfants).
+2. Choisissez **Parent** et créez le mot de passe de l’iPhone. Créez ou rejoignez la famille en suivant les [étapes d’association](#code-famille-et-profils-enfants).
 3. Pour [répondre à une demande](#donner-son-accord-à-distance), utilisez la messagerie ou configurez le même relais familial sur les deux appareils. En mode manuel, copiez le message avant de déverrouiller Familly MDM. Un changement d’application conserve la session tant que le délai d’inactivité choisi dans **Réglages** le permet.
 4. Pour recevoir les alertes locales, activez **Réglages → Notifications des demandes** puis touchez **Autoriser** dans la fenêtre iOS. Si vous avez déjà refusé, ouvrez **Réglages iOS → Notifications → Familly MDM**.
 
@@ -87,7 +87,7 @@ Les demandes, les associations, les réglages reçus et la configuration du rela
 ### Utiliser l’iPhone en mode Enfant
 
 1. Au premier lancement de **Familly MDM**, choisissez **Enfant** et définissez le mot de passe administrateur. Les comptes des versions précédentes restent en mode Parent. Sur un téléphone sans enfant associé, **Réglages → Passer en mode Enfant** conserve le compte et son mot de passe.
-2. Scannez ou saisissez le **Code Famille** et validez l’iPhone dans le groupe de l’enfant depuis un parent déjà associé.
+2. Scannez ou saisissez le **Code Famille** et choisissez ses profils depuis un parent déjà associé.
 3. Verrouillez l’espace parent sur l’iPhone enfant. Copiez le lien de la fiche dans l’App Store et collez-le dans **Demander une application**. Gardez Familly MDM ouverte pour synchroniser la réponse. Le parent peut aussi transmettre la réponse chiffrée par messagerie.
 4. Le parent vérifie la fiche dans **Demandes**, puis autorise ou refuse. Après accord, l’enfant peut ouvrir l’App Store depuis l’historique. Le téléchargement reste manuel et les règles d’Apple continuent de s’appliquer.
 
@@ -130,7 +130,7 @@ Seul un Android entièrement géré par Familly (*Device Owner*) et disposant du
 **Si le droit manque après une mise à jour**, ouvrez **Espace parent → Réglages → Administration** sur l’Android de l’enfant. Touchez **Autoriser la réinitialisation** puis vérifiez la [demande d’Android](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_ADD_DEVICE_ADMIN) pour Familly MDM. L’accord seul n’efface aucune donnée. Rouvrez l’espace parent pour vérifier le droit. Si Android n’affiche aucune demande ou si vous voyez encore l’ancien message, redémarrez le téléphone et revenez dans ces réglages.
 
 - **Sur l’Android de l’enfant**, ouvrez **Espace parent → Réglages → Administration → Réinitialiser le téléphone**. Ce parcours fonctionne sans réseau.
-- **Depuis le téléphone parent Android ou iPhone**, mettez à jour les deux applications, configurez le même relais familial et synchronisez les réglages. Dans **Téléphones**, touchez **Réinitialiser le téléphone** sur la fiche de l’appareil choisi. Le bouton apparaît quand celui-ci a signalé qu’il accepte la commande. L’action concerne un seul appareil, même dans un groupe.
+- **Depuis le téléphone parent Android ou iPhone**, mettez à jour les deux applications, configurez le même relais familial et synchronisez les réglages. Dans **Téléphones**, touchez **Réinitialiser le téléphone** sur la fiche de l’appareil choisi. Le bouton apparaît quand celui-ci a signalé qu’il accepte la commande. L’action concerne un seul appareil, même si plusieurs enfants l’utilisent.
 
 Vérifiez le nom du téléphone, saisissez le mot de passe administrateur de l’appareil que vous avez en main, puis tapez **EFFACER** et touchez **Tout effacer**. L’action est irréversible. Familly ne demande pas l’effacement supplémentaire de l’eSIM, du stockage externe ni des données de [protection contre la réinitialisation](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#WIPE_RESET_PROTECTION_DATA).
 
@@ -204,17 +204,19 @@ Le [service Android de premier plan](https://developer.android.com/develop/backg
 
 Mettez à jour le relais, Familly Parent et chaque Android géré. Les fonctions de temps partagé et de gestion des applications nécessitent que Familly MDM soit propriétaire de l’appareil enfant. Le parent peut utiliser un iPhone ou un Android. Le mode limité, les iPhone enfants et les appareils administrés par Android Device Policy gardent leurs fonctions habituelles.
 
-1. Dans **Demandes → Mes enfants**, touchez **Créer un enfant**. Si la famille n’existe pas encore, créez d’abord son code. Vous pouvez enregistrer un prénom avant d’ajouter des appareils.
-2. Sur la fiche, choisissez **Appareils** ou **Associer un appareil**. Cochez les équipements déjà associés à la famille. Pour un nouvel appareil, scannez le code Famille depuis celui-ci, puis choisissez l’enfant en validant la demande sur le parent. Un appareil appartient à un seul enfant dans la famille.
+1. Dans **Demandes → Mes enfants**, touchez **Créer un enfant**. Si la famille n’existe pas encore, créez d’abord son code. Saisissez le prénom et confirmez un code personnel de 4 à 8 chiffres, différent pour chaque enfant. Un ancien profil sans code doit recevoir un code avant de partager un Android avec d’autres enfants.
+2. Cochez les appareils de l’enfant. Vous pouvez aussi ouvrir **Téléphones → Profils enfants** pour choisir plusieurs profils sur une tablette. Pour un nouvel appareil, scannez le code Famille depuis celui-ci, puis choisissez les profils en validant la demande sur le parent.
 3. Touchez **Planning**. Indiquez de 0 à 1 440 minutes pour chacun des sept jours de la semaine d’école et de la semaine de vacances. **Copier lundi sur les 7 jours** remplit la semaine affichée. Sélectionnez **École**, **Vacances** ou **Dates** pour basculer automatiquement pendant une période de vacances, premier et dernier jours inclus. Touchez **Enregistrer**.
-4. Dans **Applications**, activez **Limiter à ma sélection**, cochez les applications accessibles sur tous ses Android ou ajoutez le lien Google Play d’une future installation. Une sélection vide bloque toutes les applications gérables. Les restrictions par appareil et par code enfant restent prioritaires. Une autorisation seule ne déclenche pas de téléchargement.
+4. Dans **Applications**, cochez les applications accessibles à cet enfant ou ajoutez le lien Google Play d’une future installation. Au départ, **Limiter à ma sélection** est activé et la liste est vide. Un blocage sur un appareil reste prioritaire. Les applications compatibles déjà sauvegardées peuvent se synchroniser automatiquement.
 5. Pour une action sur un seul équipement, ouvrez **Téléphones → Applications installées** sur sa fiche. Recherchez le nom ou le paquet. L’interrupteur suspend ou réactive l’application sur cet appareil. La corbeille demande sa désinstallation avec ses données après confirmation. Les applications préinstallées compatibles proposent seulement le blocage. Les composants essentiels, la galerie, l’appareil photo et la supervision restent protégés.
 
 Sur l’Android de l’enfant, ouvrez **Espace parent → Applications** pour utiliser les mêmes commandes de blocage et de désinstallation sur place. Une désinstallation supprime les données de l’application pour tous les profils de cet appareil.
 
 ### Décompte commun
 
-Les nouveaux enfants commencent avec 30 min par jour. Pour un groupe créé avec une ancienne version, ouvrez **Configurer le planning** et enregistrez-le pour remplacer les compteurs locaux. Le décompte commun commence à la première synchronisation, sans importer la consommation antérieure des appareils. Il mesure tout le temps d’écran déverrouillé, jeux compris. Les bonus et le nombre de séries par jour restent propres à chaque appareil. Dix minutes gagnées sur le téléphone laissent la tablette en pause. L’enfant doit y réussir une autre série pour la débloquer. Pour un plafond strict, laissez les bonus à zéro sur chaque appareil. Un profil de tablette peut imposer un plafond individuel plus court. Les codes locaux de cette tablette consomment tous la réserve de l’enfant auquel elle est affectée.
+Chaque nouveau profil dispose de 30 min par jour, partagées entre ses Android. Après le déverrouillage d’Android, l’enfant saisit son code dans Familly. Seul son temps est décompté. Verrouiller l’écran, toucher **Fermer mon profil** ou ouvrir l’espace parent ferme la session. Les bonus et le nombre de séries restent propres à chaque enfant sur chaque appareil.
+
+Les anciens groupes conservent leur nom, leurs appareils, leur planning et leur sélection. Ouvrez la fiche de chaque enfant pour lui attribuer un code avant de partager un Android. Sans planning existant, choisissez **Configurer le planning** pour démarrer le décompte commun. Les compteurs locaux antérieurs ne sont pas importés.
 
 Une heure sur le téléphone et la tablette permet par exemple 20 min sur le téléphone puis 40 min sur la tablette. Dix minutes simultanées coûtent 20 min. Le renouvellement a lieu à minuit, heure de Paris. Changer de période ou de durée conserve la consommation du jour. Le relais réserve au maximum 30 secondes par appareil actif et récupère le temps inutilisé à la pause. Une fois le planning reçu, si le relais est inaccessible, chaque Android peut terminer sa réserve puis attend la reconnexion. Une interruption brutale peut coûter le reliquat de la réservation. Les appels d’urgence et l’espace parent restent accessibles.
 
@@ -229,22 +231,32 @@ Le délai de transmission dépend du réseau et de la mise en veille des apparei
 
 ### Réinitialiser le compteur
 
-La remise à zéro rend à l’enfant toute la durée prévue pour la journée en cours. Elle conserve l’heure de renouvellement, les bonus encore disponibles, la progression des exercices et les blocages manuels.
+Après confirmation, **Temps utilisé** repart de zéro et l’enfant retrouve la durée prévue pour aujourd’hui, avec ses bonus restants. Par exemple, pour une limite de 30 min et un bonus de 10 min déjà utilisé pendant 4 min, il reste 36 min après la remise à zéro. Le planning, l’heure de renouvellement, la progression des exercices et les blocages restent inchangés. Le compteur reprend dès que l’enfant utilise son appareil.
 
-- **Temps partagé** — Dans **Demandes → Mes enfants**, touchez **Réinitialiser le compteur** sous le planning de l’enfant, puis confirmez. Le bouton apparaît après une première consommation ou réservation, si la durée prévue est positive. Le relais rétablit une seule réserve pour tous ses appareils. Ils récupèrent le nouveau solde à la prochaine synchronisation.
+- **Temps partagé** — Dans **Demandes → Mes enfants**, touchez **Réinitialiser le compteur** sous le planning de l’enfant, puis confirmez. Le bouton apparaît après une première consommation ou réservation. Si la durée prévue est passée à 0 min, vous pouvez effacer la consommation sans accorder de minutes supplémentaires. Les appareils récupèrent le même solde partagé à la prochaine synchronisation. Chaque appareil conserve ses propres bonus.
 - **Temps local** — Sur l’Android géré, ouvrez **Espace parent**. À distance, sur iPhone ou Android, ouvrez **Téléphones** et repérez l’appareil concerné. Touchez **Réinitialiser le compteur** puis confirmez. Mettez à jour et synchronisez l’Android géré pour afficher ce bouton à distance.
-- **Tablette à codes** — Touchez **Réinitialiser le compteur d’un profil**, sélectionnez le prénom et confirmez. Les autres profils conservent leur temps. Si la tablette utilise aussi un planning partagé, son solde commun et le plafond du profil se réinitialisent séparément.
+- **Tablette à codes** — Pour un profil familial synchronisé, utilisez **Mes enfants** sur le téléphone parent. Pour un profil local, touchez **Réinitialiser le compteur d’un profil**, sélectionnez le prénom et confirmez. Les autres profils conservent leur temps. Si la tablette utilise aussi un planning partagé, son solde commun et le plafond du profil local se réinitialisent séparément.
 
 ### Installer à distance
 
-Sur la fiche enfant, touchez **Installer à distance**, puis choisissez l’Android cible. Activez **Contrôler les installations** et synchronisez les appareils. Si la sélection d’applications est active, ajoutez d’abord le paquet à la sélection. Vérifiez le résultat dans l’inventaire après synchronisation.
+Sur la fiche enfant, touchez **Installer à distance**, puis choisissez un Android ou cochez **Installer sur tous ses appareils**. Les Android compatibles du profil où l’application est déjà installée sont ignorés. Activez **Contrôler les installations** et synchronisez les appareils. Si la sélection d’applications est active, ajoutez d’abord le paquet à la sélection. Vérifiez le résultat dans l’inventaire après synchronisation.
 
 - Sélectionnez une application d’un autre appareil ou collez son lien Google Play. Une [copie compatible déjà sauvegardée](#synchronisation-des-applications-android) peut être installée automatiquement. Sinon l’enfant termine l’installation depuis la fiche approuvée sur Google Play. Traitez les demandes en cours avant de renvoyer une autorisation.
 - Pour un APK autonome, activez **Utiliser un APK vérifié**. Indiquez son nom de paquet, un lien HTTPS direct sans redirection et le SHA-256 du fichier obtenu auprès de l’éditeur. Le téléphone contrôle le contenu, le paquet, la signature et la compatibilité avant de demander l’installation à Android. Cette commande ne met pas à jour une application existante. Les fichiers de test, de débogage et les lots fractionnés ne sont pas acceptés par cette option. En cas d’échec, vérifiez l’adresse, l’empreinte et la connexion avant de renvoyer la commande.
 
 ## Partager une tablette entre plusieurs enfants
 
-Sur l’Android entièrement géré, ouvrez **Espace parent → Réglages → Profils enfants**. Depuis Familly Parent sur iPhone ou Android, ouvrez **Téléphones → Profils enfants** sur la fiche de la tablette associée. La gestion à distance nécessite le relais et une version compatible sur les deux appareils. Attendez la confirmation de la tablette avant de modifier à nouveau la liste.
+### Profils synchronisés de la famille
+
+Depuis Familly Parent sur iPhone ou Android, ouvrez **Téléphones → Profils enfants** sur la fiche de la tablette. Cochez les enfants qui l’utilisent et enregistrez. Par exemple, si Léa utilise son téléphone et partage la tablette avec Zoé, sélectionnez Léa seule sur le téléphone et les deux enfants sur la tablette.
+
+Modifiez le prénom, le code ou les applications dans **Demandes → Mes enfants**. Chaque Android entièrement géré reçoit uniquement les profils qui lui sont associés. Sa fiche indique **En attente de confirmation de l’appareil** jusqu’à réception de la version attendue, puis **Synchronisation confirmée**. Un appareil hors ligne récupère les modifications à sa prochaine synchronisation. Une modification des profils ferme la session en cours sur les appareils concernés.
+
+Pour retirer l’accès de Zoé à la tablette, décochez son profil sur la fiche de cet appareil. Si vous décochez tous les profils en laissant la tablette associée à la famille, elle retrouve ses anciens profils locaux et leurs compteurs à la prochaine synchronisation.
+
+### Profils locaux
+
+Sur un Android entièrement géré sans profil synchronisé, ouvrez **Espace parent → Réglages → Profils enfants**. Les profils créés ici restent sur cet appareil.
 
 1. Touchez **Ajouter un enfant**, saisissez le prénom et confirmez un code personnel de 4 à 8 chiffres. Chaque code doit être unique sur cette tablette.
 2. Choisissez une durée quotidienne ou laissez le champ vide pour suivre la durée de l’appareil. Cochez les **Applications autorisées** pour cet enfant. Touchez **Valider**, ajoutez les autres enfants puis **Enregistrer**. Vous pouvez créer jusqu’à dix profils par appareil.
@@ -252,8 +264,6 @@ Sur l’Android entièrement géré, ouvrez **Espace parent → Réglages → Pr
 4. Pour changer le code ou les applications, touchez le prénom puis enregistrez. Les changements ferment la session en cours et conservent le temps déjà utilisé. Supprimer un profil efface son compteur. Sans profil, le compteur commun de l’appareil reprend.
 
 Les quotas, les heures de renouvellement, les exercices en cours et les bonus sont propres à chaque profil. Le niveau scolaire, les règles de bonus, les numéros autorisés et le blocage à distance restent communs à la tablette. Un enfant à court de temps peut accéder aux exercices prévus ou fermer son profil pour passer la tablette.
-
-Si l’appareil fait aussi partie d’un groupe avec un quota partagé, le temps utilisable est limité à la fois par le solde de l’enfant et par celui du groupe. Les restrictions d’applications du groupe restent prioritaires.
 
 Les applications gérables sont celles de l’onglet **Applications**. Une nouvelle application reste à cocher pour chaque enfant après son installation. Un blocage général prime sur une autorisation individuelle. Les composants essentiels, la galerie, l’appareil photo et les composants de supervision protégés restent communs. Les profils Familly partagent le même utilisateur Android, donc aussi les fichiers, les comptes, les données des applications et les messages adressés à la tablette.
 
@@ -295,11 +305,11 @@ La commande de compilation produit `build/app/outputs/flutter-apk/app-debug.apk`
 2. Créez le compte administrateur et vérifiez que le Play Store est visible et que le contrôle des installations est actif. Verrouillez la session avec le cadenas.
 3. Activez le [raccourci Play Store](#demandes-google-play-et-notifications). Dans le Play Store, touchez **Installer** sur une application gratuite. Vérifiez que Familly enregistre la demande sans ouvrir de navigateur et que l’application reste absente. Si l’identifiant manque, utilisez **Partager → Familly MDM → Demander à mon parent** sur la même fiche.
 4. Dans **Espace parent**, refusez la demande. Vérifiez son statut puis refaites une demande et autorisez-la. Vérifiez qu’aucun téléchargement ne démarre avant la confirmation dans le Play Store.
-5. Pour tester la synchronisation, associez deux Android au même groupe enfant et un troisième à un autre enfant. Demandez une autre application sur le premier appareil. Acceptez depuis Familly Parent après avoir vérifié les deux noms. Vérifiez qu’elle est proposée sur les deux premiers appareils uniquement. Installez-la sur l’un des deux. Vérifiez son installation automatique sur le second puis sur une tablette ajoutée plus tard au groupe. Désinstallez-la sur la tablette et vérifiez qu’elle reste absente après synchronisation.
+5. Pour tester la synchronisation, associez deux Android au même profil enfant et un troisième à un autre enfant. Demandez une autre application sur le premier appareil. Acceptez depuis Familly Parent après avoir vérifié les deux noms. Vérifiez qu’elle est proposée sur les deux premiers appareils uniquement. Installez-la sur l’un des deux. Vérifiez son installation automatique sur le second puis sur une tablette ajoutée plus tard au profil. Désinstallez-la sur la tablette et vérifiez qu’elle reste absente après synchronisation.
 
 ## Donner son accord à distance
 
-Avec un [groupe enfant](#code-famille-et-groupes-enfants), l’association et le relais sont déjà configurés. Consultez directement **Demandes** sur le téléphone parent.
+Avec un [profil enfant](#code-famille-et-profils-enfants), l’association et le relais sont déjà configurés. Consultez directement **Demandes** sur le téléphone parent.
 
 Pour conserver une association individuelle sur des téléphones déjà configurés hors famille, ouvrez **Espace parent → Réglages → Code d’association** sur l’appareil enfant. Sur le téléphone parent, choisissez **Téléphones → Associer un téléphone** et attribuez un nom à l’appareil.
 
@@ -329,9 +339,9 @@ Sur l’iPhone, touchez **Demandes** pour relire la liste de tous les téléphon
 
 ## Synchronisation des applications Android
 
-Pour ajouter une tablette, inscrivez-la en gestion complète, puis choisissez **le même groupe enfant** que le téléphone dans Familly Parent. Avec **Contrôler les installations** activé sur les deux appareils, la tablette télécharge et installe les applications compatibles depuis le relais familial. Les nouvelles installations sont ensuite partagées dans les deux sens.
+Pour ajouter une tablette, inscrivez-la en gestion complète, puis cochez **le même profil enfant** que sur le téléphone dans Familly Parent. Avec **Contrôler les installations** activé sur les deux appareils, la tablette télécharge et installe les applications compatibles depuis le relais familial. Les nouvelles installations autorisées pour chaque profil sont ensuite partagées dans les deux sens. Sur une tablette commune, une application installée pour Léa reste bloquée pour Zoé si elle ne figure pas dans sa sélection.
 
-- Mettez à jour le relais, Familly Parent et les Android enfants. Pour un groupe existant, ouvrez Familly Parent et actualisez la famille une fois. Le téléphone doit être connecté pour sa première sauvegarde. Une fois celle-ci terminée, la tablette peut récupérer les applications même si le téléphone est hors ligne ou si l’accord initial a plus de sept jours.
+- Mettez à jour le relais, Familly Parent et les Android enfants. Pour une famille existante, ouvrez Familly Parent et actualisez la famille une fois. Le téléphone doit être connecté pour sa première sauvegarde. Une fois celle-ci terminée, la tablette peut récupérer les applications même si le téléphone est hors ligne ou si l’accord initial a plus de sept jours.
 - Le premier appareil envoie les applications utilisateur installées depuis le Play Store système, y compris celles présentes avant l’association. Le [relais conserve une copie chiffrée](relay/README.md#archives-android) des APK. Les comptes, données, permissions et achats restent locaux. Prévoyez du trafic réseau et de l’espace libre sur le relais comme sur la tablette.
 - Familly ignore les applications système, protégées, suspendues ou déjà présentes sur la cible. Un refus, une demande en attente ou une désinstallation sur cet appareil empêche la copie automatique jusqu’à un nouvel accord. Une désinstallation ne supprime pas l’application des autres appareils.
 - Une application de plus de 512 Mio, un APK inaccessible ou une version incompatible avec la tablette peut nécessiter une installation depuis Google Play. Android vérifie la signature et la compatibilité des fichiers. Les appareils en mode limité, iOS et Managed Google Play gardent leur fonctionnement manuel.

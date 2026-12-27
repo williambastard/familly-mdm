@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'bonus_exercise.dart';
 import 'components.dart';
 import 'kid_art.dart';
+import 'punishment.dart';
 import 'requests.dart';
 import 'updates.dart';
 
@@ -52,6 +53,10 @@ String screenTimeLabel(int milliseconds) {
   final prefix = hours > 0 ? '$hours h ' : '';
   return '$prefix$minutes min ${(seconds % 60).toString().padLeft(2, '0')} s';
 }
+
+// Show completed seconds of use alongside the rounded-up remaining time.
+String usedTimeLabel(int milliseconds) =>
+    'Temps utilisé · ${screenTimeLabel(milliseconds ~/ 1000 * 1000)}';
 
 // Local devices publish a fresh encrypted sample on transitions and regularly
 // while counting. Never keep spending a stale sample during a disconnection.
@@ -116,10 +121,17 @@ class _LocalTimeLabelState extends State<LocalTimeLabel> {
             : 'Dernière mesure · ${screenTimeLabel(remaining)}',
       );
     }
-    final ms = remaining - (running ? age.clamp(0, 60000) : 0);
-    return Text(
-      '${running ? 'En direct' : 'En pause'} · ${screenTimeLabel(ms)}',
-      style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+    final elapsed = running ? age.clamp(0, remaining) : 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${running ? 'En direct' : 'En pause'} · ${screenTimeLabel(remaining - elapsed)}',
+          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+        ),
+        if (widget.sample['used'] case final int used)
+          Text(usedTimeLabel(used + elapsed)),
+      ],
     );
   }
 }
@@ -181,9 +193,12 @@ class _RemainingTimeState extends State<RemainingTime> {
     final time = widget.time;
     final ms = displayedTime(time, elapsed.elapsedMilliseconds);
     final seconds = ms > 0 ? (ms + 999) ~/ 1000 : 0;
-    final bonus = (time['earned'] as int) ~/ 60000;
+    final bonus = time['earned'] as int;
+    final bonusLabel = bonus % 60000 == 0
+        ? '${bonus ~/ 60000} min'
+        : screenTimeLabel(bonus);
     if (!widget.paused) {
-      final total = ((time['minutes'] as int) + bonus) * 60;
+      final total = (time['minutes'] as int) * 60000 + bonus;
       final low = seconds <= 300;
       final statusColor = widget.guarded ? forest : amber;
       return Padding(
@@ -217,8 +232,8 @@ class _RemainingTimeState extends State<RemainingTime> {
                         ),
                         child: Text(
                           time['shared'] == true
-                              ? 'Bonus +$bonus min sur cet appareil'
-                              : 'Bonus +$bonus min',
+                              ? 'Bonus +$bonusLabel sur cet appareil'
+                              : 'Bonus +$bonusLabel',
                           style: const TextStyle(
                             color: Color(0xff7d4806),
                             fontSize: 13,
@@ -283,7 +298,7 @@ class _RemainingTimeState extends State<RemainingTime> {
               ),
               const SizedBox(height: 13),
               LinearProgressIndicator(
-                value: total > 0 ? (seconds / total).clamp(0, 1) : 0,
+                value: total > 0 ? (ms / total).clamp(0, 1) : 0,
                 minHeight: 12,
                 borderRadius: BorderRadius.circular(8),
                 backgroundColor: Colors.white,
@@ -305,11 +320,18 @@ class _RemainingTimeState extends State<RemainingTime> {
               : '${seconds ~/ 60} min ${(seconds % 60).toString().padLeft(2, '0')} s restantes',
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
-        subtitle: Text(
-          time['shared'] == true
-              ? 'Temps partagé · ${_renewal(time)}'
-              : '${time['minutes']} min par jour${bonus == 0 ? '' : ' + $bonus min gagnées'}\n${_renewal(time)}',
-        ),
+        subtitle: time['shared'] == true
+            ? Text('Temps partagé · ${_renewal(time)}')
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${time['minutes']} min par jour${bonus == 0 ? '' : ' + $bonusLabel de bonus'}',
+                  ),
+                  if (time['used'] case final int used) Text(usedTimeLabel(used)),
+                  Text(_renewal(time)),
+                ],
+              ),
       ),
     );
   }
@@ -364,6 +386,7 @@ class TimeOut extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final blocked = time['accessBlocked'] == true;
+    final punishment = blocked || unlock != null ? null : time['punishment'] as RowData?;
     final waiting = time['waitingForTime'] == true && !blocked;
     final checking = time['checkingTime'] == true && !blocked;
     final exercise = blocked ? null : time['exercise'] as RowData?;
@@ -371,7 +394,11 @@ class TimeOut extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!blocked && unlock != null) unlock! else KidSky(
+        if (!blocked && unlock != null)
+          unlock!
+        else if (punishment != null)
+          PunishmentStatus(punishment, offline: time['punishmentOffline'] == true)
+        else KidSky(
           sleepy: true,
           footer: Text(
             blocked
@@ -442,7 +469,11 @@ class TimeOut extends StatelessWidget {
         const SizedBox(height: 20),
         if (exercise != null)
           _QuizCard(time: time, exercise: exercise, onAnswer: onAnswer)
-        else if (!blocked && !waiting && !checking && time['earned'] != 0) ...[
+        else if (punishment == null &&
+            !blocked &&
+            !waiting &&
+            !checking &&
+            (time['completedSeries'] ?? time['earned']) != 0) ...[
           Text(
             (time['completedSeries'] as int? ?? 1) > 1
                 ? 'Tu as utilisé tous tes bonus pour cette journée.'
@@ -490,17 +521,18 @@ class _QuizCardState extends State<_QuizCard> {
   Widget build(BuildContext context) {
     final time = widget.time;
     final exercise = widget.exercise;
-    final done = time['successes'] as int;
+    final punishment = time['punishment'] as RowData?;
+    final done = (punishment?['answered'] ?? time['successes']) as int;
     final goal = time['questionsPerSeries'] as int? ?? _defaultQuestions;
     final limit = _seriesPerDay(time);
     final series = (time['completedSeries'] as int? ?? 0) + 1;
     final number = time['questionNumber'] as int? ?? done + 1;
-    final total = time['questionCount'] as int? ?? goal;
+    final total = (punishment?['total'] ?? time['questionCount'] ?? goal) as int;
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ColoredBox(
+          if (punishment == null) ColoredBox(
             color: kidLilac,
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -563,7 +595,7 @@ class _QuizCardState extends State<_QuizCard> {
               ),
             ),
           ),
-          if (time['lastSolution'] case final String solution)
+          if (time['lastSolution'] case final String solution when punishment == null)
             Semantics(
               liveRegion: true,
               child: ColoredBox(
@@ -721,6 +753,7 @@ class _ResetTimeDialogState extends State<ResetTimeDialog> {
               onChanged: (value) => setState(() => slot = value),
             ),
           space,
+          const Text('Le temps utilisé aujourd’hui sera remis à zéro.'),
           if (selected != null)
             Text(
               profile == null
@@ -729,7 +762,7 @@ class _ResetTimeDialogState extends State<ResetTimeDialog> {
                       'Un éventuel quota partagé reste applicable.',
             ),
           const Text(
-            'L’heure de renouvellement, les bonus restants et les blocages ne changent pas.',
+            'Les bonus restants s’ajoutent à cette durée. L’heure de renouvellement et les blocages restent inchangés.',
           ),
         ],
       ),
@@ -858,6 +891,17 @@ class _TimeSettingsState extends State<TimeSettings> {
             ),
           ],
           const SectionTitle('Exercices'),
+          DropdownButtonFormField<int>(
+            initialValue: level,
+            decoration: const InputDecoration(labelText: 'Niveau'),
+            items: [
+              for (final (i, grade) in _grades.indexed)
+                DropdownMenuItem(value: i, child: Text(grade)),
+            ],
+            onChanged: (v) => setState(() => level = v!),
+          ),
+          const SizedBox(height: 8),
+          const Text('Ce niveau s’applique aux bonus et au mode punition.'),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Gagner du temps'),
@@ -868,16 +912,6 @@ class _TimeSettingsState extends State<TimeSettings> {
             onChanged: (v) => setState(() => enabled = v),
           ),
           if (enabled) ...[
-            space,
-            DropdownButtonFormField<int>(
-              initialValue: level,
-              decoration: const InputDecoration(labelText: 'Niveau'),
-              items: [
-                for (final (i, grade) in _grades.indexed)
-                  DropdownMenuItem(value: i, child: Text(grade)),
-              ],
-              onChanged: (v) => setState(() => level = v!),
-            ),
             const SizedBox(height: 8),
             const Text(
               'Les exercices alternent entre français, maths, géographie, SVT, sciences physiques, histoire et anglais. La lecture à voix haute utilise le micro. La reconnaissance du français fonctionne hors ligne.',

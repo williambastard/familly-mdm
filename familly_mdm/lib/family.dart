@@ -116,14 +116,16 @@ class FamilyRoster {
   FamilyRoster._(
     this.version,
     this.parents,
-    this.groups,
+    this.profiles,
     this.devices,
     this.assignments,
   );
 
   final int version;
   final Map<String, String> parents;
-  final Map<String, String> groups;
+  final Map<String, String> profiles;
+  // Compatibility with clients that predate per-profile codes.
+  Map<String, String> get groups => profiles;
   final Map<String, Map<String, String>> devices;
   // Legacy consumers (store approvals) must only ever see unambiguous devices.
   final Map<String, String> assignments;
@@ -151,7 +153,7 @@ class FamilyRoster {
         for (final id in (profilesFor(channel).toList()..sort()))
           {
             'id': id,
-            'name': groups[id],
+            'name': profiles[id],
             'verifier': _codes[id]!,
             'allowed': (allowed[id]?.toList() ?? <String>[])..sort(),
             if (!allowed.containsKey(id)) 'unrestricted': 1,
@@ -178,14 +180,14 @@ class FamilyRoster {
 
   void assign(String channel, Set<String> ids) {
     if (!devices.containsKey(channel) ||
-        !groups.keys.toSet().containsAll(ids)) {
+        !profiles.keys.toSet().containsAll(ids)) {
       throw const FamilyError('Vérifiez les appareils et les profils.');
     }
     if (ids.length > 1 &&
         devices[channel]!['platform'] == 'android' &&
         !ids.every(hasCode)) {
       throw FamilyError(
-        'Définissez d’abord un code pour ${ids.where((id) => !hasCode(id)).map((id) => groups[id]).join(', ')} avant de partager cet appareil.',
+        'Définissez d’abord un code pour ${ids.where((id) => !hasCode(id)).map((id) => profiles[id]).join(', ')} avant de partager cet appareil.',
       );
     }
     if (ids.isEmpty && managedProfiles(channel)) _retired.add(channel);
@@ -206,15 +208,15 @@ class FamilyRoster {
     if (name.length > 32) {
       throw const FamilyError('Le prénom est limité à 32 caractères.');
     }
-    if (groups.entries.any(
+    if (profiles.entries.any(
       (e) => e.key != id && e.value.toLowerCase() == name.toLowerCase(),
     )) {
       throw const FamilyError('Ce prénom est déjà utilisé.');
     }
-    if (id == null && groups.length >= 10) {
+    if (id == null && profiles.length >= 10) {
       throw const FamilyError('Maximum de dix profils.');
     }
-    if ((id != null && !groups.containsKey(id)) ||
+    if ((id != null && !profiles.containsKey(id)) ||
         !devices.keys.toSet().containsAll(channels)) {
       throw const FamilyError('Les profils ont changé. Actualisez la famille.');
     }
@@ -226,13 +228,13 @@ class FamilyRoster {
     if (_codes.entries.any((e) => e.key != key && e.value == code)) {
       throw const FamilyError('Ce code est déjà utilisé par un autre enfant.');
     }
-    groups[key] = name;
+    profiles[key] = name;
     _codes[key] = code;
     if (id == null) {
       plans[key] = ChildPlan.standard();
       allowed[key] = const {};
     }
-    for (final device in devices.keys) {
+    for (final device in {...channelsFor(key), ...channels}) {
       final ids = {...profilesFor(device)}..remove(key);
       if (channels.contains(device)) ids.add(key);
       assign(device, ids);
@@ -265,28 +267,39 @@ class FamilyRoster {
       roster._retired.addAll((json['retired'] as List? ?? []).cast<String>());
       roster._codes.addAll(Map<String, String>.from(json['profileCodes']));
       if (base64.decode(roster.profileSalt).length != 16 ||
+          roster._retired.any(
+            (channel) =>
+                !roster.devices.containsKey(channel) ||
+                roster.assignments.containsKey(channel),
+          ) ||
           roster._codes.values.toSet().length != roster._codes.length ||
           roster._codes.entries.any(
             (e) =>
-                !roster.groups.containsKey(e.key) ||
+                !roster.profiles.containsKey(e.key) ||
                 base64.decode(e.value).length != 32,
           )) {
         throw const FormatException();
       }
       for (final entry in (json['shared'] as FamilyJson).entries) {
         final ids = Set<String>.from(entry.value as List);
-        if (ids.length < 2 || roster.assignments.containsKey(entry.key)) {
+        if (ids.length < 2 ||
+            roster.assignments.containsKey(entry.key) ||
+            roster._retired.contains(entry.key)) {
           throw const FormatException();
         }
         roster.assign(entry.key, ids);
       }
     }
     for (final entry in (json['plans'] as FamilyJson? ?? {}).entries) {
-      if (!roster.groups.containsKey(entry.key)) throw const FormatException();
+      if (!roster.profiles.containsKey(entry.key)) {
+        throw const FormatException();
+      }
       roster.plans[entry.key] = ChildPlan.read(entry.value);
     }
     for (final entry in (json['allowed'] as FamilyJson? ?? {}).entries) {
-      if (!roster.groups.containsKey(entry.key)) throw const FormatException();
+      if (!roster.profiles.containsKey(entry.key)) {
+        throw const FormatException();
+      }
       roster.allowed[entry.key] = Set<String>.unmodifiable(
         (entry.value as List).cast<String>(),
       );
@@ -297,14 +310,14 @@ class FamilyRoster {
     if (version < 1 ||
         roster.parents.isEmpty ||
         [
-          ...roster.groups.keys,
+          ...roster.profiles.keys,
           ...roster.parents.keys,
           ...roster._appEpochs.values,
         ].any((id) => !_idPattern.hasMatch(id)) ||
         roster.assignments.entries.any(
           (e) =>
               !roster.devices.containsKey(e.key) ||
-              !roster.groups.containsKey(e.value),
+              !roster.profiles.containsKey(e.value),
         )) {
       throw const FormatException();
     }
@@ -314,9 +327,9 @@ class FamilyRoster {
   FamilyJson toJson() => {
     'parents': parents,
     if (_codes.isEmpty && _shared.isEmpty && _retired.isEmpty)
-      'groups': groups
+      'groups': profiles
     else ...{
-      'profiles': groups,
+      'profiles': profiles,
       'profileSalt': profileSalt,
       'profileCodes': _codes,
       'retired': _retired.toList(),
@@ -333,7 +346,7 @@ class FamilyRoster {
       FamilyRoster._(
           version + 1,
           {...parents},
-          {...groups},
+          {...profiles},
           {...devices},
           {...assignments},
         )
@@ -348,7 +361,7 @@ class FamilyRoster {
   // Adding a tablet preserves the phone's encrypted catalog. A departure
   // rotates the key before any remaining device can publish a new catalog.
   void _rotateAppKeys(FamilyRoster previous) {
-    for (final id in previous.groups.keys) {
+    for (final id in previous.profiles.keys) {
       if (previous
               .channelsFor(id)
               .any(
@@ -360,7 +373,7 @@ class FamilyRoster {
         _appEpochs[id] = _id();
       }
     }
-    _appEpochs.removeWhere((group, _) => !groups.containsKey(group));
+    _appEpochs.removeWhere((group, _) => !profiles.containsKey(group));
   }
 
   void addDevice(Map item) {
@@ -379,33 +392,44 @@ class FamilyRoster {
     assignments.remove(channel);
   }
 
+  // Only for the old, single-child enrollment format.
   String editGroup(String? id, String label, Set<String> channels) {
+    if (id != null && hasCode(id)) return editProfile(id, label, channels);
+    if (channels.any(managedProfiles)) {
+      throw const FamilyError(
+        'Définissez un code avant de partager un appareil.',
+      );
+    }
     final name = familyName(label);
-    if (groups.entries.any(
+    if (profiles.entries.any(
       (e) => e.key != id && e.value.toLowerCase() == name.toLowerCase(),
     )) {
       throw const FamilyError('Ce prénom est déjà utilisé.');
     }
-    if (id != null && !groups.containsKey(id) ||
+    if (id != null && !profiles.containsKey(id) ||
         !devices.keys.toSet().containsAll(channels)) {
-      throw const FamilyError('Le groupe a changé. Actualisez la famille.');
+      throw const FamilyError('Le profil a changé. Actualisez la famille.');
     }
     final key = id ?? _id();
-    groups[key] = name;
+    profiles[key] = name;
     if (id == null) plans[key] = ChildPlan.standard();
-    assignments.removeWhere((_, group) => group == key);
+    for (final channel in channelsFor(key).difference(channels)) {
+      assign(channel, {...profilesFor(channel)}..remove(key));
+    }
     for (final channel in channels) {
-      assignments[channel] = key;
+      assign(channel, {key});
     }
     return key;
   }
 
-  void removeGroup(String id) {
+  void removeGroup(String id) => removeProfile(id);
+
+  void removeProfile(String id) {
     for (final c in channelsFor(id)) {
       assign(c, {...profilesFor(c)}..remove(id));
     }
     _codes.remove(id);
-    groups.remove(id);
+    profiles.remove(id);
     plans.remove(id);
     allowed.remove(id);
     assignments.removeWhere((_, group) => group == id);
@@ -416,7 +440,7 @@ class FamilyRoster {
   Map<String, String> get platforms =>
       devices.map((k, v) => MapEntry(k, v['platform']!));
   String? childOf(String channel) {
-    final names = profilesFor(channel).map((id) => groups[id]!).toList()
+    final names = profilesFor(channel).map((id) => profiles[id]!).toList()
       ..sort();
     return names.isEmpty ? null : names.join(' · ');
   }
@@ -726,7 +750,7 @@ class FamilyApi {
       }, directory: true);
     }
 
-    for (final id in roster.groups.keys) {
+    for (final id in roster.profiles.keys) {
       final profiled = roster.hasCode(id);
       final keys = Map.fromEntries([
         for (final channel in roster.channelsFor(id))
@@ -770,10 +794,10 @@ class FamilyApi {
     for (final d in devices) {
       roster.addDevice(d);
     }
-    // Keep local child groups when rebuilding a missing registry. Other
+    // Keep local child profiles when rebuilding a missing registry. Other
     // parents must request access to the new family with its new code.
     if (previousRoster != null) {
-      roster.groups.addAll(previousRoster.groups);
+      roster.profiles.addAll(previousRoster.profiles);
       roster.plans.addAll(previousRoster.plans);
       roster.allowed.addAll(previousRoster.allowed);
       roster.profileSalt = previousRoster.profileSalt;
@@ -988,6 +1012,54 @@ class FamilyApi {
     );
   }
 
+  Future<void> setPunishment(
+    FamilyAccount current,
+    String child, {
+    int? minutes,
+    String? stopSession,
+  }) async {
+    final roster = current.roster;
+    if (!current.parent ||
+        !current.approved ||
+        roster == null ||
+        !roster.plans.containsKey(child) ||
+        !roster
+            .channelsFor(child)
+            .any((c) => roster.platforms[c] == 'android')) {
+      throw const FamilyError(
+        'Vérifiez les appareils et le planning de cet enfant.',
+      );
+    }
+    if ((minutes == null) == (stopSession == null) ||
+        minutes != null && (minutes < 1 || minutes > 1440) ||
+        stopSession != null && !_idPattern.hasMatch(stopSession)) {
+      throw const FamilyError('Durée ou punition invalide.');
+    }
+    try {
+      await _call(
+        master: current._master,
+        path: '/punishment',
+        body: {
+          'version': roster.version,
+          'child': child,
+          'minutes': ?minutes,
+          'session': ?stopSession,
+        },
+      );
+    } on FamilyError catch (error) {
+      if (error.status == 404) {
+        throw const FamilyError('Vérifiez la famille et la version du relais.');
+      }
+      if (error.status == 409) {
+        throw const FamilyError(
+          'La punition ou le profil a changé. Vérifiez la fiche de l’enfant.',
+          409,
+        );
+      }
+      rethrow;
+    }
+  }
+
   Future<FamilyAccount> resetTime(
     FamilyAccount current,
     String child, {
@@ -1074,7 +1146,7 @@ class FamilyApi {
             final child = newGroup != null
                 ? roster.editGroup(null, newGroup, {channel})
                 : group;
-            if (child == null || !roster.groups.containsKey(child)) {
+            if (child == null || !roster.profiles.containsKey(child)) {
               throw const FamilyError('Choisissez un enfant.');
             }
             roster.assign(channel, {...roster.profilesFor(channel), child});

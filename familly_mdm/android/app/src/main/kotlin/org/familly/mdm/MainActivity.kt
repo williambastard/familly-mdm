@@ -61,6 +61,10 @@ class MainActivity : FlutterActivity() {
     private var reading: ReadingListener? = null
     private val auth: AdminAuth by lazy { AdminAuth(applicationContext) { parent } }
     internal val parentSession get() = auth.unlocked
+    @Volatile private var parentLogin = false
+    @Volatile private var focused = false
+    // The password form can pause usage, but never grants administrator rights.
+    internal val enteringParentPassword get() = focused && parentLogin
     private val policy by lazy { FamilyPolicy(applicationContext) }
     private val queue by lazy { PlayRequests(applicationContext) }
     private val remote by lazy { RemoteApprovals(applicationContext) }
@@ -142,10 +146,16 @@ class MainActivity : FlutterActivity() {
         ExerciseUpdates.refreshIfDue(this)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        focused = hasFocus
+        if (parentLogin && foreground === this) ScreenTimeService.accessChanged(this)
+    }
+
     override fun onPause() {
         reading?.stop()
         if (foreground === this) foreground = null
-        val resumeMeter = auth.unlocked
+        val resumeMeter = auth.unlocked || parentLogin
         val request = permissionRequest
         // A parent session stays open in the background. A child's administrator
         // session only survives our own permission prompt.
@@ -172,6 +182,7 @@ class MainActivity : FlutterActivity() {
 
     private fun lockSession() {
         generation++
+        parentLogin = false
         auth.lock()
         devicePrompt?.let {
             completeDevicePrompt(it, false)
@@ -249,6 +260,13 @@ class MainActivity : FlutterActivity() {
         control.setMethodCallHandler { call, result ->
             when (call.method) {
                 "unlockDevice" -> unlockWithDevice(result)
+                "beginParentLogin" -> {
+                    if (foreground === this && !auth.unlocked && ScreenTime.managed(this)) {
+                        parentLogin = true
+                        ScreenTimeService.accessChanged(this)
+                    }
+                    result.success(null)
+                }
                 "unlockProfile" -> {
                     val started = generation
                     run(result) {
@@ -692,6 +710,7 @@ class MainActivity : FlutterActivity() {
             "unlock" -> {
                 if (ScreenShareService.active) ScreenShareService.stop(this)
                 auth.unlock(string("password"))
+                parentLogin = false
                 ScreenTime.endProfile(this)
                 ScreenTimeService.refresh(this)
                 return Unit

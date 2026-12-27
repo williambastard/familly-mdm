@@ -41,7 +41,13 @@ internal object ArchiveSync {
 
     fun changeGroup(context: Context, group: String) = synchronized(grants) {
         val state = prefs(context)
-        if (state.getString("catalog", null) == group) return@synchronized
+        val previous = state.getString("catalog", null)
+        if (previous == group) return@synchronized
+        // Adding a sibling does not invalidate existing catalog keys.
+        if (previous != null && group.split(':').containsAll(previous.split(':'))) {
+            check(state.edit().putString("catalog", group).commit())
+            return@synchronized
+        }
         val receipts = ArchiveReceipts(context)
         receipts.retire(SYNC_ID, System.currentTimeMillis())
         check(state.edit().putString("catalog", group).commit())

@@ -47,7 +47,15 @@ internal class SharedMeter(var balance: SharedBalance?) {
     var active = false
         private set
 
-    fun tick(now: Long, elapsed: Long, running: Boolean) {
+    fun tick(now: Long, elapsed: Long, running: Boolean, accessReady: Boolean = true) {
+        settle(now, elapsed)
+        active = running
+        since = if (running && accessReady) elapsed else -1
+    }
+
+    // A lease may already be requested while the profile is still in the kiosk.
+    // A network response must not start the clock on its own.
+    fun settle(now: Long, elapsed: Long) {
         val prior = balance
         if (prior != null) {
             val next = if (prior.renewal <= now) prior.renewed(now)
@@ -55,8 +63,7 @@ internal class SharedMeter(var balance: SharedBalance?) {
             if (prior.lease == next.lease) billed += prior.credit - next.credit
             balance = next
         }
-        active = running
-        since = if (running) elapsed else -1
+        if (since >= 0) since = elapsed
     }
 
     fun request(): JSONObject {
@@ -71,7 +78,7 @@ internal class SharedMeter(var balance: SharedBalance?) {
         // while the request was in flight.
         balance = if (balance?.id == next?.id && balance?.renewal == next?.renewal)
             next?.spend(billed - started) else next
-        since = if (active) elapsed else -1
+        if (since >= 0) since = elapsed
     }
 }
 
@@ -169,11 +176,11 @@ internal class SharedTime(private val app: Context, private val profile: String?
 
     // Called under ScreenTime's monitor. The network never holds it.
     fun apply(local: TimeBudget, now: Long, elapsed: Long, active: Boolean,
-              directoryOnly: Boolean = false): TimeBudget {
+              directoryOnly: Boolean = false, accessReady: Boolean = true): TimeBudget {
         val running = active && !directoryOnly && local.needsLease
         val changed = running != meter.active
         interactive = active
-        meter.tick(now, elapsed, running)
+        meter.tick(now, elapsed, running, accessReady)
         if (!pending && (refreshRequested || elapsed >= due || changed)) {
             refreshRequested = false
             pending = true
@@ -185,7 +192,7 @@ internal class SharedTime(private val app: Context, private val profile: String?
         val b = meter.balance ?: return local
         return local.copy(
             shared = b,
-            runningSince = if (running && b.credit > 0) elapsed else local.runningSince,
+            runningSince = if (running && accessReady && b.credit > 0) elapsed else local.runningSince,
         )
     }
 
@@ -238,7 +245,7 @@ internal class SharedTime(private val app: Context, private val profile: String?
                     response.integer("remaining"), response.getInt("minutes"), response.integer("renewAt"),
                     if (peers == null) emptyList() else List(peers.length()) { peers.getLong(it) })
             }
-            synchronized(ScreenTime) {
+            val refund = synchronized(ScreenTime) {
                 if (epoch != generation || !remote.linked || remote.local().channel != link.channel ||
                     !remote.relay.configured || remote.relay.server != server) return
                 val elapsed = SystemClock.elapsedRealtime()
@@ -256,7 +263,7 @@ internal class SharedTime(private val app: Context, private val profile: String?
                     if (applyApps) appsPending = true
                 }
                 notify = enabled || next != null || applyApps || directoryChanged
-                meter.tick(System.currentTimeMillis(), elapsed, meter.active)
+                meter.settle(System.currentTimeMillis(), elapsed)
                 val updated = next?.copy(punishment = readPunishment(response, next.id))
                 meter.accept(updated, billed, elapsed)
                 watch = response.optString("watch").takeIf { group != null && it.isNotEmpty() }
@@ -265,10 +272,12 @@ internal class SharedTime(private val app: Context, private val profile: String?
                 // A lock or switch during the request may have retired this
                 // meter. Return its late credit using the original identity.
                 if (profile != null && !meter.active && (meter.balance?.credit ?: 0) > 0) {
-                    val refund = meter.request()
-                    worker.execute { runCatching { remote.relay.sharedTime(link, server, refund, profile) } }
-                }
+                    meter.request()
+                } else null
             }
+            // Finish the return on this serial worker before a new session for
+            // the same child can acquire another lease. Never block ScreenTime.
+            if (refund != null) runCatching { remote.relay.sharedTime(link, server, refund, profile) }
         } catch (_: Exception) {
             synchronized(ScreenTime) {
                 notify = enabled && !offline

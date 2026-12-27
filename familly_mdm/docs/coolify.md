@@ -90,7 +90,7 @@ Après déploiement, vérifiez le chemin de la base dans les journaux du relais 
 python -c 'import sqlite3; db=sqlite3.connect("file:/var/lib/sqlite/push.sqlite3?mode=ro",uri=True); print(db.execute("PRAGMA quick_check").fetchone(), [(t,db.execute("SELECT COUNT(*) FROM "+t).fetchone()[0]) for t in ("families","family_joins","messages","channel_auth","devices","poll_alerts")])'
 ```
 
-Si le conteneur précédent avait déjà perdu le registre, utilisez [la copie du téléphone parent le plus à jour](../README.md#code-famille-et-groupes-enfants). Les anciennes files Redis ne contenaient que des alertes génériques. Synchronisez les téléphones avant la bascule pour les relever.
+Si le conteneur précédent avait déjà perdu le registre, utilisez [la copie du téléphone parent le plus à jour](../README.md#code-famille-et-profils-enfants). Les anciennes files Redis ne contenaient que des alertes génériques. Synchronisez les téléphones avant la bascule pour les relever.
 
 ### Vérifier le routage du relais
 

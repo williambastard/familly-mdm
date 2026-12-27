@@ -6,7 +6,7 @@ Le relais transmet les demandes d’installation et les réponses chiffrées. À
 
 L’application utilise par défaut `https://mdm.corevault.fr`. L’association familiale autorise automatiquement les échanges sur ce canal. Aucun jeton de relais n’est à saisir sur les téléphones. Le parent doit aussi autoriser les notifications dans l’application et dans le système. La synchronisation et la décision locale restent disponibles sans notifications.
 
-Pour [une demande Google Play](../README.md#demandes-google-play-et-notifications), le téléphone parent envoie une décision par Android de l’enfant. L’enfant confirme la première installation dans le Play Store. Les autres Android entièrement gérés du même groupe récupèrent les applications compatibles [depuis les archives chiffrées](#archives-android).
+Pour [une demande Google Play](../README.md#demandes-google-play-et-notifications), le téléphone parent envoie une décision par Android de l’enfant. L’enfant confirme la première installation dans le Play Store. Les autres Android entièrement gérés du même profil récupèrent les applications compatibles [depuis les archives chiffrées](#archives-android).
 
 Lors d’un partage d’écran consenti sur le téléphone de l’enfant, le relais garde uniquement la dernière image chiffrée de chaque canal en mémoire vive. Elle expire après cinq secondes, même si le parent la consulte plusieurs fois. Le relais supprime aussi les images expirées quand aucun téléphone ne le contacte. Le partage ne crée ni enregistrement SQLite ni notification, même si le relais dispose d’un volume persistant.
 
@@ -18,7 +18,7 @@ Les appareils utilisent la même authentification individuelle que les catalogue
 
 Le parent écoute `GET /v1/families/{famille}/time-live` avec son autorisation parent. En ajoutant `/{revision}` à la route, il attend jusqu’à six secondes un changement des soldes de la famille. Pour chaque enfant, `charged` inclut les réservations. Les durées restantes de ces réservations, en millisecondes, figurent dans `running`. L’affichage les décompte indépendamment jusqu’à zéro. SQLite conserve uniquement l’échéance de la réservation courante par appareil dans `time_activity`. La restitution du crédit nécessite toujours le jeton de réservation.
 
-L’Android géré utilise la valeur `watch` reçue avec sa réservation pour écouter `GET /v1/families/time-live/{watch}` avec son autorisation individuelle. Un changement lui fait relire le solde et les règles de son groupe. Cette écoute ne transmet ni identifiant des autres appareils ni jeton de réservation. Les appareils sans planning commun envoient le temps restant dans le rapport chiffré de réglages déjà transmis par la boîte `requests`.
+L’Android géré utilise la valeur `watch` reçue avec sa réservation pour écouter `GET /v1/families/time-live/{watch}` avec son autorisation individuelle. Un changement lui fait relire le solde et les règles de son profil. Cette écoute ne transmet ni identifiant des autres appareils ni jeton de réservation. Les appareils sans planning commun envoient le temps restant dans le rapport chiffré de réglages déjà transmis par la boîte `requests`.
 
 Seul un parent authentifié peut envoyer `PUT /v1/families/{famille}/time-reset` avec l’identifiant `child`, la `version` du registre et l’échéance `renewAt` du solde affiché. Le relais vérifie le planning et la journée en cours puis supprime dans la même transaction le débit et les réservations de cet enfant. Une ancienne réservation ne peut donc pas recréditer le nouveau solde.
 
@@ -99,11 +99,11 @@ Utilisez une seule instance du relais. Les deux images Docker activent `FAMILLY_
 
 ## Contrat HTTP
 
-### Catalogues du groupe enfant
+### Catalogues par profil enfant
 
-Le parent écrit dans le registre un champ `appSync` contenant un identifiant opaque par Android du groupe, un identifiant de groupe et une autorisation chiffrée par appareil. Pour les familles existantes, `PUT /v1/families/{family}/apps` initialise les autorisations après contrôle de la version. Les modifications du registre et des accès sont atomiques. Une ancienne application parent qui modifie le registre interrompt ces accès jusqu’à la prochaine actualisation par un parent à jour.
+Le parent écrit dans le registre un champ `appSync`. Chaque Android reçoit un annuaire chiffré contenant uniquement les profils associés à cet appareil, les informations de vérification de leur code et leurs règles d’accès aux applications. Lors du retrait du dernier profil, le parent transmet un annuaire vide. Les appareils hors ligne l’appliquent à leur retour. Pour les anciennes familles, `PUT /v1/families/{family}/apps` initialise les autorisations après contrôle de la version.
 
-Chaque Android entièrement géré accède à `/v1/families/apps` avec une preuve `FamillyApps` dérivée de sa propre association. Le `GET` retourne son autorisation et les catalogues chiffrés de son groupe. Le `PUT` remplace uniquement son catalogue et exige l’autorisation encore courante. Le relais peut observer quels identifiants sont regroupés. Les catalogues survivent au délai de sept jours des messages. Un départ fait renouveler la clé du groupe et les appareils restants republient leurs applications à la reconnexion.
+Chaque couple appareil et profil utilise sa propre preuve `FamillyApps` pour accéder à son catalogue et réserver du temps. Le `GET` sur `/v1/families/apps` renvoie les catalogues chiffrés du profil. Le `PUT` remplace uniquement celui de l’appareil et exige l’autorisation courante. Le relais connaît les identifiants opaques associés au même catalogue. Les catalogues survivent au délai de sept jours des messages. Un retrait renouvelle la clé du profil concerné. Les appareils restants republient leurs applications à la reconnexion.
 
 ### Archives Android
 

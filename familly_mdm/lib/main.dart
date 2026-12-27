@@ -20,6 +20,7 @@ import 'family_requests.dart';
 import 'kid_art.dart';
 import 'pairing.dart';
 import 'play_listing.dart';
+import 'punishment.dart';
 import 'remote_install.dart';
 import 'requests.dart';
 import 'screen_share.dart';
@@ -940,7 +941,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     final started = epoch;
     bool current() => active(started) && admin && parent == (device != null);
     final id = device?['channel'] as String?;
-    if (id!=null && roster?.devices.containsKey(id)==true) return assignProfiles(id);
+    if (id != null && roster?.devices.containsKey(id) == true) {
+      return assignProfiles(id);
+    }
     RowData? profiles;
     List<RowData> inventory;
     int minutes;
@@ -971,8 +974,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       notify('Profils indisponibles. Vérifiez la mise à jour et la synchronisation de l’Android géré.');
       return;
     }
-    if(profiles['familyManaged']==true){
-      return notify('Gérez ces profils dans Mes enfants sur le téléphone parent.');
+    if (profiles['familyManaged'] == true) {
+      return notify(
+        'Gérez ces profils dans Mes enfants sur le téléphone parent.',
+      );
     }
     final revision = profiles['revision'] as String;
     if (!mounted) return;
@@ -1050,7 +1055,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   Widget get localTimeReset {
     final current = time!;
-    if (current['shared'] == true && current['needsProfile'] != true) {
+    if ((current['profiles'] as RowData?)?['familyManaged'] == true ||
+        (current['shared'] == true && current['needsProfile'] != true)) {
       return const Text(
         'Pour réinitialiser le temps partagé, ouvrez « Mes enfants » sur le téléphone du parent.',
       );
@@ -2445,7 +2451,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                             roster?.plans[roster?.assignments[child['channel']]] == null))
                   resetTimeButton(profiles, minutes, device: child),
                 if (child['managedPlay'] != true &&
-                    (roster?.devices.containsKey(child['channel'])==true ||
+                    (roster?.devices.containsKey(child['channel']) == true ||
                         (child['settings'] as RowData?)?['profiles'] != null))
                   ListTile(
                     contentPadding: EdgeInsets.zero,

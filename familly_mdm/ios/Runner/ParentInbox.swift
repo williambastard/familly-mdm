@@ -116,9 +116,12 @@ struct ParentInbox: Codable {
   // Keep the latest observation separate from writable parental settings.
   private struct LocalTime: Codable, Equatable {
     let remaining, sampledAt: Int64
+    let used: Int64?
     let counting: Bool
     var row: [String: Any] {
-      ["remaining": remaining, "sampledAt": sampledAt, "counting": counting]
+      var result: [String: Any] = ["remaining": remaining, "sampledAt": sampledAt, "counting": counting]
+      result["used"] = used
+      return result
     }
 
     init?(_ time: [String: Any]) {
@@ -127,6 +130,8 @@ struct ParentInbox: Codable {
         let sampledAt = time["sampledAt"] as? Int64, sampledAt > 0,
         let counting = time["counting"] as? Bool else { return nil }
       self.remaining = remaining
+      self.used = time["used"] as? Int64
+      if let used, !(0...172_800_000).contains(used) { return nil }
       self.sampledAt = sampledAt
       self.counting = counting
     }

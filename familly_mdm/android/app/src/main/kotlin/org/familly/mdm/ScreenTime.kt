@@ -1,5 +1,6 @@
 package org.familly.mdm
 
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
@@ -15,9 +16,11 @@ internal object ScreenTime {
         context.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName) &&
             AdminAuth(context).configured
 
-    fun interactive(context: Context) =
-        context.getSystemService(PowerManager::class.java).isInteractive &&
-            !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    fun interactive(context: Context): Boolean {
+        if (!context.getSystemService(PowerManager::class.java).isInteractive) return false
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        return !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked
+    }
 
     // The device watches the directory even while waiting for a PIN. A
     // separate lease is held only by the authenticated child.
@@ -48,6 +51,15 @@ internal object ScreenTime {
         return local?.intersect(allowed) ?: allowed
     }
 
+    // Device-wide installs may serve several children. A background transfer,
+    // however, must still be permitted for this particular catalog owner.
+    @Synchronized
+    fun transferApps(context: Context, profile: String?): Set<String>? {
+        val book = ledger(context)
+        if (!book.familyManaged) return if (profile == null) sharedTime(context).allowed else emptySet()
+        return book.profiles.catalogApps(profile)
+    }
+
     private var current: ScreenLedger? = null
     private fun ledger(context: Context) = current ?: ScreenLedger(
         context.getSharedPreferences("screen_time", Context.MODE_PRIVATE)
@@ -59,25 +71,31 @@ internal object ScreenTime {
     @Synchronized
     fun sample(context: Context, pause: Boolean = false, close: Boolean = false): TimeBudget {
         val book = ledger(context)
-        val end = close || !interactive(context) || MainActivity.foreground?.parentSession == true
+        val foreground = MainActivity.foreground
+        val end = close || !interactive(context) || foreground?.parentSession == true
         if (end && book.child != null) displayed = null
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         val shared = sharedTime(context)
-        val active = !pause && !ScreenTimeService.configuring && !end
+        val active = !pause && !ScreenTimeService.configuring && !end && foreground?.enteringParentPassword != true
+        // A valid PIN can open the profile before Android releases the kiosk.
+        // Request any required credit now, but only spend it once access is available.
+        val ready = !book.needsProfile && (book.child == null ||
+            context.getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_LOCKED)
+        val counting = active && ready
         if (book.familyManaged) {
             val child = book.child
             if (child?.planned == true && personal == null) {
                 personal = SharedTime(context.applicationContext, child.id)
             }
-            val local = book.sample(now, elapsed, boot(context), active, close = end, shared = personal?.balance(now))
+            val local = book.sample(now, elapsed, boot(context), counting, close = end, shared = personal?.balance(now))
             shared.apply(local, now, elapsed, active, directoryOnly = true)
-            val counted = personal?.apply(local, now, elapsed, active) ?: local
+            val counted = personal?.apply(local, now, elapsed, active, accessReady = ready) ?: local
             if (end) personal = null
             return counted
         }
-        val local = book.sample(now, elapsed, boot(context), active, close = end, shared = shared.balance(now))
-        return shared.apply(local, now, elapsed, active)
+        val local = book.sample(now, elapsed, boot(context), counting, close = end, shared = shared.balance(now))
+        return shared.apply(local, now, elapsed, active, accessReady = ready)
     }
 
     @Synchronized
@@ -212,11 +230,35 @@ internal object ScreenTime {
         return turn.reading.takeIf { sample(context).current(turn) }
     }
 
-    @Synchronized
     fun answer(context: Context, id: String, choice: Int?, text: String?, skipReading: Boolean): String? {
-        check(managed(context))
-        val before = sample(context)
-        val turn = checkNotNull(displayed)
+        val (pending, message) = synchronized(this) {
+            check(managed(context))
+            val before = sample(context)
+            val turn = checkNotNull(displayed) { "Question expirée." }
+            val punishment = before.punishment
+                ?: return answerBonus(context, before, turn, id, choice, text, skipReading)
+            check(!before.access.blocked && !before.needsProfile && !skipReading) { "Question indisponible." }
+            val answer = punishment.answer(before.rules.level, turn, id, choice, text)
+            val feedback = if (!answer.getBoolean("correct")) {
+                "Erreur · +1 min. La bonne réponse était « ${turn.exercise.solution} »."
+            } else if (punishment.deadline <= System.currentTimeMillis()) {
+                "Bonne réponse ! Le compteur est déjà à zéro."
+            } else "Bonne réponse · −1 min !"
+            val source = personal ?: sharedTime(context)
+            source.submit(checkNotNull(before.shared).id, answer) to feedback
+        }
+        // The serialized network worker also needs our monitor to apply the result.
+        return try {
+            if (pending.get()) "Punition terminée !" else message
+        } catch (_: java.util.concurrent.ExecutionException) {
+            error("Réponse non confirmée. Vérifie ta connexion et la question affichée.")
+        }
+    }
+
+    private fun answerBonus(
+        context: Context, before: TimeBudget, turn: ExerciseTurn, id: String, choice: Int?, text: String?,
+        skipReading: Boolean,
+    ): String? {
         val after = before.answer(id, choice, turn, text, skipReading)
         ledger(context).saveAnswer(after)
         displayed = null
@@ -244,6 +286,7 @@ internal object ScreenTime {
             putAll(b.rules.settings(includeNumbers = admin || b.locked))
             put("remaining", b.displayRemaining)
             if (admin && b.shared == null && !b.needsProfile) {
+                put("used", b.used)
                 put("sampledAt", System.currentTimeMillis())
                 put("counting", b.runningSince >= 0 && !b.locked)
             }
@@ -277,7 +320,17 @@ internal object ScreenTime {
             put("completedSeries", b.completedSeries)
             put("successes", b.successes)
             if (admin || b.locked) put("filter", TimeoutCalls.hasFilter(context))
-            if (!admin && b.canEarn) {
+            val punishment = b.punishment
+            if (!admin && !b.access.blocked && !b.needsProfile && punishment != null) {
+                put("punishment", punishment.snapshot(System.currentTimeMillis()))
+                put("punishmentOffline", (personal ?: sharedTime(context)).waiting)
+                if (!punishment.waiting) {
+                    val turn = punishment.turn(b.rules.level, ExerciseUpdates.catalog(context), displayed)
+                    if (turn !== displayed) ExerciseUpdates.refreshIfDue(context)
+                    displayed = turn
+                    put("exercise", turn.snapshot())
+                } else displayed = null
+            } else if (!admin && b.canEarn) {
                 val settings = ledger(context)
                 val turn = checkNotNull(b.turn(
                     ExerciseUpdates.catalog(context), displayed,

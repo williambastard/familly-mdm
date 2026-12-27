@@ -198,6 +198,8 @@ void main() {
     expect(find.text('0 min sur 30 min'), findsOneWidget);
     await tap(tester, action);
     expect(find.text('Réinitialiser le compteur de Noé ?'), findsOneWidget);
+    expect(find.textContaining('remis à zéro'), findsOneWidget);
+    expect(find.textContaining('bonus restants'), findsOneWidget);
     await tap(tester, 'Annuler');
     expect(resets, isEmpty);
     await tap(tester, action);
@@ -208,6 +210,7 @@ void main() {
       'renewAt': 1800000000000,
     });
     expect(find.text('30 min sur 30 min'), findsOneWidget);
+    expect(find.text('Temps utilisé · 0 min 00 s'), findsOneWidget);
     expect(find.text(action), findsNothing);
     expect(responses, isEmpty);
     // A reply already in flight at confirmation cannot undo the reset.
@@ -225,6 +228,41 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(find.text('30 min sur 30 min'), findsOneWidget);
+    expect(find.text(action), findsNothing);
+  });
+
+  testWidgets('Une limite passée à zéro permet d’effacer le temps déjà utilisé', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await start(tester, spent: true);
+    final id = local.roster!.groups.keys.single;
+    timeReads.single.complete({
+      'version': local.roster!.version,
+      'revision': 'a' * 64,
+      'budgets': {
+        id: {
+          'minutes': 0,
+          'charged': 90000,
+          'renewAt': 1800000000000,
+          'running': [],
+        },
+      },
+    });
+    await tester.pumpAndSettle();
+    const action = 'Réinitialiser le compteur';
+    await tester.scrollUntilVisible(
+      find.text(action),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Temps utilisé · 1 min 30 s'), findsOneWidget);
+    await tap(tester, action);
+    expect(find.textContaining('prévoit 0 min'), findsOneWidget);
+    await tap(tester, 'Réinitialiser');
+    expect(resets.single['child'], id);
+    expect(find.text('0 min de temps prévu'), findsOneWidget);
+    expect(find.text('Temps utilisé · 0 min 00 s'), findsOneWidget);
     expect(find.text(action), findsNothing);
   });
 

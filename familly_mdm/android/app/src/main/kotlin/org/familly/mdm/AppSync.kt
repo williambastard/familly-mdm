@@ -74,7 +74,7 @@ private class AppTransfer(private val context: Context, private val remote: Remo
         !ScreenTimeService.configuring && !ManagedPlay.enabled(context)
 
     private fun allowed(name: String) = paired() &&
-        syncPermitted(name, group.allowed, ScreenTime.restrictApps(context, null),
+        syncPermitted(name, group.allowed, ScreenTime.transferApps(context, group.profile),
             state.getStringSet("blocked", emptySet()).orEmpty()) && queue.allowsSync(name)
 
     private fun client(source: String, app: CatalogApp) = ApkArchiveClient(

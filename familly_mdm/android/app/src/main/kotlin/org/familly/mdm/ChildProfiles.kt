@@ -112,6 +112,12 @@ internal class ChildProfiles(
         .put("children", JSONArray(children.map { JSONObject(it.summary()).put("verifier", it.verifier) }))
         .toString()
 
+    // A revoked catalog must never inherit another child's permissions.
+    fun catalogApps(profile: String?): Set<String>? {
+        val owner = children.find { it.id == profile } ?: return emptySet()
+        return owner.appPolicy
+    }
+
     // A random salt per list lets one derivation identify the profile without a name picker.
     fun identify(pin: String): ChildProfile? {
         if (!childCode.matches(pin)) return null

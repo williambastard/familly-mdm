@@ -554,35 +554,42 @@ extension _FamilyManagement on _FamilyHomeState {
   ];
 
   List<Widget> childCards(FamilyRoster r) => [
-    if (r.groups.isEmpty) ...[
+    if (r.profiles.isEmpty) ...[
       const Text(
         'Créez un enfant, puis associez ses appareils et choisissez ses applications.',
       ),
       space,
     ],
-    for (final group in r.groups.entries)
+    for (final profile in r.profiles.entries)
       FamilyChildCard(
-        name: group.value,
-        hasCode: r.hasCode(group.key),
+        name: profile.value,
+        hasCode: r.hasCode(profile.key),
         devices: [
           for (final entry in r.names.entries)
-            if (r.profilesFor(entry.key).contains(group.key)) entry.value,
+            if (r.profilesFor(entry.key).contains(profile.key)) entry.value,
         ],
-        plan: r.plans[group.key],
-        balance: liveTime?.budgets[group.key] ?? family?.budgets[group.key],
+        plan: r.plans[profile.key],
+        balance: liveTime?.budgets[profile.key] ?? family?.budgets[profile.key],
         age: liveTime?.age,
         disconnected: timeDisconnected,
-        appCount: r.allowed[group.key]?.length,
-        onEdit: () => editProfile(group.key),
-        onRemove: () => deleteProfile(group.key),
-        onPlan: () => editChildPlan(group.key),
-        onResetTime: r.plans.containsKey(group.key)
-            ? () => resetSharedTime(group.key)
+        appCount: r.allowed[profile.key]?.length,
+        onEdit: () => editProfile(profile.key),
+        onRemove: () => deleteProfile(profile.key),
+        onPlan: () => editChildPlan(profile.key),
+        onPunishment:
+            r.plans.containsKey(profile.key) &&
+                r
+                    .channelsFor(profile.key)
+                    .any((c) => r.platforms[c] == 'android')
+            ? () => managePunishment(profile.key)
             : null,
-        onApps: () => editChildApps(group.key),
-        onInstall: devicesFor(group.key).isEmpty
+        onResetTime: r.plans.containsKey(profile.key)
+            ? () => resetSharedTime(profile.key)
+            : null,
+        onApps: () => editChildApps(profile.key),
+        onInstall: devicesFor(profile.key).isEmpty
             ? null
-            : () => installFor(devicesFor(group.key), group.key),
+            : () => installFor(devicesFor(profile.key), profile.key),
       ),
     OutlinedButton.icon(
       onPressed: () => editProfile(),
@@ -592,20 +599,79 @@ extension _FamilyManagement on _FamilyHomeState {
     space,
   ];
 
+  Future<void> managePunishment(String id) async {
+    final account = family;
+    if (account == null || !admin || !parent || busy) return;
+    final started = epoch;
+    final name = account.roster!.profiles[id]!;
+    final balance = liveTime?.budgets[id] ?? account.budgets[id];
+    final current = balance?['punishment'] as FamilyJson?;
+    final sessionId = current?['id'] as String?;
+    int? minutes;
+    if (sessionId == null) {
+      minutes = await showDialog<int>(
+        context: context,
+        builder: (_) => PunishmentDialog(name: name),
+      );
+      if (minutes == null) return;
+    } else {
+      final confirmed = await prompt(
+        Prompt(
+          'Arrêter la punition de $name ?',
+          'Le temps d’écran habituel et les autres restrictions resteront en vigueur sur ses appareils.',
+          const [],
+          action: 'Arrêter la punition',
+        ),
+      );
+      if (confirmed == null) return;
+    }
+    if (!active(started) || !admin || busy) return;
+    if (family?.id != account.id ||
+        roster?.version != account.roster!.version) {
+      notify('Le profil a changé. Vérifiez la fiche de l’enfant.');
+      return;
+    }
+    familySetState(() => busy = true);
+    try {
+      await _api(account)
+          .setPunishment(account, id, minutes: minutes, stopSession: sessionId);
+      if (!active(started)) return;
+      notify(
+        sessionId == null
+            ? 'Punition lancée pour $name.'
+            : 'Punition de $name arrêtée.',
+      );
+    } catch (error) {
+      if (!active(started)) return;
+      notify(_familyMessage(error));
+      if (error is FamilyError && error.status == 409) await refreshFamily();
+    } finally {
+      if (active(started)) {
+        familySetState(() {
+          busy = false;
+          stopLiveTime();
+        });
+        listenForTime();
+        listenForRequests();
+      }
+    }
+  }
+
   Future<void> resetSharedTime(String id) async {
     final account = family;
     final live = liveTime;
     final balance = live?.budgets[id] ?? account?.budgets[id];
     if (account == null || !admin || !parent || busy || balance == null) return;
     final started = epoch;
-    final name = account.roster!.groups[id]!;
+    final name = account.roster!.profiles[id]!;
     final limit = durationLabel(balance['minutes'] as int);
     final confirmed = await prompt(
       Prompt(
         'Réinitialiser le compteur de $name ?',
-        '$name retrouvera $limit à partager entre ses appareils jusqu’à minuit '
-            '(heure de Paris). Le planning, les bonus, les limites des profils '
-            'et les blocages restent inchangés.',
+        'Le temps utilisé aujourd’hui sera remis à zéro. '
+            'Le planning prévoit $limit à partager entre les appareils de $name '
+            'jusqu’à minuit (heure de Paris). Les bonus restants, les limites '
+            'des profils et les blocages sont conservés.',
         const [],
         action: 'Réinitialiser',
       ),
@@ -643,7 +709,7 @@ extension _FamilyManagement on _FamilyHomeState {
     final result = await showDialog<ChildPlan>(
       context: context,
       builder: (_) => PlanEditor(
-        name: r.groups[id]!,
+        name: r.profiles[id]!,
         plan:
             r.plans[id] ??
             ChildPlan.standard(
@@ -664,7 +730,7 @@ extension _FamilyManagement on _FamilyHomeState {
     final result = await showDialog<({Set<String>? allowed})>(
       context: context,
       builder: (_) => ChildAppsEditor(
-        name: r.groups[id]!,
+        name: r.profiles[id]!,
         allowed: r.allowed[id],
         devices: devicesFor(id),
       ),
@@ -680,7 +746,7 @@ extension _FamilyManagement on _FamilyHomeState {
     }
   }
 
-  Future<void> installFor(List<RowData> targets, String? group) async {
+  Future<void> installFor(List<RowData> targets, String? profile) async {
     if (!online) return notify('Configurez le relais familial.');
     final started = epoch;
     final account = family;
@@ -688,10 +754,12 @@ extension _FamilyManagement on _FamilyHomeState {
       context: context,
       builder: (_) => InstallDialog(
         devices: targets,
-        allowed: roster?.allowed[group],
+        allowed: profile == null && targets.length == 1
+            ? roster?.appsFor(targets.single['channel'] as String)
+            : roster?.allowed[profile],
         apps: [
-          if (group != null)
-            for (final device in devicesFor(group)) ...rows(device['apps']),
+          if (profile != null)
+            for (final device in devicesFor(profile)) ...rows(device['apps']),
         ],
       ),
     );
@@ -704,7 +772,7 @@ extension _FamilyManagement on _FamilyHomeState {
       await execute('installChildApp', result);
       return;
     }
-    if (busy || group == null || account == null) return;
+    if (busy || profile == null || account == null) return;
     final failed = <String>[];
     familySetState(() => busy = true);
     try {
@@ -722,7 +790,7 @@ extension _FamilyManagement on _FamilyHomeState {
             roster?.version != account.roster?.version) {
           return;
         }
-        if (!devicesFor(group).any((d) => d['channel'] == channel)) continue;
+        if (!devicesFor(profile).any((d) => d['channel'] == channel)) continue;
         try {
           await _FamilyHomeState.channel.invokeMethod<void>('installChildApp', {
             ...result,
@@ -810,17 +878,17 @@ extension _FamilyManagement on _FamilyHomeState {
     }
   }
 
-  Future<void> deleteProfile(String group) async {
+  Future<void> deleteProfile(String profile) async {
     final current = family!;
     final ok = await prompt(
       Prompt(
         'Supprimer cet enfant ?',
-        'Les appareils de ${current.roster!.groups[group]} resteront associés à la famille. Le planning commun et la sélection d’applications seront retirés.',
+        'Les appareils de ${current.roster!.profiles[profile]} resteront associés à la famille. Le planning commun et la sélection d’applications seront retirés.',
         const [],
         action: 'Supprimer',
       ),
     );
-    if (ok != null) await editFamily(current, (r) => r.removeGroup(group));
+    if (ok != null) await editFamily(current, (r) => r.removeProfile(profile));
   }
 
   Future<void> shareLocalDevices() async {

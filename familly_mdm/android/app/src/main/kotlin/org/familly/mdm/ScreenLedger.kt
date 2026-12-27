@@ -101,11 +101,11 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         val zone = ZoneId.systemDefault()
         val start = Instant.ofEpochMilli(prior.renewAt).atZone(zone).minusDays(1).toInstant().toEpochMilli()
         if (prior.renewAt <= now || reset.issued < start) return false
-        // Settle any running bonus first. Restore only the base minutes and
-        // consume the command in the same commit, even if the mailbox replays it.
+        // Settle the interval up to the reset. Carry only the unspent reward
+        // into the new counter, without reopening any completed series.
         val paused = prior.tick(now, elapsed, boot, false, zone, random::nextLong)
-        check(p.edit().putLong(key, reset.issued)
-            .write(profile, paused.copy(used = paused.bonusUsed)).commit()) {
+        val restored = paused.copy(used = 0, bonusUsed = 0, earned = paused.bonusRemaining)
+        check(p.edit().putLong(key, reset.issued).write(profile, restored).commit()) {
             "Réinitialisation du compteur impossible."
         }
         return true
@@ -202,7 +202,10 @@ internal class ScreenLedger(private val p: SharedPreferences) {
         if (!needsProfile) {
             val counting = active && !close && shared?.punishment == null
             val bonus = shared?.let { groupBonus(it, now, elapsed, boot, counting) }
-            val countLocal = shared == null || (child != null && shared.credit > 0 && bonus?.bonusRemaining == 0L)
+            // A scheduled family profile has just one counter, on the relay.
+            // Only independent tablet profiles also enforce a local cap.
+            val localCap = child?.planned == false
+            val countLocal = shared == null || (localCap && shared.credit > 0 && bonus?.bonusRemaining == 0L)
             val prior = read(child)
             val budget = prior.tick(now, elapsed, boot, counting && countLocal, ZoneId.systemDefault(), random::nextLong)
             if (budget != prior && (budget.renewAt != prior.renewAt || budget.boot != prior.boot ||
@@ -211,9 +214,10 @@ internal class ScreenLedger(private val p: SharedPreferences) {
             }
             if (!close || child == null) {
                 if (bonus == null) return budget
+                val localUsed = if (localCap) budget.used - budget.bonusUsed else 0L
                 return bonus.copy(
-                    shared = shared, used = budget.used - budget.bonusUsed + bonus.bonusUsed,
-                    renewAt = if (child != null && bonus.bonusRemaining == 0L &&
+                    shared = shared, used = localUsed + bonus.bonusUsed,
+                    renewAt = if (localCap && bonus.bonusRemaining == 0L &&
                         budget.baseRemaining < shared.remaining) budget.renewAt else bonus.renewAt,
                 )
             }

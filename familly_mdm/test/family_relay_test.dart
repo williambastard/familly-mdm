@@ -54,7 +54,59 @@ void _expectNoParentAccess(FamilyAccount account) {
   expect(jsonDecode(account.save()), isNot(contains('master')));
 }
 
+Future<FamilyJson> _reserve(HttpClient client, Uri route, String auth) async {
+  final request = await client.putUrl(route.resolve('time'));
+  request.headers
+    ..set(HttpHeaders.authorizationHeader, auth)
+    ..contentType = ContentType.json;
+  final bytes = utf8.encode(
+    jsonEncode({'active': true, 'lease': '', 'unused': 0}),
+  );
+  request.contentLength = bytes.length;
+  request.add(bytes);
+  final response = await request.close();
+  expect(response.statusCode, 200);
+  return jsonDecode(await response.transform(utf8.decoder).join());
+}
+
 void main() {
+  test('Une punition suit un seul profil sur deux Android', () async {
+    final port = await _startRelay();
+    final api = FamilyApi(
+      'https://relay.example',
+      FamilyApi.generateCode(),
+      transport: (uri, auth, body) => familyHttp(
+        uri.replace(scheme: 'http', host: '127.0.0.1', port: port),
+        auth,
+        body,
+      ),
+    );
+    var parent = await api.create('Parent', [
+      {..._phone, 'name': 'Téléphone'},
+      {..._tablet, 'platform': 'android', 'name': 'Tablette'},
+    ]);
+    late String lea, zoe;
+    parent = await api.edit(parent, (r) {
+      lea = r.editProfile(null, 'Léa', {_phone['channel']!, _tablet['channel']!},
+          verifier: base64.encode(List.filled(32, 1)));
+      zoe = r.editProfile(null, 'Zoé', {_tablet['channel']!},
+          verifier: base64.encode(List.filled(32, 2)));
+    });
+    final before = await api.watchTime(parent);
+    await api.setPunishment(parent, lea, minutes: 15);
+    final live = await api.watchTime(parent, before.revision);
+    final session = live.budgets[lea]!['punishment'];
+    expect(session['total'], 15);
+    expect(live.budgets[zoe], before.budgets[zoe]);
+    expect((await api.refresh(parent)).budgets[lea]!['punishment'], session);
+    expect(parent.save(), isNot(contains(session['id'])));
+    await expectLater(api.setPunishment(parent, lea, minutes: 300),
+        throwsA(isA<FamilyError>().having((e) => e.status, 'HTTP', 409)));
+    await api.setPunishment(parent, lea, stopSession: session['id']);
+    final after = await api.watchTime(parent, live.revision);
+    expect(after.budgets, before.budgets);
+  });
+
   test(
     'Chaque Android ne reçoit que les profils qui lui sont associés',
     () async {
@@ -135,6 +187,28 @@ void main() {
       );
       await expectLater(read(0, zoe), missing);
 
+      // On the shared tablet a second code must spend from a different
+      // account. The tablet's directory itself cannot spend any time.
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<FamilyJson> reserve(int device, [String? id]) {
+        final hmac = Hmac(sha256, List.generate(16, (i) => i + device));
+        final suffix = id == null ? '' : '/$id';
+        final key = hmac.convert(utf8.encode('familly/apps/v1/auth$suffix'));
+        return _reserve(client, route, 'FamillyApps $key');
+      }
+
+      expect((await reserve(16)).containsKey('credit'), isFalse);
+      final a = await reserve(0, lea);
+      final b = await reserve(16, lea);
+      final c = await reserve(16, zoe);
+      expect([a['id'], b['id'], c['id']], [lea, lea, zoe]);
+      expect(c['remaining'], 30 * 60000);
+      if (a['renewAt'] == b['renewAt']) {
+        expect(b['remaining'], a['remaining'] - a['credit']);
+      }
+      expect((await reserve(0, zoe))['assigned'], 0);
+
       parent = await api.edit(FamilyAccount.read(parent.save()), (r) {
         r.editProfile(lea, 'Lili', {phone, tablet});
         r.allowed[lea] = {'org.example.game'};
@@ -149,10 +223,25 @@ void main() {
         expect(child['verifier'], leaCode);
         expect(child['allowed'], ['org.example.game']);
       }
+      final previous = parent.roster!.profileRevision(phone);
+      final replacement = base64.encode(List.filled(32, 3));
+      parent = await api.edit(parent, (r) {
+        r.editProfile(lea, 'Lili', {phone, tablet}, verifier: replacement);
+      });
+      expect(parent.roster!.profileRevision(phone), isNot(previous));
+      for (final device in [0, 16]) {
+        final directory = (await read(device))['directory'];
+        final codes = {
+          for (final child in directory['children'])
+            child['id']: child['verifier'],
+        };
+        expect(codes, {lea: replacement, if (device == 16) zoe: zoeCode});
+      }
       parent = await api.edit(parent, (r) => r.assign(tablet, {zoe}));
       final remaining = (await read(16))['directory'];
       expect(remaining['children'].single['id'], zoe);
       await expectLater(read(16, lea), missing);
+      expect((await reserve(16, lea))['assigned'], 0);
       final before = parent.roster!.profileRevision(phone);
       parent = await api.edit(parent, (r) => r.removeGroup(zoe));
       expect(parent.roster!.profileRevision(phone), before);
@@ -167,6 +256,14 @@ void main() {
         r.editProfile(lea, 'Lila', {phone});
       });
       expect((await read(16))['directory']['children'], isEmpty);
+      // Reassigning an old group after a removal must replace the empty
+      // directory with the group's own grant, including after a reload.
+      parent = await api.edit(parent, (r) {
+        r.editGroup(null, 'Ancien groupe', {tablet});
+      });
+      expect((await read(16)).containsKey('directory'), isFalse);
+      parent = FamilyAccount.read(parent.save());
+      expect(parent.roster!.childOf(tablet), 'Ancien groupe');
       await api.edit(parent, (r) => r.removeDevice(tablet));
       await expectLater(read(16), missing);
       expect((await read(0))['directory']['children'].single['id'], lea);
@@ -223,20 +320,8 @@ void main() {
       // Exercise the same HTTP route and member credentials as both Androids.
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
-      Future<FamilyJson> reserve(int device) async {
-        final request = await client.putUrl(route.resolve('time'));
-        request.headers
-          ..set(HttpHeaders.authorizationHeader, auth(device))
-          ..contentType = ContentType.json;
-        final bytes = utf8.encode(
-          jsonEncode({'active': true, 'lease': '', 'unused': 0}),
-        );
-        request.contentLength = bytes.length;
-        request.add(bytes);
-        final response = await request.close();
-        expect(response.statusCode, 200);
-        return jsonDecode(await response.transform(utf8.decoder).join());
-      }
+      Future<FamilyJson> reserve(int device) =>
+          _reserve(client, route, auth(device));
 
       final reservations = await Future.wait([reserve(0), reserve(16)]);
       parent = await api.refresh(parent);

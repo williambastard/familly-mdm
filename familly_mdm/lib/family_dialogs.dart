@@ -467,7 +467,7 @@ class FamilyProfileEditor extends StatefulWidget {
 
 class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
   late final r = widget.roster;
-  late final name = TextEditingController(text: r.groups[widget.id]);
+  late final name = TextEditingController(text: r.profiles[widget.id]);
   final code = TextEditingController();
   final confirmation = TextEditingController();
   late final selected = <String>{
@@ -476,6 +476,7 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
   };
   bool saving = false;
   String? error;
+  final errorLabel = GlobalKey();
   bool get existing => widget.id != null && r.hasCode(widget.id!);
   @override
   void dispose() {
@@ -492,7 +493,7 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
       if (label.length > 32) {
         throw const FamilyError('Le prénom est limité à 32 caractères.');
       }
-      if (r.groups.entries.any(
+      if (r.profiles.entries.any(
         (e) =>
             e.key != widget.id && e.value.toLowerCase() == label.toLowerCase(),
       )) {
@@ -526,6 +527,10 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
               ? e.message
               : 'Impossible de préparer le code. Vérifiez la session parent.';
           saving = false;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final label = errorLabel.currentContext;
+          if (label != null) Scrollable.ensureVisible(label);
         });
       }
     }
@@ -595,7 +600,7 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
                   children: [
                     if (r.profilesFor(e.key).any((id) => id != widget.id))
                       Text(
-                        'Aussi utilisé par ${r.profilesFor(e.key).where((id) => id != widget.id).map((id) => r.groups[id]).join(', ')}',
+                        'Aussi utilisé par ${r.profilesFor(e.key).where((id) => id != widget.id).map((id) => r.profiles[id]).join(', ')}',
                       ),
                     if (r.platforms[e.key] == 'ios')
                       const Text(
@@ -625,6 +630,7 @@ class _FamilyProfileEditorState extends State<FamilyProfileEditor> {
           if (error != null)
             Text(
               error!,
+              key: errorLabel,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
         ],
@@ -682,7 +688,7 @@ class _DeviceProfilesDialogState extends State<DeviceProfilesDialog> {
           const Text(
             'Choisissez un ou plusieurs profils. Le code et les applications suivront chaque enfant.',
           ),
-          for (final entry in widget.roster.groups.entries)
+          for (final entry in widget.roster.profiles.entries)
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,

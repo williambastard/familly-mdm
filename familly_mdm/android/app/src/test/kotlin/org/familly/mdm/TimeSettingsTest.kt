@@ -25,6 +25,12 @@ class TimeSettingsTest {
             child.deviceState(mapOf("protected" to true, "time" to legacy + time)),
         )["localTime"]
         assertEquals(sample, read(sample))
+        for (used in listOf(10_000L, 0L)) {
+            val measured = sample + ("used" to used)
+            assertEquals(measured, read(measured))
+            assertFalse(command(legacy + measured).containsKey("used"))
+        }
+        assertNull(read(sample + ("used" to -1)))
         assertNull(read(sample + ("shared" to true)))
         assertNull(read(sample + ("needsProfile" to true)))
         assertNull(read(sample + ("remaining" to -1)))

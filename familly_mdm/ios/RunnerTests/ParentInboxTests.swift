@@ -212,14 +212,22 @@ final class ParentInboxTests: XCTestCase {
     let sample: [String: Any] = ["remaining": 9000, "sampledAt": 1_800_000_000_000, "counting": true]
     XCTAssertTrue(try inbox.receiveDeviceState(report(sample)))
     XCTAssertFalse(try inbox.receiveDeviceState(report(sample)))
+    var measured = sample
+    measured["used"] = 120000
+    XCTAssertTrue(try inbox.receiveDeviceState(report(measured)))
+    measured["used"] = 0
+    measured["remaining"] = 45 * 60_000
+    XCTAssertTrue(try inbox.receiveDeviceState(report(measured)))
     var desired = settings
     desired["protected"] = true
     try inbox.setDeviceSettings(channels: [channel], values: desired)
     inbox = try JSONDecoder().decode(ParentInbox.self, from: JSONEncoder().encode(inbox))
     let row = try XCTUnwrap(inbox.children.first?["settings"] as? [String: Any])
     let local = try XCTUnwrap(row["localTime"] as? [String: Any])
-    XCTAssertEqual(local["remaining"] as? Int64, 9000)
+    XCTAssertEqual(local["remaining"] as? Int64, 45 * 60_000)
+    XCTAssertEqual(local["used"] as? Int64, 0)
     XCTAssertNil((row["time"] as? [String: Any])?["remaining"])
+    XCTAssertNil((row["time"] as? [String: Any])?["used"])
     XCTAssertTrue(try inbox.receiveDeviceState(report(["shared": true])))
     XCTAssertNil((inbox.children.first?["settings"] as? [String: Any])?["localTime"])
   }

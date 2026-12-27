@@ -255,8 +255,12 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
             val sampledAt = time.integer("sampledAt")
             require(!time.optBoolean("shared") && !time.optBoolean("needsProfile") &&
                 sampledAt > 0 && remaining in 0..172_800_000L)
-            mapOf("localTime" to mapOf("remaining" to remaining, "sampledAt" to sampledAt,
-                "counting" to (time.get("counting") as Boolean)))
+            mapOf("localTime" to buildMap<String, Any> {
+                put("remaining", remaining)
+                put("sampledAt", sampledAt)
+                put("counting", time.get("counting") as Boolean)
+                if (time.has("used")) put("used", time.integer("used").also { require(it in 0..172_800_000L) })
+            })
         }.getOrNull().orEmpty()
         return mapOf("protected" to body.getBoolean("protected"),
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,

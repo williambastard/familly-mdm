@@ -135,6 +135,7 @@ class _Phone {
         expect(state['admin'], isTrue);
         state['time'] = {
           ...state['time'] as Map,
+          'used': 0,
           'remaining': 1800000,
           'locked': false,
         };
@@ -382,13 +383,17 @@ void main() {
     final phone = _Phone()
       ..state['time'] = {
         ..._timeout,
+        'used': 1800000,
         'profiles': {'revision': 'v1', 'children': []},
       };
     const reset = 'Réinitialiser le compteur';
     await phone.start(tester);
     expect(find.text(reset), findsNothing);
     await _unlock(tester);
+    expect(find.text('Temps utilisé · 30 min 00 s'), findsOneWidget);
     await _tap(tester, reset);
+    expect(find.textContaining('remis à zéro'), findsOneWidget);
+    expect(find.textContaining('bonus restants'), findsOneWidget);
     expect(find.textContaining('30 min du jour'), findsOneWidget);
     await _tap(tester, 'Annuler');
     expect(phone.actions.map((c) => c.method), ['unlock']);
@@ -397,10 +402,32 @@ void main() {
     expect(phone.actions.map((c) => c.method), ['unlock', 'resetTime']);
     expect(phone.actions.last.arguments, {'revision': 'v1', 'slot': 0});
     expect(find.text('30 min 00 s restantes'), findsOneWidget);
+    expect(find.text('Temps utilisé · 0 min 00 s'), findsOneWidget);
     await tester.tap(find.byTooltip('Verrouiller'));
     await tester.pumpAndSettle();
     expect(find.text(reset), findsNothing);
     expect(find.text('Time Out !'), findsNothing);
+  });
+
+  testWidgets('Un profil familial fermé renvoie au compteur du parent', (
+    tester,
+  ) async {
+    final phone = _Phone()
+      ..state['time'] = {
+        ..._time,
+        'needsProfile': true,
+        'profiles': {
+          'familyManaged': true,
+          'revision': 'v1',
+          'children': [
+            {'name': 'Léa', 'planned': true},
+          ],
+        },
+      };
+    await phone.start(tester);
+    await _unlock(tester);
+    expect(find.textContaining('réinitialiser le temps partagé'), findsOneWidget);
+    expect(find.text('Réinitialiser le compteur d’un profil'), findsNothing);
   });
 
   testWidgets('Verrouiller la session annule la remise à zéro', (tester) async {

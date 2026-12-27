@@ -9,7 +9,7 @@ import 'components.dart';
 import 'family.dart';
 import 'requests.dart';
 import 'remote_install.dart';
-import 'screen_time.dart' show screenTimeLabel;
+import 'screen_time.dart' show screenTimeLabel, usedTimeLabel;
 
 const _days = [
   'Lundi',
@@ -50,6 +50,7 @@ class FamilyChildCard extends StatelessWidget {
     required this.onEdit,
     required this.onPlan,
     this.onResetTime,
+    this.onPunishment,
     required this.onApps,
     required this.onInstall,
     required this.onRemove,
@@ -65,6 +66,7 @@ class FamilyChildCard extends StatelessWidget {
   final VoidCallback onEdit, onPlan, onApps, onRemove;
   final VoidCallback? onInstall;
   final VoidCallback? onResetTime;
+  final VoidCallback? onPunishment;
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +81,7 @@ class FamilyChildCard extends StatelessWidget {
           ).subtract(const Duration(hours: 12));
     final limit = live?['minutes'] as int? ?? plan?.minutes(today);
     final spent = live?['charged'] as int?;
+    final punishment = live?['punishment'] as FamilyJson?;
     final holiday = plan?.onHoliday(today) ?? false;
     final accent = holiday ? forest : indigo;
     return Panel(
@@ -200,7 +203,7 @@ class FamilyChildCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (onResetTime != null && spent != null && spent > 0 && limit != 0)
+            if (onResetTime != null && spent != null && spent > 0)
               TextButton.icon(
                 onPressed: onResetTime,
                 icon: const Icon(Icons.restart_alt_rounded),
@@ -236,6 +239,24 @@ class FamilyChildCard extends StatelessWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: onApps,
             ),
+            if (onPunishment != null) ...[
+              const Divider(height: 1),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.hourglass_bottom_rounded,
+                  color: punishment == null ? indigo : amber,
+                ),
+                title: Text(punishment == null ? 'Mode punition' : 'Punition en cours'),
+                subtitle: Text(
+                  punishment == null
+                      ? 'Choisir la durée et les questions'
+                      : '${punishment['answered']} / ${punishment['total']} questions · Arrêter la punition',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onPunishment,
+              ),
+            ],
             if (onInstall != null)
               OutlinedButton.icon(
                 onPressed: onInstall,
@@ -317,7 +338,8 @@ class _BalanceDisplayState extends State<_BalanceDisplay> {
     final active = running.where((ms) => ms > elapsed);
     final reserved = active.fold<int>(0, (total, ms) => total + ms - elapsed);
     final total = limit * 60000;
-    final remaining = (total - (spent ?? 0) + reserved).clamp(0, total);
+    final used = max(0, (spent ?? 0) - reserved);
+    final remaining = max(0, total - used);
     final seconds = (remaining + 999) ~/ 1000;
     final live = widget.balance?['running'] != null;
     final label = live
@@ -350,6 +372,13 @@ class _BalanceDisplayState extends State<_BalanceDisplay> {
           ),
         ],
         const SizedBox(height: 6),
+        if (spent != null)
+          Text(
+            live || used == 0
+                ? usedTimeLabel(used)
+                : 'Temps débité · ${screenTimeLabel(used)}',
+            style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+          ),
         Text(switch (active.length) {
           _ when spent == null => 'Limite commune aux Android gérés',
           _ when !live => 'Solde hors réservations · Actualisation périodique',

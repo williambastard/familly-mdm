@@ -52,6 +52,33 @@ void main() {
     expect(find.text('Dernière mesure · 1 min 30 s'), findsOneWidget);
   });
 
+  testWidgets('Le relevé local repart à zéro avec le bonus restant', (
+    tester,
+  ) async {
+    var now = 1800000000000;
+    Future<void> show(int used, int remaining) => tester.pumpWidget(
+      MaterialApp(
+        home: LocalTimeLabel({
+          'sampledAt': now,
+          'remaining': remaining,
+          'used': used,
+          'counting': true,
+        }, now: () => DateTime.fromMillisecondsSinceEpoch(now)),
+      ),
+    );
+    await show(1810000, 50000);
+    expect(find.text('Temps utilisé · 30 min 10 s'), findsOneWidget);
+    now += 1000;
+    await show(0, 1850000);
+    expect(find.text('Temps utilisé · 0 min 00 s'), findsOneWidget);
+    expect(find.text('En direct · 30 min 50 s'), findsOneWidget);
+    now += 1000;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Temps utilisé · 0 min 01 s'), findsOneWidget);
+    expect(find.text('En direct · 30 min 49 s'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('Le temps des autres écrans respecte le plafond local et le bonus', () {
     final time = {
       'remaining': 95000,
@@ -101,9 +128,11 @@ void main() {
       final running = _balance(60000, [10000, 5000]);
       await show(running);
       expect(find.text('29 min 15 s sur 30 min'), findsOneWidget);
+      expect(find.text('Temps utilisé · 0 min 45 s'), findsOneWidget);
       expect(find.text('En direct · 2 appareils actifs'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('29 min 13 s sur 30 min'), findsOneWidget);
+      expect(find.text('Temps utilisé · 0 min 47 s'), findsOneWidget);
       await show(running);
       await tester.pump(const Duration(seconds: 5));
       expect(find.text('29 min 04 s sur 30 min'), findsOneWidget);

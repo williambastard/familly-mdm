@@ -175,18 +175,26 @@ class ChildProfilesTest {
         val result = tick(minute + 5000)
         assertEquals(renewal, result.renewAt)
         assertEquals(rules, result.rules)
+        assertEquals(0L, result.used)
+        assertEquals(0L, result.bonusUsed)
         assertEquals(minute, result.baseRemaining)
         assertEquals(115000L, result.bonusRemaining)
+        assertEquals(175000L, result.remaining)
         assertEquals(1, result.completedSeries)
         book = ScreenLedger(prefs)
         assertFalse(book.resetTime(reset, start + 2 * minute, 2 * minute, 1))
-        assertEquals(5000L, tick(2 * minute).baseRemaining)
+        val resumed = tick(2 * minute)
+        assertEquals(55_000L, resumed.used)
+        assertEquals(5000L, resumed.baseRemaining)
+        assertEquals(115000L, resumed.bonusRemaining)
         assertTrue(tick(4 * minute).locked)
         book.setAccess(DeviceAccess(1, true))
         val second = reset.copy(issued = start + 4 * minute)
         assertTrue(book.resetTime(second, second.issued, 4 * minute, 1))
         val blocked = tick(5 * minute)
         assertTrue(blocked.locked && blocked.access.blocked)
+        assertEquals(0L, blocked.used)
+        assertEquals(0L, blocked.bonusRemaining)
         assertEquals(minute, blocked.remaining)
         book.setAccess(DeviceAccess(2, false))
         assertFalse(tick(5 * minute).locked)
@@ -194,6 +202,21 @@ class ChildProfilesTest {
         assertFalse(tick(6 * minute).canEarn)
         tick(renewal - start)
         assertFalse(book.resetTime(second.copy(issued = renewal - 1), renewal + 100, renewal - start + 100, 1))
+    }
+
+    @Test fun plannedProfileReceivesTheFullSharedAllowanceAfterReset() {
+        val book = ScreenLedger(preferences())
+        val child = ChildProfile("a".repeat(32), "Léa", null, "", emptySet(), planned = true)
+        book.installDirectory(ChildProfiles(children = listOf(child)))
+        book.open(child, book.generation, 0, 1)
+        val full = SharedBalance(child.id, credit = 30_000, remaining = 1440 * minute,
+            minutes = 1440, renewal = start + 60 * minute)
+        book.sample(start, 0, 1, true, shared = full)
+        book.sample(start + 30_000, 30_000, 1, true, shared = full.spend(30_000))
+        val restored = book.sample(start + 30_000, 30_000, 1, true, shared = full)
+        assertEquals(full.remaining, restored.displayRemaining)
+        assertEquals(full.renewal, restored.renewAt)
+        assertEquals(0L, restored.used)
     }
 
     @Test fun encryptedResetTargetsOnlyTheConfirmedProfileAndRevision() {
@@ -229,7 +252,9 @@ class ChildProfilesTest {
         assertEquals(29 * minute, tick(3 * minute).remaining)
         tick(3 * minute, true)
         login(1, 3 * minute)
-        assertEquals(40 * minute, tick(3 * minute).remaining)
+        val reset = tick(3 * minute)
+        assertEquals(0L, reset.used)
+        assertEquals(40 * minute, reset.remaining)
     }
 
     @Test fun remoteBlockAndFailedAttemptsSurviveRestartAndDoNotStartTheClock() {
@@ -359,6 +384,24 @@ class ChildProfilesTest {
         assertEquals(30 * minute, local.remaining)
     }
 
+    @Test fun punishmentPausesRunningBonusWithoutConsumingItOrCreditingAnExercise() {
+        val book = ScreenLedger(preferences())
+        book.configure(TimeRules(bonusMinutes = 2, questionsPerSeries = 1))
+        val group = SharedBalance("a".repeat(32), minutes = 30, renewal = start + 60 * minute)
+        val punished = group.copy(punishment = Punishment("b".repeat(32), 15, start, start + 15 * minute, 0, 0, 15))
+        fun tick(t: Long, balance: SharedBalance) = book.sample(start + t, t, 1, true, shared = balance)
+        val expired = tick(0, group)
+        val turn = checkNotNull(expired.turn(testCatalog))
+        book.saveAnswer(expired.answer(turn.id, turn.exercise.correct, turn))
+        tick(0, group)
+        assertTrue(tick(10_000, punished).locked)
+        assertEquals(110_000L, tick(12 * minute, punished).remaining)
+        val resumed = tick(15 * minute, group)
+        assertEquals(110_000L, resumed.remaining)
+        assertEquals(1, resumed.completedSeries)
+        assertFalse(resumed.locked)
+    }
+
     @Test fun profileBonusPausesOnLogoutAndNeverConsumesReturnedGroupTime() {
         val book = ScreenLedger(preferences())
         book.configure(TimeRules(minutes = 1, bonusMinutes = 2, questionsPerSeries = 1))
@@ -453,11 +496,17 @@ class ChildProfilesTest {
         assertEquals(setOf(math), firstChild.appPolicy)
         assertTrue(firstChild.planned)
         assertNull(phone.profiles.identify("0011"))
-        assertEquals(setOf(drawing), tablet.profiles.identify("0011")!!.appPolicy)
+        val sibling = tablet.profiles.identify("0011")!!
+        assertEquals(setOf(drawing), sibling.appPolicy)
+        assertEquals(setOf(math), tablet.profiles.catalogApps(firstChild.id))
+        assertEquals(setOf(drawing), tablet.profiles.catalogApps(sibling.id))
+        assertEquals(emptySet<String>(), phone.profiles.catalogApps(sibling.id))
+        assertEquals(emptySet<String>(), tablet.profiles.catalogApps(null))
         val reboot = ScreenLedger(prefs)
         assertTrue(reboot.needsProfile && reboot.familyManaged)
         assertTrue(reboot.profiles.children.all { it.planned })
         reboot.installDirectory(assigned(1))
+        assertEquals(emptySet<String>(), reboot.profiles.catalogApps(firstChild.id))
         assertNull(reboot.profiles.identify("012345"))
         assertEquals("Léo", reboot.profiles.identify("0011")!!.name)
         reboot.installDirectory(assigned())
