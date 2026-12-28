@@ -117,12 +117,15 @@ void main() {
     expect(find.byType(TextField), findsNothing);
   });
 
-  testWidgets('Les trois onglets parent restent utilisables en gros texte', (
+  testWidgets('Les onglets parent restent utilisables en gros texte', (
     tester,
   ) async {
     await start(tester);
     await tap(tester, 'Téléphones');
     expect(find.text(_phone['name']!), findsOneWidget);
+    await tap(tester, 'Séries');
+    expect(find.text(_phone['name']!), findsOneWidget);
+    expect(find.text('Temps d’écran'), findsNothing);
     await tap(tester, 'Réglages');
     expect(find.text('Relais familial'), findsOneWidget);
     await tap(tester, 'Demandes');

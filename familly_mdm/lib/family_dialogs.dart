@@ -714,7 +714,7 @@ class _DeviceProfilesDialogState extends State<DeviceProfilesDialog> {
               subtitle: widget.roster.hasCode(entry.key)
                   ? null
                   : const Text(
-                      'Ancien profil · Définir un code dans Mes enfants avant le partage.',
+                      'Ancien profil · Définir un code dans l’onglet Enfants avant le partage.',
                     ),
               onChanged: (v) => setState(() {
                 if (v == true) {

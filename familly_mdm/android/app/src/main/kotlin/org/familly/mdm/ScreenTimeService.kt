@@ -103,6 +103,25 @@ class ScreenTimeService : Service() {
             service.update()
         }
 
+        // Keep lock task and its activity-start restriction in force. Only
+        // the system permission dialog gets a temporary entry, never a
+        // speech provider, the keyboard, or the Android settings app.
+        internal fun beginReadingPrompt(activity: MainActivity, controller: ComponentName) {
+            check(MainActivity.foreground === activity && !activity.parentSession &&
+                ScreenTime.interactive(activity) && ScreenTime.reading(activity) != null)
+            val service = checkNotNull(running)
+            service.readingPrompt = controller.packageName
+            service.update()
+            check(service.readingPrompt != null && service.policy.isLockTaskPermitted(controller.packageName))
+        }
+
+        internal fun endReadingPrompt() {
+            val service = running ?: return
+            if (service.readingPrompt == null) return
+            service.readingPrompt = null
+            service.update()
+        }
+
         // Re-evaluate the kiosk immediately on the main thread, even with another app in front.
         internal fun accessChanged(context: Context) {
             val service = running
@@ -133,6 +152,8 @@ class ScreenTimeService : Service() {
     private val installations by lazy { FamilyPolicy(applicationContext) }
     @Volatile private var configuration: ParentConfiguration? = null
     private var wasConfiguring = false
+    private var readingPrompt: String? = null
+    private var appliedPrompt: String? = null
     private var canShowMessages = false
     private var locked: Boolean? = null
     private var counting = false
@@ -301,6 +322,7 @@ class ScreenTimeService : Service() {
     }
 
     override fun onDestroy() {
+        endReadingPrompt()
         endConfiguration()
         ScreenTime.sample(this, close = true)
         running = null
@@ -329,6 +351,7 @@ class ScreenTimeService : Service() {
                 b = ScreenTime.sample(this, pause)
             }
             val kiosk = b.locked && !configuring
+            if (!kiosk || !interactive || !b.canEarn) readingPrompt = null
             if (reports.changed(b, SystemClock.elapsedRealtime(), ScreenTime.profileRevision(this))) reportLocalTime()
             // Includes service restarts and devices which unlock without USER_PRESENT.
             val ready = interactive && !configuring && !kiosk
@@ -341,7 +364,7 @@ class ScreenTimeService : Service() {
             // The kiosk may finish closing after the profile has already changed.
             var notifyTime = transition || b.counting != counting
             counting = b.counting
-            if (transition || warning.isNotEmpty()) {
+            if (transition || readingPrompt != appliedPrompt || warning.isNotEmpty()) {
                 val oldWarning = warning
                 // A policy rejected by one manufacturer must not disable the other protections.
                 val failures = mutableListOf<String>()
@@ -356,7 +379,10 @@ class ScreenTimeService : Service() {
                 applyPolicy("heure") { restriction(UserManager.DISALLOW_CONFIG_DATE_TIME, true) }
                 applyPolicy("appels") { TimeoutCalls.enforce(this, b.locked) }
                 applyPolicy("superpositions") { restriction(UserManager.DISALLOW_CREATE_WINDOWS, kiosk) }
-                applyPolicy("verrouillage") { configureKiosk(kiosk) }
+                applyPolicy("verrouillage") {
+                    configureKiosk(kiosk)
+                    appliedPrompt = readingPrompt
+                }
                 if (b.needsProfile || needsProfile != false || oldWarning.isNotEmpty()) {
                     applyPolicy("applications") { installations.refreshProfileApps() }
                 }
@@ -425,7 +451,8 @@ class ScreenTimeService : Service() {
             val block = if (Build.VERSION.SDK_INT >= 30)
                 DevicePolicyManager.LOCK_TASK_FEATURE_BLOCK_ACTIVITY_START_IN_TASK else 0
             policy.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD or block)
-            policy.setLockTaskPackages(admin, arrayOf(packageName, *TimeoutCalls.systemPackages(this)))
+            val packages = listOfNotNull(packageName, readingPrompt) + TimeoutCalls.systemPackages(this)
+            policy.setLockTaskPackages(admin, packages.distinct().toTypedArray())
         } else if (policy.isLockTaskPermitted(packageName)) {
             if (activities.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_LOCKED) {
                 runCatching { MainActivity.foreground?.stopLockTask() }

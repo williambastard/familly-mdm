@@ -132,20 +132,10 @@ class FamilyChildCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                PopupMenuButton<String>(
-                  tooltip: 'Gérer $name',
-                  onSelected: (action) =>
-                      action == 'remove' ? onRemove() : onEdit(),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'edit',
-                      child: Text('Prénom, code et appareils'),
-                    ),
-                    PopupMenuItem(
-                      value: 'remove',
-                      child: Text('Supprimer l’enfant'),
-                    ),
-                  ],
+                IconButton(
+                  tooltip: 'Supprimer le profil de $name',
+                  onPressed: onRemove,
+                  icon: const Icon(Icons.person_remove_outlined),
                 ),
               ],
             ),
@@ -214,15 +204,11 @@ class FamilyChildCard extends StatelessWidget {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.devices_rounded, color: indigo),
-              title: Text(
-                devices.isEmpty
-                    ? 'Associer un appareil'
-                    : 'Appareils (${devices.length})',
-              ),
+              title: const Text('Prénom, code et appareils'),
               trailing: const Icon(Icons.chevron_right),
               subtitle: Text(
                 hasCode
-                    ? 'Code synchronisé · Modifier le profil'
+                    ? 'Code synchronisé'
                     : 'Définir un code commun',
               ),
               onTap: onEdit,

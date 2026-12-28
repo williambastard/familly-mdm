@@ -17,6 +17,15 @@ const _phone = {
   'platform': 'android',
 };
 
+// Widget tests advance the countdown with pump(). Time spent building the
+// first frame on a busy machine must not age the relay sample.
+class _SampleClock extends FamilyClock {
+  _SampleClock(super.result, {super.roundTripMs});
+
+  @override
+  int get elapsed => transit;
+}
+
 FamilyJson _balance(int charged, List<int> running) => {
   'minutes': 30,
   'charged': charged,
@@ -44,7 +53,7 @@ void main() {
     'La punition suit le relais même si le parent a une autre heure',
     (tester) async {
       const now = 1800000000000;
-      final clock = FamilyClock({
+      final clock = _SampleClock({
         'serverTime': now,
         'waitedMs': 6000,
       }, roundTripMs: 6500);
@@ -190,6 +199,27 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    tester.view.physicalSize = const Size(320, 700);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDestination), findsNWidgets(5));
+    expect(find.byType(FamilyChildCard), findsNothing);
+    await tap('Séries');
+    expect(find.byType(FamilyChildCard), findsNothing);
+    expect(find.text('Séries d’exercices'), findsOneWidget);
+    await tap('Téléphones');
+    expect(find.byType(FamilyChildCard), findsNothing);
+    expect(find.text('Code Famille'), findsOneWidget);
+    await tap('Réglages');
+    expect(find.byType(FamilyChildCard), findsNothing);
+    expect(find.text('Code Famille'), findsNothing);
+    await tap('Enfants');
+    expect(find.byType(FamilyChildCard), findsOneWidget);
+    expect(find.text('Code Famille'), findsNothing);
+    tester.view.physicalSize = const Size(390, 1400);
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.pumpAndSettle();
     await tap('Mode punition');
     await tap('Lancer la punition');
     expect(commands.single, {
@@ -402,6 +432,8 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: FamilyHome(familyTransport: transport)),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Enfants'));
       await tester.pumpAndSettle();
       expect(reads, hasLength(1));
       reads.single.complete(snapshot('a', _balance(30000, [29900])));

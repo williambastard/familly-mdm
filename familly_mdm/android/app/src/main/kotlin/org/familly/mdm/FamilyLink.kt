@@ -273,7 +273,8 @@ internal class FamilyLink private constructor(private val key: ByteArray) {
         return mapOf("protected" to body.getBoolean("protected"),
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
             "time" to (readTimeSettings(time) + ("filter" to time.optBoolean("filter", false))),
-        ) + local + (body.optJSONObject("maintenance")?.let { mapOf("maintenance" to it) } ?: emptyMap()) +
+        ) + (if (body.has("deviceVersion")) mapOf("deviceVersion" to body.integer("deviceVersion")) else emptyMap()) +
+            local + (body.optJSONObject("maintenance")?.let { mapOf("maintenance" to it) } ?: emptyMap()) +
             (if (nonce == null) emptyMap() else mapOf("resetNonce" to nonce)) +
             (body.optJSONObject("profiles")?.let { mapOf("profiles" to readProfiles(it, command = false)) } ?: emptyMap())
     }

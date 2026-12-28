@@ -24,6 +24,7 @@ class DevicePicker extends StatefulWidget {
     required this.title,
     required this.action,
     this.description,
+    this.showAccess = true,
     this.initialChannel,
   });
 
@@ -31,6 +32,7 @@ class DevicePicker extends StatefulWidget {
   final String title;
   final String action;
   final String? description;
+  final bool showAccess;
   final String? initialChannel;
 
   @override
@@ -59,9 +61,7 @@ class _DevicePickerState extends State<DevicePicker> {
               key: ValueKey(device['channel']),
               contentPadding: EdgeInsets.zero,
               title: Text(device['name'] as String),
-              subtitle: widget.description == null
-                  ? null
-                  : Text(accessLabel(device)),
+              subtitle: !widget.showAccess ? null : Text(accessLabel(device)),
               value: selected.contains(device['channel']),
               onChanged: (value) => setState(() {
                 final channel = device['channel'] as String;
@@ -138,33 +138,25 @@ class AccessActions extends StatelessWidget {
   });
 
   final List<RowData> devices;
-  final void Function(bool blocked, {String? device}) onChange;
+  final ValueChanged<bool> onChange;
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (devices.length == 1)
-        PhoneAccessButton(
-          device: devices.single,
-          onChange: (blocked) =>
-              onChange(blocked, device: devices.single['channel'] as String),
-        )
-      else ...[
-        FilledButton.icon(
-          style: _blockStyle(),
-          onPressed: () => onChange(true),
-          icon: const Icon(Icons.phonelink_lock_rounded),
-          label: const Text('Bloquer l’accès'),
+      FilledButton.icon(
+        style: _blockStyle(),
+        onPressed: () => onChange(true),
+        icon: const Icon(Icons.phonelink_lock_rounded),
+        label: const Text('Bloquer l’accès'),
+      ),
+      if (devices.any((device) => device['accessBlocked'] == true)) ...[
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => onChange(false),
+          icon: const Icon(Icons.lock_open_rounded),
+          label: const Text('Rétablir l’accès'),
         ),
-        if (devices.any((device) => device['accessBlocked'] == true)) ...[
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: () => onChange(false),
-            icon: const Icon(Icons.lock_open_rounded),
-            label: const Text('Rétablir l’accès'),
-          ),
-        ],
       ],
       space,
     ],

@@ -31,6 +31,7 @@ void main() {
     bool relay = true,
     bool iphone = true,
     Map<String, Object>? profiles,
+    Map<String, Object>? bobSettings,
   }) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1;
@@ -45,10 +46,12 @@ void main() {
       {
         'channel': 'bob',
         'name': 'Bob',
-        'settings': {
-          'protected': false,
-          'time': {..._time, 'minutes': 15},
-        },
+        'settings':
+            bobSettings ??
+            {
+              'protected': false,
+              'time': {..._time, 'minutes': 15},
+            },
       },
     ];
     calls = [];
@@ -183,7 +186,9 @@ void main() {
     tester,
   ) async {
     await start(tester, cached: true, iphone: false);
-    await tap(tester, 'Temps d’écran');
+    await tap(tester, 'Séries');
+    await tap(tester, 'Alice');
+    expect(find.text('Durée par jour'), findsNothing);
     final questions = find.widgetWithText(TextFormField, 'Questions par série');
     final series = find.widgetWithText(TextFormField, 'Séries bonus par jour');
     await tester.enterText(questions, '0');
@@ -207,6 +212,83 @@ void main() {
     });
   });
 
+  testWidgets(
+    'Les séries partagées conservent les autres réglages de chaque appareil',
+    (tester) async {
+      await start(tester, cached: true);
+      await tap(tester, 'Séries');
+      await tap(tester, 'Alice');
+      await tap(tester, 'Séries illimitées');
+      await tap(tester, 'Enregistrer');
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'Bob'));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Appliquer');
+      final sends = calls.where((c) => c.method == 'setChildSettings').toList();
+      expect(sends, hasLength(2));
+      for (final (index, send) in sends.indexed) {
+        final values = send.arguments['settings'];
+        expect(send.arguments['channels'], [index == 0 ? 'alice' : 'bob']);
+        expect(values['protected'], index == 0);
+        expect(values['minutes'], index == 0 ? 47 : 15);
+        expect(values['repeat'], isTrue);
+        expect(values.containsKey('seriesPerDay'), isFalse);
+      }
+    },
+  );
+
+  testWidgets(
+    'La durée partagée préserve le niveau et les bonus de chaque appareil',
+    (tester) async {
+      await start(
+        tester,
+        cached: true,
+        iphone: false,
+        bobSettings: {
+          'protected': false,
+          'time': {..._time, 'level': 5, 'bonus': 0, 'questionsPerSeries': 6},
+        },
+      );
+      await tap(tester, 'Temps d’écran');
+      expect(find.text('Niveau'), findsNothing);
+      await tester.enterText(find.byType(TextFormField).first, '52');
+      await tap(tester, 'Enregistrer');
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'Bob'));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Appliquer');
+      final sends = calls.where((c) => c.method == 'setChildSettings').toList();
+      expect(sends, hasLength(2));
+      expect(sends.first.arguments['settings'], {
+        ..._time,
+        'minutes': 52,
+        'protected': true,
+      });
+      expect(sends.last.arguments['settings'], {
+        ..._time,
+        'minutes': 52,
+        'level': 5,
+        'bonus': 0,
+        'questionsPerSeries': 6,
+        'protected': false,
+      });
+    },
+  );
+
+  testWidgets('Le parent peut annuler avant tout envoi si un profil manque', (
+    tester,
+  ) async {
+    await start(tester, cached: true, bobSettings: {});
+    await tap(tester, 'Séries');
+    await tap(tester, 'Alice');
+    await tap(tester, 'Enregistrer');
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Bob'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Appliquer');
+    expect(find.text('Réglages indisponibles pour Bob'), findsOneWidget);
+    await tap(tester, 'Annuler');
+    expect(calls.single.method, 'sync');
+    expect(calls.single.arguments['channel'], 'bob');
+  });
+
   testWidgets('Un ancien profil illimité peut recevoir un plafond quotidien', (
     tester,
   ) async {
@@ -218,7 +300,9 @@ void main() {
         ..['repeat'] = true;
       child['settings'] = {'time': time, 'protected': true};
     };
-    await tap(tester, 'Temps d’écran');
+    await tap(tester, 'Séries');
+    await tap(tester, 'Alice');
+    expect(find.text('Durée par jour'), findsNothing);
     expect(find.text('20'), findsOneWidget);
     expect(find.text('Séries bonus par jour'), findsNothing);
     await tap(tester, 'Séries illimitées');

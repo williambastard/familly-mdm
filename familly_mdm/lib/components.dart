@@ -452,7 +452,7 @@ class _EntryFormState extends State<EntryForm> {
           ),
         ),
         const Text(
-          '30 minutes par jour par défaut. Configurez la durée et les appels dans les réglages parent.',
+          '30 minutes par jour par défaut. Réglez la durée et les appels dans l’onglet Enfants de l’espace parent.',
           style: TextStyle(color: forest, height: 1.4),
         ),
       ],

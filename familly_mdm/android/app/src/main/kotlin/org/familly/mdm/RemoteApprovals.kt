@@ -36,6 +36,21 @@ internal fun <T> latestPolicy(answers: List<String>, read: (String) -> Pair<Long
     answers.mapNotNull { runCatching { read(it) }.getOrNull() }
         .filter { it.first > 0 }.maxByOrNull { it.first }
 
+// Two edits in different tabs may precede the next report from the child.
+// Prefer the queued settings only until the phone has applied that version.
+internal fun editableSettings(
+    report: Map<String, Any>, version: Long, queued: () -> Map<String, Any>,
+): Map<String, Any> {
+    val applied = (report["deviceVersion"] as? Number)?.toLong() ?: return report
+    val time = report["time"] as? Map<*, *> ?: return report
+    if (version <= applied) return report
+    val settings = queued()
+    return report + mapOf(
+        "time" to (TimeRules.fromSettings(settings).settings() + ("filter" to (time["filter"] == true))),
+        "protected" to (settings.getValue("protected") as Boolean),
+    )
+}
+
 /** Reconcile only an open request or an unconfirmed local draft, once per request. */
 internal fun parentDecisions(
     link: FamilyLink,
@@ -263,8 +278,12 @@ internal class RemoteApprovals(private val context: Context, private val console
                 val row = rows.getJSONObject(i)
                 mapOf("packageName" to row.getString("packageName"), "label" to row.getString("label"), "blocked" to row.getBoolean("blocked"), "system" to row.optBoolean("system"))
             } } ?: emptyList()
-        val settings = runCatching { JSONObject(appRules.getString("device-state:$channel", "{}")!!).toMap() }
-            .getOrDefault(emptyMap())
+        val settings = runCatching {
+            val report = JSONObject(appRules.getString("device-state:$channel", "{}")!!).toMap()
+            editableSettings(report, appRules.getLong("profile-version:$channel", 0L)) {
+                JSONObject(appRules.getString("profile:$channel", null)!!).toMap()
+            }
+        }.getOrDefault(emptyMap())
         val access = childAccess(channel)
         mapOf("channel" to channel, "name" to name(channel), "apps" to apps, "settings" to settings,
             "platform" to if (prefs.getBoolean("ios:$channel", false)) "ios" else "android",
@@ -548,6 +567,7 @@ internal class RemoteApprovals(private val context: Context, private val console
     private fun reportSettings(link: FamilyLink, policy: FamilyPolicy) {
         val updates = policy.automaticUpdates
         val state = mutableMapOf<String, Any>("protected" to policy.enabled,
+            "deviceVersion" to appRules.getLong("deviceVersion", 0L),
             "autoUpdates" to updates.allowed, "autoUpdatesVersion" to updates.version,
             "time" to (ScreenTime.snapshot(context, true) - "profiles"))
         if (policy.canFactoryReset) {

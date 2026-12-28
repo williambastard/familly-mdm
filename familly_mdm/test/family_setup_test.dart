@@ -751,7 +751,7 @@ void main() {
     await phone.start(tester, relay, parent: true);
     await _tap(tester, 'Téléphones');
     final code = find.text('Code Famille');
-    final groups = find.text('Profils enfants');
+    final groups = find.text('Enfants');
     final before = (tester.getRect(code), tester.getRect(groups));
     for (final offline in [true, false]) {
       relay.unavailable = offline;

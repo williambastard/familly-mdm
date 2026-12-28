@@ -234,7 +234,7 @@ void main() {
   testWidgets('Mode limité sans commande de réinitialisation', (tester) async {
     await start(tester, owner: false);
     await tester.scrollUntilVisible(
-      find.text('Verrouiller'),
+      find.text('Effacer l’historique'),
       240,
       scrollable: find.byType(Scrollable).first,
     );

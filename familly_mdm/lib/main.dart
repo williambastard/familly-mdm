@@ -79,6 +79,8 @@ class FamilyHome extends StatefulWidget {
   State<FamilyHome> createState() => _FamilyHomeState();
 }
 
+enum _HomeTab { requests, children, devices, series, settings }
+
 class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   static const _device = MethodChannel('org.familly.mdm/control');
   static const _console = MethodChannel('org.familly.mdm/parent');
@@ -99,7 +101,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   bool showingNotices = false;
   final presentedNotices = <String>{};
   final pendingChecks = <String>{};
-  int tab = 0;
+  _HomeTab tab = _HomeTab.requests;
   int epoch = 0;
   Timer? refresh;
   Timer? session;
@@ -171,6 +173,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   List<RowData> get children => rows(state?['children']);
   List<RowData> get managedChildren =>
       children.where((d) => d['platform'] != 'ios').toList();
+  List<RowData> get timeDevices =>
+      managedChildren.where((d) => d['managedPlay'] != true).toList();
   List<RowData> get requests => rows(state?['requests']);
   List<RowData> get notices => rows(state?['childNotices']);
   bool get childHome => configured && !parent && !admin && !login;
@@ -205,7 +209,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       if (call.method == 'openRequests') {
         if (parent && admin) {
-          setState(() => tab = 0);
+          setState(() => tab = _HomeTab.requests);
           if (online) await execute('sync');
         }
         return;
@@ -217,6 +221,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       final wasUnlocking = unlocking;
       setState(() {
         state = {...state!, 'time': call.arguments};
+        if (!tabs.contains(tab)) tab = _HomeTab.requests;
         // Returning a shared reservation while typing can temporarily lock
         // the device. Keep the form and the text the parent already entered.
         if (timedOut && (!before || wasChecking) && !waitingForCredit) {
@@ -444,7 +449,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         };
       }
       apps = null;
-      tab = 0;
+      tab = _HomeTab.requests;
       unlocking = false;
     });
   }
@@ -624,8 +629,20 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       final wasLogin = login;
       setState(() {
-        if (parent != (result['parent'] == true)) tab = 0;
+        if (parent != (result['parent'] == true)) tab = _HomeTab.requests;
         state = result;
+        if (opening && admin) {
+          if (parent && children.isEmpty && requests.isEmpty) {
+            tab = _HomeTab.devices;
+          } else if (!parent &&
+              (family?.waiting == true || family?.denied == true)) {
+            tab = _HomeTab.settings;
+          } else if (!parent &&
+              (time?['locked'] == true || time?['needsProfile'] == true)) {
+            tab = _HomeTab.children;
+          }
+        }
+        if (!tabs.contains(tab)) tab = _HomeTab.requests;
         failure = null;
         if (configured || owner) setupParent = null;
         if (admin) unlocking = false;
@@ -774,9 +791,17 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
       }
       if (method == 'setProfiles') notify('Profils enregistrés.');
       if (method == 'setChildProfiles') {
-        notify('Profils envoyés. La liste sera actualisée après confirmation de l’appareil.');
+        notify(
+          'Profils envoyés. La liste sera actualisée après confirmation de l’appareil.',
+        );
       }
-      if (method == 'setTime') notify('Temps d’écran enregistré.');
+      if (method == 'setTime') {
+        notify(
+          tab == _HomeTab.series
+              ? 'Séries enregistrées.'
+              : 'Temps d’écran enregistré.',
+        );
+      }
       if (method == 'resetTime') notify('Compteur réinitialisé.');
       if (method == 'resetChildTime') {
         notify(
@@ -1029,7 +1054,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     }
     if (profiles['familyManaged'] == true) {
       return notify(
-        'Gérez ces profils dans Mes enfants sur le téléphone parent.',
+        'Gérez ces profils dans l’onglet Enfants sur le téléphone parent.',
       );
     }
     final revision = profiles['revision'] as String;
@@ -1111,7 +1136,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     if ((current['profiles'] as RowData?)?['familyManaged'] == true ||
         (current['shared'] == true && current['needsProfile'] != true)) {
       return const Text(
-        'Pour réinitialiser le temps partagé, ouvrez « Mes enfants » sur le téléphone du parent.',
+        'Pour réinitialiser le temps partagé, ouvrez l’onglet Enfants sur le téléphone du parent.',
       );
     }
     if (current['profiles'] case final RowData profiles
@@ -1121,12 +1146,16 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     return const SizedBox.shrink();
   }
 
-  Future<void> configureTime() async {
+  Future<void> configureTime({bool series = false}) async {
+    final started = epoch;
     final values = await showDialog<Map<String, Object?>>(
       context: context,
-      builder: (context) => TimeSettings(time!),
+      builder: (_) => series ? SeriesSettings(time!) : TimeSettings(time!),
     );
-    if (values != null && mounted && admin) await execute('setTime', values);
+    if (values == null || !active(started) || !admin || parent || time == null) {
+      return;
+    }
+    await execute('setTime', timeSettingsWith(time!, values));
   }
 
   Future<void> phone(String method, [String? number]) async {
@@ -1509,50 +1538,101 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     await execute('childMaintenance', {'channel': id, 'action': action});
   }
 
-  Future<void> manageChildTime(RowData child) async {
+  Future<void> manageChildTime(RowData child, {bool series = false}) async {
     final started = epoch;
+    bool current() => active(started) && admin && parent && online && !busy;
     final settings = await loadChildSettings(child);
-    if (settings == null || !mounted || started != epoch || !admin) return;
+    if (settings == null || !mounted || !current()) return;
     final values = await showDialog<Map<String, Object?>>(
       context: context,
-      builder: (context) => TimeSettings(settings.time),
+      builder: (_) =>
+          series ? SeriesSettings(settings.time) : TimeSettings(settings.time),
     );
-    if (values == null || !mounted || started != epoch || !admin) return;
+    if (values == null || !mounted || !current()) return;
     final targets = await showDialog<List<String>>(
       context: context,
       builder: (_) => DevicePicker(
-        devices: managedChildren,
+        devices: timeDevices,
         title: 'Appliquer à quels téléphones ?',
+        showAccess: false,
+        description: series
+            ? 'Le niveau et les séries seront appliqués aux appareils cochés.'
+            : 'La durée et les numéros autorisés seront appliqués aux appareils cochés.',
         action: 'Appliquer',
         initialChannel: child['channel'] as String,
       ),
     );
-    if (targets == null || !mounted || started != epoch || !admin) return;
-    final copyProtection = settings.protected;
-    final disablesAny =
-        !copyProtection &&
-        children.any(
-          (device) =>
-              targets.contains(device['channel']) &&
-              _childSettings(device)?.protected != false,
-        );
-    if (disablesAny &&
-        await prompt(
-              const Prompt(
-                'Désactiver la protection sur plusieurs téléphones ?',
-                'Les boutiques et les installations directes seront accessibles sans accord sur chaque téléphone sélectionné.',
-                [],
-                action: 'Continuer',
-              ),
-            ) ==
-            null) {
-      return;
+    if (targets == null || targets.isEmpty || !current()) return;
+    RowData? device(String id) =>
+        timeDevices.where((d) => d['channel'] == id).firstOrNull;
+    // Load every target before the first write. Each phone keeps its own
+    // installation policy and the settings outside the edited section.
+    for (final id in targets) {
+      final target = device(id);
+      if (target == null ||
+          await loadChildSettings(target) == null ||
+          !current()) {
+        return;
+      }
     }
-    if (!mounted || started != epoch || !admin || !online) return;
-    await execute('setChildSettings', {
-      'channels': targets,
-      'settings': {...values, 'protected': copyProtection},
-    });
+    final updates =
+        <({String id, String name, Map<String, Object?> settings})>[];
+    for (final id in targets) {
+      final target = device(id);
+      final existing = target == null ? null : _childSettings(target);
+      if (target == null || existing == null) {
+        return notify('Les appareils ont changé. Vérifiez la sélection.');
+      }
+      updates.add((
+        id: id,
+        name: target['name'] as String,
+        settings: {
+          ...timeSettingsWith(existing.time, values),
+          'protected': existing.protected,
+        },
+      ));
+    }
+    // Queue every distinct profile before triggering a single mailbox sync.
+    setState(() => busy = true);
+    final failed = <String>[];
+    try {
+      for (final (:id, :name, :settings) in updates) {
+        if (!active(started) || !admin || !parent || !online) return;
+        if (device(id)?['name'] != name) {
+          failed.add(name);
+          continue;
+        }
+        try {
+          await channel.invokeMethod<void>('setChildSettings', {
+            'channels': [id],
+            'settings': settings,
+          });
+        } on PlatformException catch (error) {
+          if (targets.length == 1) {
+            if (active(started)) {
+              notify(error.message ?? 'Modification impossible.');
+            }
+            return;
+          }
+          failed.add(name);
+        }
+      }
+      if (!active(started)) return;
+      notify(
+        failed.isNotEmpty
+            ? 'Envoi impossible sur ${failed.join(', ')}.'
+            : series
+            ? 'Séries enregistrées.'
+            : 'Temps d’écran enregistré.',
+      );
+      await load();
+      if (active(started) && online) unawaited(syncParent(null));
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        listenForRequests();
+      }
+    }
   }
 
   Future<void> setChildProtection(RowData child, [bool? requested]) async {
@@ -1580,19 +1660,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         return;
       }
     }
-    final time = settings.time;
     await execute('setChildSettings', {
       'channels': [child['channel']],
       'settings': {
-        'minutes': time['minutes'],
-        'numbers': time['numbers'],
-        'level': time['level'],
-        'bonus': time['bonus'],
-        'repeat': time['repeat'],
-        if (time.containsKey('questionsPerSeries'))
-          'questionsPerSeries': time['questionsPerSeries'],
-        if (time.containsKey('seriesPerDay'))
-          'seriesPerDay': time['seriesPerDay'],
+        ...timeSettingsWith(settings.time, const {}),
         'protected': active,
       },
     });
@@ -1612,7 +1683,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
     );
     if (values != null && mounted && admin && started == epoch) {
       await execute('addChild', {'name': values.name, 'code': values.code});
-      if (mounted && parent && !ios && !familyConsole) await push(true);
+      if (active(started) && admin && parent && children.isNotEmpty) {
+        setState(() => tab = _HomeTab.requests);
+        if (!ios && !familyConsole) await push(true);
+      }
     }
   }
 
@@ -2103,8 +2177,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         );
 
   List<Widget> get dashboard {
-    final locked = admin && !parent && time?['locked'] == true &&
-        (time?['needsProfile'] != true || time?['accessBlocked'] == true);
     final waiting = requests
         .where((r) => requestStatus(r) == 'pending')
         .toList();
@@ -2137,8 +2209,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           online: online,
           notifications: state!['pushEnabled'] == true,
           onMessage: composeMessage,
-          onNotifications: familyConsole ? null : state!['pushEnabled'] == true
-              ? () => setState(() => tab = 2)
+          onNotifications: familyConsole
+              ? null
+              : state!['pushEnabled'] == true
+              ? () => setState(() => tab = _HomeTab.settings)
               : () => push(true),
         )
       else if (parent)
@@ -2158,19 +2232,16 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           icon: Icons.shop_outlined,
           warning: !online,
         )
-      else if (admin && !locked)
+      else if (admin && time == null)
         status,
-      if (!locked && (admin || time == null || managedPlay)) space,
+      if (parent || time == null || managedPlay) space,
       if (time?['warning'] case final String warning
           when warning.isNotEmpty) ...[
         BannerPanel('Protection incomplète', warning, warning: true),
         space,
       ],
-      if (admin && time?['needsProfile'] == true)
-        profilesOption
-      else if (time != null)
-        RemainingTime(time!, paused: admin, guarded: guarded),
-      if (admin && !parent && time != null) localTimeReset,
+      if (childHome && time != null)
+        RemainingTime(time!, paused: false, guarded: guarded),
       if (childHome && time?['profileName'] != null) ...[closeProfile, space],
       if (ready.isNotEmpty) ...[
         const SectionTitle('Applications autorisées'),
@@ -2204,59 +2275,18 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               ? 'Ton iPhone te prévient quand il reçoit un message.'
               : 'Ton téléphone te prévient quand ton parent te répond.',
         ),
-      if (locked) ...[
-        if (time!['accessBlocked'] == true) ...[
-          FilledButton.icon(
-            onPressed: () => execute('restoreAccess'),
-            icon: const Icon(Icons.lock_open_rounded),
-            label: const Text('Rétablir l’accès à ce téléphone'),
-          ),
-          if (time!['remaining'] == 0 && time!['shared'] != true) ...[
-            const SizedBox(height: 8),
-            const Text(
-              'Le temps est aussi écoulé. Réinitialisez le compteur ou modifiez le temps d’écran.',
-            ),
-          ],
-          space,
-        ] else if (time!['shared'] != true)
-          option(
-            'Modifier le temps d’écran',
-            Icons.more_time_rounded,
-            configureTime,
-            'Augmentez « Durée par jour » puis touchez « Enregistrer ». '
-                'La nouvelle limite s’applique chaque jour.',
-          ),
-        androidSettings,
-        status,
-        space,
-      ],
-      if (parent && admin && managedChildren.isNotEmpty)
-        AccessActions(devices: managedChildren, onChange: manageAccess),
-      if (admin && family != null && (family!.waiting || family!.denied))
-        ...familyPanels,
       if (parent &&
           admin &&
-          family?.approved == true &&
-          (children.isEmpty || family!.pending.isNotEmpty || familyMissing))
+          (familyMissing || family?.pending.isNotEmpty == true))
         option(
-          family!.pending.isEmpty
-              ? 'Ma famille'
+          familyMissing
+              ? 'Famille à restaurer'
               : 'Appareils à valider · ${family!.pending.length}',
           Icons.family_restroom_rounded,
-          () => setState(() => tab = 1),
+          () => setState(() => tab = _HomeTab.devices),
           familyMissing
               ? familyError!.message
-              : family!.pending.isEmpty
-              ? 'Afficher le code Famille et créer un profil enfant.'
               : 'Vérifiez les nouveaux téléphones.',
-        ),
-      if (parent && admin && familyLoaded && family == null)
-        ...familySetupOptions
-      else if (parent && children.isEmpty && family == null)
-        FilledButton.icon(
-          onPressed: addChild,
-          icon: const Icon(Icons.add),
-          label: const Text('Associer un téléphone'),
         ),
       if (!parent && !admin) ...[
         if (sharing) ...[
@@ -2335,10 +2365,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       for (final batch in batches) pendingCard(batch),
-      if (parent && admin && roster != null && !familyMissing) ...[
-        const SectionTitle('Mes enfants'),
-        ...childCards(roster!),
-      ],
       if (childHome && canRequestPlay)
         TextButton.icon(
           onPressed: requestPlay,
@@ -2413,7 +2439,8 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
 
   List<Widget> get devices => [
     ...familyPanels,
-    const SectionTitle('Téléphones des enfants'),
+    if (children.isNotEmpty || family == null)
+      const SectionTitle('Téléphones des enfants'),
     if (managedChildren.length > 1)
       AccessActions(devices: managedChildren, onChange: manageAccess),
     for (final child in children)
@@ -2456,6 +2483,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+                  if (children.length > 1 && online)
+                    IconButton(
+                      key: ValueKey(('message', child['channel'] as String)),
+                      tooltip: 'Écrire à ${child['name']}',
+                      onPressed: () =>
+                          composeMessage(child['channel'] as String),
+                      icon: const Icon(Icons.chat_bubble_outline_rounded),
+                    ),
                   IconButton(
                     tooltip: 'Retirer',
                     onPressed: () => remove(child['channel'] as String),
@@ -2464,15 +2499,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                 ],
               ),
               space,
-              OutlinedButton.icon(
-                key: ValueKey(('message', child['channel'] as String)),
-                onPressed: () => composeMessage(child['channel'] as String),
-                icon: const Icon(Icons.chat_bubble_outline_rounded, size: 20),
-                label: Text(
-                  online ? 'Envoyer un message' : 'Configurer le relais',
-                ),
-              ),
-              const SizedBox(height: 12),
               if (child['platform'] == 'ios')
                 const Text(
                   'iPhone · Mode limité. Les messages et les demandes App Store sont disponibles. Le blocage à distance est indisponible.',
@@ -2491,42 +2517,47 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                       manageAccess(blocked, device: child['channel'] as String),
                 ),
                 const Divider(height: 32),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Temps d’écran'),
-                  subtitle: switch (_childSettings(child)) {
-                    _
-                        when roster?.profilesFor(child['channel'] as String).any(roster!.plans.containsKey) == true =>
-                      Text(
-                        'Planning commun de ${roster!.childOf(child['channel'] as String)} · Appels et réglages locaux',
+                if (child['managedPlay'] != true)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Temps d’écran'),
+                    subtitle: switch (_childSettings(child)) {
+                      _
+                          when roster
+                                  ?.profilesFor(child['channel'] as String)
+                                  .any(roster!.plans.containsKey) ==
+                              true =>
+                        Text(
+                          'Planning commun de ${roster!.childOf(child['channel'] as String)} · Appels et réglages locaux',
+                        ),
+                      final settings? => Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${settings.time['minutes']} min par jour'),
+                          if (child['settings'] case {
+                            'localTime': final RowData sample,
+                          })
+                            LocalTimeLabel(sample),
+                        ],
                       ),
-                    final settings? => Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('${settings.time['minutes']} min par jour'),
-                        if (child['settings'] case {
-                          'localTime': final RowData sample,
-                        })
-                          LocalTimeLabel(sample),
-                      ],
-                    ),
-                    null => const Text('Toucher pour charger les réglages'),
-                  },
-                  onTap: () => manageChildTime(child),
-                  trailing: IconButton(
-                    tooltip: 'Modifier et appliquer à plusieurs téléphones',
-                    onPressed: () => manageChildTime(child),
-                    icon: const Icon(Icons.tune_rounded, color: forest),
+                      null => const Text('Toucher pour charger les réglages'),
+                    },
+                    onTap: () => manageChildTime(child),
+                    trailing: const Icon(Icons.chevron_right, color: forest),
                   ),
-                ),
-                if (child['settings'] case {
-                  'profiles': final RowData profiles,
-                  'time': {'minutes': final int minutes},
-                } when child['managedPlay'] != true &&
+                if (child['settings']
+                    case {
+                      'profiles': final RowData profiles,
+                      'time': {'minutes': final int minutes},
+                    }
+                    when child['managedPlay'] != true &&
                         profiles['canResetTime'] == true &&
-                        roster?.managedProfiles(child['channel'] as String)!=true &&
+                        roster?.managedProfiles(child['channel'] as String) !=
+                            true &&
                         (rows(profiles['children']).isNotEmpty ||
-                            roster?.plans[roster?.assignments[child['channel']]] == null))
+                            roster?.plans[roster
+                                    ?.assignments[child['channel']]] ==
+                                null))
                   resetTimeButton(profiles, minutes, device: child),
                 if (child['managedPlay'] != true &&
                     (roster?.devices.containsKey(child['channel']) == true ||
@@ -2617,9 +2648,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           ),
         ),
       ),
-    if (family == null || family!.approved && !familyMissing)
+    if (family == null)
       FilledButton.icon(
-        onPressed: family?.approved == true ? showFamilyCode : addChild,
+        onPressed: addChild,
         icon: const Icon(Icons.add),
         label: const Text('Associer un téléphone'),
       ),
@@ -2628,7 +2659,9 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   List<Widget> get installedApps => [
     const SectionTitle('Accès aux applications'),
     if (!owner)
-      status
+      const Text(
+        'La gestion des applications nécessite un Android entièrement géré.',
+      )
     else ...[
       if (state?['cleanup'] case final String summary when summary.isNotEmpty)
         Panel(
@@ -2698,9 +2731,179 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         'L’accès de l’enfant reste inchangé.',
   );
 
+  List<Widget> get childSettings {
+    if (parent) {
+      return [
+        const SectionTitle('Mes enfants'),
+        if (familyMissing)
+          option(
+            'Restaurer la famille',
+            Icons.restore,
+            () => setState(() => tab = _HomeTab.devices),
+            familyError!.message,
+          )
+        else if (roster case final r?)
+          ...childCards(r),
+      ];
+    }
+    final current = time!;
+    final blocked = current['accessBlocked'] == true;
+    final expired =
+        current['locked'] == true &&
+        current['needsProfile'] != true &&
+        !blocked &&
+        current['shared'] != true;
+    return [
+      const SectionTitle('Profils et temps d’écran'),
+      if (current['needsProfile'] != true)
+        RemainingTime(current, paused: true, guarded: guarded),
+      localTimeReset,
+      if (blocked) ...[
+        FilledButton.icon(
+          onPressed: () => execute('restoreAccess'),
+          icon: const Icon(Icons.lock_open_rounded),
+          label: const Text('Rétablir l’accès à ce téléphone'),
+        ),
+        if (current['remaining'] == 0 && current['shared'] != true) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Le temps est aussi écoulé. Réinitialisez le compteur ou modifiez le temps d’écran.',
+          ),
+        ],
+        space,
+      ],
+      option(
+        expired ? 'Modifier le temps d’écran' : 'Temps d’écran',
+        expired ? Icons.more_time_rounded : Icons.timer_outlined,
+        configureTime,
+        expired
+            ? 'Augmentez « Durée par jour » puis touchez « Enregistrer ». '
+                  'La nouvelle limite s’applique chaque jour.'
+            : '${current['minutes']} min par jour · Appels autorisés',
+      ),
+      profilesOption,
+      if (current['filter'] != true)
+        option(
+          'Activer les appels autorisés',
+          Icons.phone_locked,
+          () => phone('callFilter'),
+          'Accordez à Familly MDM la redirection des appels. Sans cette autorisation, seules les urgences restent disponibles pendant la pause.',
+        )
+      else
+        const Panel(
+          child: ListTile(
+            leading: Icon(Icons.phone_enabled_outlined, color: forest),
+            title: Text('Filtrage des appels actif'),
+            subtitle: Text(
+              'Gardez l’application Téléphone préinstallée par défaut.',
+            ),
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> get seriesSettings => [
+    const SectionTitle('Séries d’exercices'),
+    if (parent) ...[
+      const Text(
+        'Choisissez un appareil pour régler le niveau, les questions et le temps gagné.',
+      ),
+      space,
+      for (final device in timeDevices)
+        option(
+          device['name'] as String,
+          Icons.school_outlined,
+          () => manageChildTime(device, series: true),
+          [
+            ?roster?.childOf(device['channel'] as String),
+            if (_childSettings(device) case final settings?)
+              seriesSummary(settings.time)
+            else
+              'Toucher pour charger les réglages',
+          ].join(' · '),
+        ),
+    ] else ...[
+      option(
+        'Niveau et bonus',
+        Icons.school_outlined,
+        () => configureTime(series: true),
+        seriesSummary(time!),
+      ),
+      if (state?['catalog'] case final RowData catalog when catalog.isNotEmpty)
+        ExerciseCatalog(
+          catalog,
+          onRefresh: busy || pendingChecks.contains('refreshCatalog')
+              ? null
+              : () => checkUpdates('refreshCatalog'),
+        ),
+    ],
+  ];
+
+  List<Widget> get localDeviceOptions => [
+    Panel(
+      child: SwitchListTile(
+        title: const Text('Contrôler les installations'),
+        subtitle: Text(
+          state?['debug'] == true ? 'Version de test avec débogage autorisé.' : 'Exige votre accord pour les nouvelles applications et bloque le débogage.',
+        ),
+        value: guarded,
+        onChanged: protection,
+      ),
+    ),
+    Panel(
+      child: AutomaticUpdatesTile(
+        allowed: state?['autoUpdates'] != false,
+        protected: guarded,
+        onChanged: (allowed) => execute('autoUpdates', {'allowed': allowed}),
+      ),
+    ),
+    Panel(
+      child: Column(
+        children: [
+          SwitchListTile(
+            title: const Text('Demandes depuis le Play Store'),
+            subtitle: Text(
+              state?['playClicks'] == true
+                  ? 'Un clic sur « Installer » permet de demander cette application.'
+                  : state?['playConsent'] == true
+                  ? 'Service Android inactif. Dans Accessibilité, activez « Familly MDM · Demandes Play Store ».'
+                  : 'Permettre à l’enfant de demander une application depuis le Play Store.',
+            ),
+            value: state?['playConsent'] == true,
+            onChanged: configurePlayClicks,
+          ),
+          if (state?['playConsent'] == true && state?['playClicks'] != true)
+            TextButton.icon(
+              onPressed: () => execute('playClicks', {'active': true}),
+              icon: const Icon(Icons.accessibility_new),
+              label: const Text('Ouvrir les réglages d’accessibilité'),
+            ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> get localDevice => [
+    if (time != null) ...[
+      const SectionTitle('Ce téléphone'),
+      androidSettings,
+      option(
+        'Compte Google enfant',
+        Icons.supervisor_account_outlined,
+        connectGoogleChild,
+        'Ajouter un compte, reprendre la supervision Family Link ou vérifier les services Google Play.',
+      ),
+      ...localDeviceOptions,
+    ],
+    ...installedApps,
+  ];
+
   List<Widget> get settings => [
-    ...familyPanels,
-    if (!parent || canCheckUpdates || (!parentOnly && children.isEmpty))
+    if (!parent) ...familyPanels,
+    if (canCheckUpdates ||
+        family == null &&
+            !owner &&
+            (!parent || !parentOnly && children.isEmpty))
       const SectionTitle('Ce téléphone'),
     if (family == null && parent && !parentOnly && children.isEmpty && !owner)
       option(
@@ -2725,97 +2928,7 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
           switchToParent,
           'Ce téléphone est actuellement en mode Enfant.',
         ),
-      if (time != null) ...[
-        profilesOption,
-        androidSettings,
-        option(
-          'Temps d’écran',
-          Icons.timer_outlined,
-          configureTime,
-          '${time!['minutes']} min par jour · Appels et exercices',
-        ),
-        localTimeReset,
-        if (state?['catalog'] case final RowData catalog
-            when admin && catalog.isNotEmpty)
-          ExerciseCatalog(
-            catalog,
-            onRefresh: busy || pendingChecks.contains('refreshCatalog')
-                ? null
-                : () => checkUpdates('refreshCatalog'),
-          ),
-        option(
-          'Compte Google enfant',
-          Icons.supervisor_account_outlined,
-          connectGoogleChild,
-          'Ajouter un compte, reprendre la supervision Family Link ou vérifier les services Google Play.',
-        ),
-        if (time!['filter'] != true)
-          option(
-            'Activer les appels autorisés',
-            Icons.phone_locked,
-            () => phone('callFilter'),
-            'Accordez à Familly MDM la redirection des appels. Sans cette autorisation, seules les urgences restent disponibles pendant la pause.',
-          )
-        else
-          const Panel(
-            child: ListTile(
-              leading: Icon(Icons.phone_enabled_outlined, color: forest),
-              title: Text('Filtrage des appels actif'),
-              subtitle: Text(
-                'Gardez l’application Téléphone préinstallée par défaut.',
-              ),
-            ),
-          ),
-      ],
-      if (owner)
-        Panel(
-          child: SwitchListTile(
-            title: const Text('Contrôler les installations'),
-            subtitle: Text(
-              state?['debug'] == true
-                  ? 'Version de test avec débogage autorisé.'
-                  : 'Exige votre accord pour les nouvelles applications et bloque le débogage.',
-            ),
-            value: guarded,
-            onChanged: protection,
-          ),
-        )
-      else
-        status,
-      if (owner)
-        Panel(
-          child: AutomaticUpdatesTile(
-            allowed: state?['autoUpdates'] != false,
-            protected: guarded,
-            onChanged: (allowed) =>
-                execute('autoUpdates', {'allowed': allowed}),
-          ),
-        ),
-      if (owner)
-        Panel(
-          child: Column(
-            children: [
-              SwitchListTile(
-                title: const Text('Demandes depuis le Play Store'),
-                subtitle: Text(
-                  state?['playClicks'] == true
-                      ? 'Un clic sur « Installer » permet de demander cette application.'
-                      : state?['playConsent'] == true
-                      ? 'Service Android inactif. Dans Accessibilité, activez « Familly MDM · Demandes Play Store ».'
-                      : 'Permettre à l’enfant de demander une application depuis le Play Store.',
-                ),
-                value: state?['playConsent'] == true,
-                onChanged: configurePlayClicks,
-              ),
-              if (state?['playConsent'] == true && state?['playClicks'] != true)
-                TextButton.icon(
-                  onPressed: () => execute('playClicks', {'active': true}),
-                  icon: const Icon(Icons.accessibility_new),
-                  label: const Text('Ouvrir les réglages d’accessibilité'),
-                ),
-            ],
-          ),
-        ),
+      if (owner && time == null) ...localDeviceOptions,
     ],
     if (canCheckUpdates)
       AppUpdatePanel(
@@ -2951,13 +3064,25 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
               : null,
         ),
       ),
-    option(
-      'Verrouiller',
-      Icons.lock_outline,
-      lock,
-      parent && !familyConsole ? 'Fermer immédiatement la session parent.' : 'Verrouillage automatique après deux minutes ou en quittant l’application.',
-    ),
   ];
+
+  List<_HomeTab> get tabs => [
+    _HomeTab.requests,
+    if (parent ? roster != null : time != null) _HomeTab.children,
+    _HomeTab.devices,
+    if (parent ? timeDevices.isNotEmpty : time != null) _HomeTab.series,
+    _HomeTab.settings,
+  ];
+
+  void selectTab(_HomeTab next) {
+    if (busy && !parent) return;
+    setState(() => tab = next);
+    if (next == _HomeTab.requests && (parent || ios) && online) execute('sync');
+    if (next == _HomeTab.devices && !parent && owner && time == null) {
+      execute('apps');
+    }
+    if (next == _HomeTab.settings && (owner || canCheckUpdates)) load();
+  }
 
   List<Widget> get page {
     if (!configured || login) {
@@ -3017,9 +3142,14 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
         if (!needsProfile && notices.isNotEmpty) noticeHistory,
       ];
     }
-    if (!admin || tab == 0) return dashboard;
-    if (tab == 1) return parent ? devices : installedApps;
-    return settings;
+    if (!admin) return dashboard;
+    return switch (tab) {
+      _HomeTab.requests => dashboard,
+      _HomeTab.children => childSettings,
+      _HomeTab.devices => parent ? devices : localDevice,
+      _HomeTab.series => seriesSettings,
+      _HomeTab.settings => settings,
+    };
   }
 
   Widget pageList(double gutter) {
@@ -3058,6 +3188,10 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final problem = failure;
+    final navigation = tabs;
+    final pendingCount = requests
+        .where((r) => requestStatus(r) == 'pending')
+        .length;
     final width =
         MediaQuery.sizeOf(context).width -
         MediaQuery.paddingOf(context).horizontal;
@@ -3118,12 +3252,6 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
             ),
           ),
           actions: [
-            if (admin && parent && family?.approved == true && !familyMissing)
-              IconButton(
-                onPressed: busy ? null : showFamilyCode,
-                tooltip: 'Afficher le QR code Famille',
-                icon: const Icon(Icons.qr_code_rounded),
-              ),
             if (admin)
               IconButton.filledTonal(
                 style: IconButton.styleFrom(
@@ -3210,39 +3338,44 @@ class _FamilyHomeState extends State<FamilyHome> with WidgetsBindingObserver {
                   border: Border(top: BorderSide(color: Color(0xffe0e4f0))),
                 ),
                 child: NavigationBar(
-                  selectedIndex: tab,
-                  onDestinationSelected: (i) {
-                    if (busy && !parent) return;
-                    setState(() => tab = i);
-                    if (i == 0 && (parent || ios) && online) {
-                      execute('sync');
-                    }
-                    if (i == 1 && !parent && owner) execute('apps');
-                    if (i == 2 && (owner || canCheckUpdates)) load();
-                  },
+                  selectedIndex: navigation.indexOf(tab),
+                  onDestinationSelected: (i) => selectTab(navigation[i]),
                   destinations: [
-                    NavigationDestination(
-                      icon: Badge.count(
-                        count: requests
-                            .where((r) => requestStatus(r) == 'pending')
-                            .length,
-                        isLabelVisible: requests.any(
-                          (r) => requestStatus(r) == 'pending',
+                    for (final destination in navigation)
+                      switch (destination) {
+                        _HomeTab.requests => NavigationDestination(
+                          icon: Badge.count(
+                            count: pendingCount,
+                            isLabelVisible: pendingCount > 0,
+                            child: const Icon(Icons.inbox_outlined),
+                          ),
+                          label: 'Demandes',
                         ),
-                        child: const Icon(Icons.inbox_outlined),
-                      ),
-                      label: 'Demandes',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(
-                        parent ? Icons.devices_outlined : Icons.apps_rounded,
-                      ),
-                      label: parent ? 'Téléphones' : 'Applications',
-                    ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.tune_rounded),
-                      label: 'Réglages',
-                    ),
+                        _HomeTab.children => const NavigationDestination(
+                          icon: Icon(Icons.face_rounded),
+                          label: 'Enfants',
+                        ),
+                        _HomeTab.devices => NavigationDestination(
+                          icon: Icon(
+                            parent || time != null
+                                ? Icons.devices_outlined
+                                : Icons.apps_rounded,
+                          ),
+                          label: parent
+                              ? 'Téléphones'
+                              : time != null
+                              ? 'Téléphone'
+                              : 'Applications',
+                        ),
+                        _HomeTab.series => const NavigationDestination(
+                          icon: Icon(Icons.school_outlined),
+                          label: 'Séries',
+                        ),
+                        _HomeTab.settings => const NavigationDestination(
+                          icon: Icon(Icons.tune_rounded),
+                          label: 'Réglages',
+                        ),
+                      },
                   ],
                 ),
               ),

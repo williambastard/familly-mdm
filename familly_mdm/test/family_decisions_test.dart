@@ -204,8 +204,11 @@ void main() {
     tester,
   ) async {
     await start(tester, sharedTablet: true);
+    await tap(tester, 'Enfants');
     final install = find.descendant(
-      of: find.byWidgetPredicate((w) => w is FamilyChildCard && w.name == 'Noé'),
+      of: find.byWidgetPredicate(
+        (w) => w is FamilyChildCard && w.name == 'Noé',
+      ),
       matching: find.text('Installer à distance'),
     );
     await tester.scrollUntilVisible(
@@ -238,6 +241,7 @@ void main() {
   ) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await start(tester, spent: true);
+    await tap(tester, 'Enfants');
     final oldRead = timeReads.single;
     const action = 'Réinitialiser le compteur';
     await tester.scrollUntilVisible(
@@ -286,6 +290,7 @@ void main() {
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await start(tester, spent: true);
+      await tap(tester, 'Enfants');
       final id = local.roster!.groups.keys.single;
       timeReads.single.complete({
         'version': local.roster!.version,
@@ -500,7 +505,8 @@ void main() {
     tester,
   ) async {
     await start(tester);
-    final shortcut = find.byTooltip('Afficher le QR code Famille');
+    await tap(tester, 'Téléphones');
+    final shortcut = find.text('Code Famille');
     await tester.tap(shortcut);
     await tester.pumpAndSettle();
     expect(find.byType(PairingQrCode), findsOneWidget);

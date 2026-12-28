@@ -434,6 +434,13 @@ class MainActivity : FlutterActivity() {
         }
         permissionRequest = AppPermission(permission, result, child)
         try {
+            if (child && permission == Manifest.permission.RECORD_AUDIO) {
+                // Android launches this activity inside our locked task, even
+                // though recognition itself runs entirely inside Familly.
+                val intent = Intent("android.content.pm.action.REQUEST_PERMISSIONS")
+                val controller = checkNotNull(systemActivity(intent)?.component)
+                ScreenTimeService.beginReadingPrompt(this, controller)
+            }
             requestPermissions(arrayOf(permission), PARENT_PERMISSION)
         } catch (_: RuntimeException) {
             finishPermission(false)
@@ -461,6 +468,9 @@ class MainActivity : FlutterActivity() {
     private fun finishPermission(granted: Boolean) {
         val request = permissionRequest ?: return
         permissionRequest = null
+        if (request.child && request.permission == Manifest.permission.RECORD_AUDIO) {
+            ScreenTimeService.endReadingPrompt()
+        }
         request.result.success(granted && foreground === this && permissionAllowed(request.permission, request.child) &&
             checkSelfPermission(request.permission) == PackageManager.PERMISSION_GRANTED)
     }

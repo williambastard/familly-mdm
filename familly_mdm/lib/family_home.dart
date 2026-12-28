@@ -47,7 +47,7 @@ extension _FamilyManagement on _FamilyHomeState {
       familyError = null;
       familyLoaded = familyReading = familyRefreshing = false;
       apps = null;
-      tab = 0;
+      tab = _HomeTab.requests;
     });
     try {
       await load();
@@ -313,6 +313,7 @@ extension _FamilyManagement on _FamilyHomeState {
     if (!active(started)) return;
     familySetState(() {
       family = next;
+      if (!tabs.contains(tab)) tab = _HomeTab.requests;
       familyLoaded = true;
       familyError = null;
     });
@@ -1302,17 +1303,12 @@ extension _FamilyManagement on _FamilyHomeState {
               ),
             ),
           ),
-        if (r != null) ...[
-          const SectionTitle('Profils enfants'),
-          ...childCards(r),
-          if (children.any((d) => !r.devices.containsKey(d['channel'])))
-            TextButton(
-              onPressed: shareLocalDevices,
-              child: const Text(
-                'Partager les appareils locaux avec la famille',
-              ),
-            ),
-        ],
+        if (r != null &&
+            children.any((d) => !r.devices.containsKey(d['channel'])))
+          TextButton(
+            onPressed: shareLocalDevices,
+            child: const Text('Partager les appareils locaux avec la famille'),
+          ),
       ],
     ];
   }

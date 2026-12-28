@@ -19,6 +19,24 @@ class TimeSettingsTest {
         parent.deviceSettings(time + ("protected" to true), 123L),
     ).second
 
+    @Test fun consecutiveEditsUseTheQueuedSettingsUntilAPhoneReportsThatVersion() {
+        fun reportAt(version: Long?) = parent.readDeviceState(child.deviceState(buildMap {
+            put("protected", true)
+            put("time", legacy + ("filter" to true))
+            if (version != null) put("deviceVersion", version)
+        }))
+        val next = command(legacy + mapOf("minutes" to 55, "repeat" to true))
+        val edited = editableSettings(reportAt(0), 123) { next }
+        val time = edited.getValue("time") as Map<*, *>
+        assertEquals(55, time["minutes"])
+        assertEquals(true, time["filter"])
+        assertFalse(time.containsKey("seriesPerDay"))
+        for (version in listOf(123L, 124L, null)) {
+            val current = reportAt(version)
+            assertEquals(current, editableSettings(current, 123) { error("Stale settings") })
+        }
+    }
+
     @Test fun liveTimeIsReadOnlyAndNeverPartOfASettingsCommand() {
         val sample = mapOf("remaining" to 12345L, "sampledAt" to 1800000000000L, "counting" to true)
         fun read(time: Map<String, Any>) = parent.readDeviceState(

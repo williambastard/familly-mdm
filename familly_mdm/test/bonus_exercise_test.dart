@@ -128,6 +128,30 @@ void main() {
     expect(answers.single, {'id': '1', 'choice': 0});
   });
 
+  testWidgets('La lecture peut démarrer après un premier refus du micro', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(_reading, (call) async {
+      calls.add(call.method);
+      return call.method == 'permission' ? calls.length > 1 : null;
+    });
+    await show(tester, _story);
+    await tester.tap(find.text('Lire à voix haute'));
+    await tester.pumpAndSettle();
+    expect(calls, ['permission']);
+    expect(find.textContaining('Micro non autorisé'), findsOneWidget);
+    await tester.tap(find.text('Lire à voix haute'));
+    await tester.pumpAndSettle();
+    expect(calls, ['permission', 'permission', 'start']);
+    await progress(tester, 1, 'listening');
+    await tester.tap(find.text('Pause'));
+    await progress(tester, 1, 'paused');
+    expect(calls.last, 'stop');
+    expect(find.text('1 / 4 mots lus'), findsOneWidget);
+    expect(answers, isEmpty);
+  });
+
   testWidgets(
     'Pas de micro sans autorisation et passage explicite sans étoile',
     (tester) async {

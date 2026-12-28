@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:familly_mdm/device_access.dart';
 import 'package:familly_mdm/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,14 @@ const _channel = MethodChannel('org.familly.mdm/control');
 void main() {
   late List<MethodCall> commands;
   late List<Map<String, Object>> devices;
+
+  Future<void> tap(WidgetTester tester, String label) async {
+    final target = find.text(label).last;
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
 
   Future<void> start(
     WidgetTester tester, {
@@ -63,14 +72,9 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(_channel, null));
     await tester.pumpWidget(const FamilyApp());
     await tester.pumpAndSettle();
-  }
-
-  Future<void> tap(WidgetTester tester, String label) async {
-    final target = find.text(label).last;
-    await tester.ensureVisible(target);
-    await tester.pumpAndSettle();
-    await tester.tap(target);
-    await tester.pumpAndSettle();
+    expect(find.byType(PhoneAccessButton), findsNothing);
+    expect(find.text('Bloquer l’accès'), findsNothing);
+    await tap(tester, 'Téléphones');
   }
 
   testWidgets(
@@ -106,7 +110,6 @@ void main() {
     'La fiche envoie la commande au seul téléphone choisi, sans ses réglages',
     (tester) async {
       await start(tester, iphone: true, count: 2);
-      await tap(tester, 'Téléphones');
       final target = find.byKey(const ValueKey('device-1'));
       await tester.scrollUntilVisible(
         target,
@@ -157,8 +160,15 @@ void main() {
       'blocked': true,
     });
     await tap(tester, 'Rétablir l’accès');
-    expect(find.text('Blocage en cours'), findsNWidgets(2));
-    expect(find.text('Téléphone 1'), findsNothing);
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(of: dialog, matching: find.text('Blocage en cours')),
+      findsNWidgets(2),
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('Téléphone 1')),
+      findsNothing,
+    );
     await tap(tester, 'Téléphone 2');
     await tap(tester, 'Rétablir');
     expect(commands.last.arguments, {
@@ -173,7 +183,6 @@ void main() {
     tester,
   ) async {
     await start(tester, count: 10);
-    await tap(tester, 'Téléphones');
     await tap(tester, 'Bloquer l’accès');
     await tap(tester, 'Téléphone 9');
     await tap(tester, 'Bloquer');
@@ -236,7 +245,10 @@ void main() {
     await start(tester, relay: false);
     await tap(tester, 'Bloquer l’accès');
     expect(
-      find.textContaining('Configurez le relais familial'),
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('Configurez le relais familial'),
+      ),
       findsOneWidget,
     );
     expect(find.byType(AlertDialog), findsNothing);

@@ -328,6 +328,8 @@ void main() {
           find.text('Modifier le temps d’écran'),
           blocked ? findsNothing : findsOneWidget,
         );
+        expect(find.text(action), findsNothing);
+        await _tap(tester, 'Téléphone');
         expect(find.textContaining('5 min maximum'), findsOneWidget);
         await _tap(tester, action);
         expect(find.textContaining('rien à confirmer'), findsOneWidget);
@@ -360,7 +362,7 @@ void main() {
     await phone.start(tester);
     expect(find.text('Paramètres Android'), findsNothing);
     await _unlock(tester);
-    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Téléphone');
     await _tap(tester, 'Paramètres Android');
     expect(phone.actions.map((c) => c.method), ['unlock']);
     await _tap(tester, 'Ouvrir les paramètres');
@@ -375,6 +377,7 @@ void main() {
     final phone = _Phone()..state['time'] = _timeout;
     await phone.start(tester);
     await _unlock(tester);
+    await _tap(tester, 'Téléphone');
     await _tap(tester, 'Paramètres Android');
     expect(find.text('Ouvrir les paramètres'), findsOneWidget);
     _backgroundAndResume(tester, phone);
@@ -496,7 +499,7 @@ void main() {
       await phone.start(tester);
       expect(find.text('Compte Google enfant'), findsNothing);
       await _unlock(tester);
-      await _tap(tester, 'Réglages');
+      await _tap(tester, 'Téléphone');
       await _tap(tester, 'Compte Google enfant');
       expect(find.textContaining('les boutiques pourront'), findsOneWidget);
       await _tap(tester, 'Annuler');
@@ -523,7 +526,7 @@ void main() {
         final phone = _Phone()..state['time'] = _time;
         await phone.start(tester);
         await _unlock(tester);
-        await _tap(tester, 'Réglages');
+        await _tap(tester, 'Téléphone');
         await _tap(tester, 'Compte Google enfant');
         expect(find.textContaining('« Suivant »'), findsOneWidget);
         await _tap(tester, option.key);
@@ -760,7 +763,7 @@ void main() {
       await phone.start(tester);
       expect(find.text('Réglages'), findsNothing);
       await _unlock(tester);
-      await _tap(tester, 'Réglages');
+      await _tap(tester, 'Enfants');
       await _tap(tester, 'Temps d’écran');
       expect(find.text('30'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).first, '0');
@@ -771,6 +774,13 @@ void main() {
         find.byType(TextFormField).last,
         '06 12 34 56 78\n+442079460000',
       );
+      expect(find.text('Gagner du temps'), findsNothing);
+      await _tap(tester, 'Enregistrer');
+      expect(phone.actions.last.arguments['bonus'], 0);
+      await _tap(tester, 'Séries');
+      await _tap(tester, 'Niveau et bonus');
+      expect(find.text('Durée par jour'), findsNothing);
+      expect(find.text('Numéros autorisés'), findsNothing);
       await _tap(tester, 'Gagner du temps');
       expect(find.text('10'), findsOneWidget);
       expect(find.text('20'), findsOneWidget);
@@ -910,7 +920,7 @@ void main() {
     await phone.start(tester);
     expect(find.text('Base d’exercices'), findsNothing);
     await _unlock(tester);
-    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Séries');
     expect(find.text('Base d’exercices'), findsOneWidget);
     expect(find.text('15 600 exercices par niveau'), findsOneWidget);
     expect(find.text('Intégrée à l’application · version 1'), findsOneWidget);
@@ -947,7 +957,7 @@ void main() {
     phone.state['catalog'] = {..._catalog, 'available': false};
     await phone.start(tester);
     await _unlock(tester);
-    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Séries');
     expect(find.text('Intégrée à l’application · version 1'), findsOneWidget);
     expect(find.text('Jamais vérifiée.'), findsOneWidget);
     expect(find.text('Aucun serveur MDM configuré.'), findsOneWidget);
@@ -963,7 +973,7 @@ void main() {
     phone.state['catalog'] = _catalog;
     await phone.start(tester);
     await _unlock(tester);
-    await _tap(tester, 'Réglages');
+    await _tap(tester, 'Séries');
     final pending = Completer<String>();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       _channel,

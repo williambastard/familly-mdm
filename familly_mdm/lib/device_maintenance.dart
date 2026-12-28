@@ -48,7 +48,7 @@ class DeviceMaintenance extends StatelessWidget {
         leading: const Icon(Icons.shop_outlined),
         title: const Text('Demandes depuis le Play Store'),
         subtitle: Text(
-          details['playClicks'] == true ? 'Service actif sur cet appareil.' : 'À activer dans Espace parent → Cet appareil → Réglages, puis dans Accessibilité sur cet Android.',
+          details['playClicks'] == true ? 'Service actif sur cet appareil.' : 'À activer dans Espace parent → Cet appareil → Téléphone, puis dans Accessibilité sur cet Android.',
         ),
       ),
       if (details['resetPermission'] == true)

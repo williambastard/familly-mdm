@@ -36,7 +36,7 @@ Le téléphone mélange les huit séries de questions sans remise dans chaque s�
 
 ### Lire une histoire à voix haute
 
-L’enfant appuie sur **Lire à voix haute** et autorise le micro sur le téléphone. L’application enfant intègre le [modèle français de Vosk](https://alphacephei.com/vosk/models) et reconnaît la voix hors ligne dès Android 10. À la première lecture, le téléphone décompresse le modèle dans son stockage privé (environ 65 Mio). Attendez le message **Je t’écoute** avant de commencer. Familly ne conserve ni enregistrement ni transcription. L’écoute s’arrête en quittant l’écran ou en appuyant sur **Pause**.
+Au premier appui sur **Lire à voix haute**, Android demande l’accès au micro. Cette fenêtre s’ouvre pendant **Time Out !** sans déverrouiller le téléphone. Si l’enfant refuse, il peut passer à l’exercice suivant ou réessayer tant qu’Android permet la demande. L’application enfant intègre le [modèle français de Vosk](https://alphacephei.com/vosk/models) et reconnaît la voix hors ligne dès Android 10. À la première lecture, le téléphone décompresse le modèle dans son stockage privé (environ 65 Mio). Attendez le message **Je t’écoute** avant de commencer. Familly ne conserve ni enregistrement ni transcription. L’écoute s’arrête en quittant l’écran ou en appuyant sur **Pause**.
 
 Les mots reconnus dans l’ordre passent en vert. Le prochain mot est souligné. Le moteur peut fournir les résultats par groupes de mots. Si le suivi s’arrête, reprenez au mot souligné. Le compteur de lecture est conservé pendant la question en mémoire et peut être perdu si Android ferme le processus. La question de compréhension apparaît après le dernier mot reconnu. Seule une bonne réponse après la lecture donne une étoile. Sans micro ou en cas de difficulté, **Passer sans gagner d’étoile** donne accès à l’exercice suivant.
 
@@ -93,7 +93,7 @@ Après publication, `python3 -B tool/verify_release.py --exercises-only` vérifi
 
 ## Vérifier sur le téléphone
 
-Sur un Android entièrement géré et configuré, ouvrez **Espace parent → Réglages → Base d’exercices**. L’icône d’actualisation lance une vérification immédiate. La vérification automatique se fait à l’ouverture et environ une fois par heure, sous réserve de réseau et de planification par Android.
+Sur un Android entièrement géré et configuré, ouvrez **Espace parent → Séries → Base d’exercices**. L’icône d’actualisation lance une vérification immédiate. La vérification automatique se fait à l’ouverture et environ une fois par heure, sous réserve de réseau et de planification par Android.
 
 Le téléphone consulte `/exercises/v3/manifest.json`. Il télécharge `/exercises/v3/catalog.zip` uniquement si la version est plus récente. La taille, l’empreinte SHA-256, la version et les 54 séries sont vérifiées avant de remplacer la base locale. En cas d’échec, la dernière édition valide reste utilisable. La nouvelle édition prend effet à la prochaine question, sans interrompre la série en cours.
 

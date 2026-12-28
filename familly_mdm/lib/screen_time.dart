@@ -816,6 +816,64 @@ class _ResetTimeDialogState extends State<ResetTimeDialog> {
   }
 }
 
+String seriesSummary(RowData time) {
+  final level = time['level'];
+  final grade = level is int && level >= 0 && level < _grades.length
+      ? _grades[level]
+      : 'Niveau à choisir';
+  if (time['bonus'] == 0) return '$grade · Bonus désactivés';
+  final questions = time['questionsPerSeries'] ?? _defaultQuestions;
+  final limit = _seriesPerDay(time);
+  final daily = switch (limit) {
+    null => 'Séries illimitées',
+    1 => '1 série par jour',
+    _ => '$limit séries par jour',
+  };
+  return '$grade · $questions ${questions == 1 ? 'question' : 'questions'} · +${time['bonus']} min\n$daily';
+}
+
+// Both platforms require full settings. Copy only editable fields from the
+// target and leave out the daily cap when switching to unlimited series.
+Map<String, Object?> timeSettingsWith(
+  RowData target,
+  Map<String, Object?> changes,
+) => {
+  for (final key in const [
+    'minutes',
+    'numbers',
+    'level',
+    'bonus',
+    'repeat',
+    'questionsPerSeries',
+    'seriesPerDay',
+  ])
+    if (target.containsKey(key) &&
+        !(key == 'seriesPerDay' && changes['repeat'] == true))
+      key: target[key],
+  ...changes,
+};
+
+Widget _numberField(
+  String label,
+  TextEditingController input, {
+  bool duration = false,
+}) => TextFormField(
+  controller: input,
+  keyboardType: TextInputType.number,
+  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+  decoration: InputDecoration(
+    labelText: label,
+    suffixText: duration ? 'min' : null,
+  ),
+  validator: (value) {
+    final number = int.tryParse(value ?? '');
+    if (number == null || number < 1 || number > (duration ? 1440 : 999)) {
+      return duration ? 'De 1 à 1 440 minutes' : 'De 1 à 999';
+    }
+    return null;
+  },
+);
+
 class TimeSettings extends StatefulWidget {
   const TimeSettings(this.time, {super.key});
   final RowData time;
@@ -830,49 +888,12 @@ class _TimeSettingsState extends State<TimeSettings> {
   late final numbers = TextEditingController(
     text: (widget.time['numbers'] as List).join('\n'),
   );
-  late bool enabled = widget.time['bonus'] != 0;
-  late int level = widget.time['level'] as int;
-  late bool unlimited = _seriesPerDay(widget.time) == null;
-  late final questions = TextEditingController(
-    text: '${widget.time['questionsPerSeries'] ?? _defaultQuestions}',
-  );
-  late final series = TextEditingController(
-    text: '${_seriesPerDay(widget.time) ?? 1}',
-  );
-  late final bonus = TextEditingController(
-    text: widget.time['bonus'] == 0 ? '10' : '${widget.time['bonus']}',
-  );
-
   @override
   void dispose() {
     minutes.dispose();
     numbers.dispose();
-    bonus.dispose();
-    questions.dispose();
-    series.dispose();
     super.dispose();
   }
-
-  Widget numberField(
-    String label,
-    TextEditingController input, {
-    bool duration = false,
-  }) => TextFormField(
-    controller: input,
-    keyboardType: TextInputType.number,
-    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-    decoration: InputDecoration(
-      labelText: label,
-      suffixText: duration ? 'min' : null,
-    ),
-    validator: (value) {
-      final number = int.tryParse(value ?? '');
-      if (number == null || number < 1 || number > (duration ? 1440 : 999)) {
-        return duration ? 'De 1 à 1 440 minutes' : 'De 1 à 999';
-      }
-      return null;
-    },
-  );
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -884,7 +905,7 @@ class _TimeSettingsState extends State<TimeSettings> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          numberField('Durée par jour', minutes, duration: true),
+          _numberField('Durée par jour', minutes, duration: true),
           const SizedBox(height: 8),
           const Text(
             'Écran déverrouillé uniquement. Si la journée commence à 9 h, le temps revient à 9 h le lendemain.',
@@ -920,11 +941,76 @@ class _TimeSettingsState extends State<TimeSettings> {
           if (widget.time['filter'] != true) ...[
             const SizedBox(height: 8),
             const Text(
-              'Après enregistrement, choisissez « Activer les appels autorisés » dans les réglages.',
+              'Après enregistrement, choisissez « Activer les appels autorisés » dans Enfants sur l’Android de l’enfant.',
               style: TextStyle(color: amber),
             ),
           ],
-          const SectionTitle('Exercices'),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Annuler'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (!form.currentState!.validate()) return;
+          Navigator.pop(context, <String, Object?>{
+            'minutes': int.parse(minutes.text),
+            'numbers': numbers.text
+                .split('\n')
+                .where((n) => n.trim().isNotEmpty)
+                .toList(),
+          });
+        },
+        child: const Text('Enregistrer'),
+      ),
+    ],
+  );
+}
+
+class SeriesSettings extends StatefulWidget {
+  const SeriesSettings(this.time, {super.key});
+  final RowData time;
+
+  @override
+  State<SeriesSettings> createState() => _SeriesSettingsState();
+}
+
+class _SeriesSettingsState extends State<SeriesSettings> {
+  final form = GlobalKey<FormState>();
+  late bool enabled = widget.time['bonus'] != 0;
+  late int level = widget.time['level'] as int;
+  late bool unlimited = _seriesPerDay(widget.time) == null;
+  late final questions = TextEditingController(
+    text: '${widget.time['questionsPerSeries'] ?? _defaultQuestions}',
+  );
+  late final series = TextEditingController(
+    text: '${_seriesPerDay(widget.time) ?? 1}',
+  );
+  late final bonus = TextEditingController(
+    text: widget.time['bonus'] == 0 ? '10' : '${widget.time['bonus']}',
+  );
+
+  @override
+  void dispose() {
+    bonus.dispose();
+    questions.dispose();
+    series.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('Séries d’exercices'),
+    content: Form(
+      key: form,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
           DropdownButtonFormField<int>(
             initialValue: level,
             decoration: const InputDecoration(labelText: 'Niveau'),
@@ -951,16 +1037,16 @@ class _TimeSettingsState extends State<TimeSettings> {
               'Les exercices alternent entre français, maths, géographie, SVT, sciences physiques, histoire et anglais. La lecture à voix haute utilise le micro. La reconnaissance du français fonctionne hors ligne.',
             ),
             space,
-            numberField('Questions par série', questions),
+            _numberField('Questions par série', questions),
             space,
-            if (!unlimited) numberField('Séries bonus par jour', series),
+            if (!unlimited) _numberField('Séries bonus par jour', series),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Séries illimitées'),
               value: unlimited,
               onChanged: (v) => setState(() => unlimited = v),
             ),
-            numberField('Temps gagné par série', bonus, duration: true),
+            _numberField('Temps gagné par série', bonus, duration: true),
             const SizedBox(height: 8),
             const Text(
               'La série suivante est disponible quand le temps gagné est écoulé. '
@@ -980,11 +1066,6 @@ class _TimeSettingsState extends State<TimeSettings> {
         onPressed: () {
           if (!form.currentState!.validate()) return;
           Navigator.pop(context, <String, Object?>{
-            'minutes': int.parse(minutes.text),
-            'numbers': numbers.text
-                .split('\n')
-                .where((n) => n.trim().isNotEmpty)
-                .toList(),
             'level': level,
             'bonus': enabled ? int.parse(bonus.text) : 0,
             'questionsPerSeries': enabled

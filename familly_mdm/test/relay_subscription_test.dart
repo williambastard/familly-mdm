@@ -124,7 +124,8 @@ void main() {
   testWidgets('Le verrouillage ignore les réponses tardives', (tester) async {
     await start(tester);
     await tap(tester, 'Réglages');
-    await tap(tester, 'Verrouiller');
+    await tester.tap(find.byTooltip('Verrouiller'));
+    await tester.pumpAndSettle();
     reads['alpha']!.complete(true);
     reads['beta']!.complete(true);
     await tester.pump(const Duration(seconds: 10));
